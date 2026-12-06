@@ -60,189 +60,406 @@ void mainImage(out vec4 outColor, in vec2 fragCoord) {
   outColor = vec4(max(fresh, prev), 1.0);
 }`;
 
-/** Iterated sine warp: liquid bands that tighten and spark with tension. Params: warp, scale. */
+/**
+ * Liquid chrome: the iterated sine warp is a height field, lit as a mirror
+ * surface reflecting a palette-coloured studio, with a ripple running out from
+ * the centre on every beat. Params: warp, scale.
+ */
 const PLASMA = `${COMMON}
-void mainImage(out vec4 outColor, in vec2 fragCoord) {
-  vec2 p = centered(fragCoord) * mix(2.0, 6.0, uParams[1]) * (1.0 + 0.5 * uTension);
-  float t = uSceneTime * 0.35 + 1.6 * uRise + uCam.x * 20.0;
-  float warp = mix(0.25, 1.5, uParams[0]) * (1.0 + 0.25 * uKickPulse);
+float chromeHeight(vec2 p, vec2 centre, float t, float warp, float ripple) {
+  float r = length(p - centre);
   for (int i = 1; i < 5; i++) {
     float fi = float(i);
     p += warp / fi * vec2(sin(fi * p.y + t + 0.3 * fi), cos(fi * p.x - t * 0.8 + 1.7 * fi));
   }
-  float v = 0.5 + 0.5 * sin(p.x + p.y + t * 0.5);
-  float ridge = pow(1.0 - abs(sin((p.x - p.y) * 0.7 + t * 0.3)), 8.0);
-  vec3 col = ramp(v) * (0.35 + 0.5 * v) * (0.7 + 0.5 * uEnergy);
-  col += uPalette[3] * ridge * (0.25 + 1.8 * uTension + 0.6 * uBeat);
+  float h = 0.5 + 0.25 * sin(p.x + p.y + t * 0.5) + 0.25 * sin((p.x - p.y) * 0.7 + t * 0.3);
+  float age = fract(uBeatTime);
+  float front = (r - 3.2 * age) * 2.2;
+  return h + ripple * exp(-2.5 * age - front * front) * sin(front * 4.0);
+}
+vec3 studio(vec3 r, float t) {
+  float band = smoothstep(0.35, 0.95, sin(r.y * 4.0 + r.x * 1.5 + t));
+  float strip = smoothstep(0.86, 1.0, sin(r.x * 6.0 - r.y * 2.0 - t * 0.7));
+  vec3 col = rich(pal(r.x * 0.3 + r.y * 0.22 + 0.06 * t), 0.6) * (0.3 + 1.0 * band);
+  return col + uPalette[3] * strip * 1.0;
+}
+void mainImage(out vec4 outColor, in vec2 fragCoord) {
+  vec2 p0 = centered(fragCoord);
+  float scale = mix(1.5, 4.5, uParams[1]) * (1.0 + 0.35 * uTension);
+  vec2 p = p0 * scale + uCam.yz * 9.0;
+  vec2 centre = uCam.yz * 9.0;
+  float t = uSceneTime * 0.3 + 1.4 * uRise + 0.5 * uFlow + uCam.x * 20.0;
+  float warp = mix(0.25, 1.4, uParams[0]);
+  float ripple = 0.1 * smoothstep(0.1, 0.5, uEnergy);
+  float e = 2.0 * scale / iResolution.y;
+  float h = chromeHeight(p, centre, t, warp, ripple);
+  float hx = chromeHeight(p + vec2(e, 0.0), centre, t, warp, ripple) - h;
+  float hy = chromeHeight(p + vec2(0.0, e), centre, t, warp, ripple) - h;
+  vec3 n = normalize(vec3(-vec2(hx, hy) / e * 0.55 * sqrt(scale), 1.0));
+  vec3 v = normalize(vec3(-p0 * 0.6, 1.0));
+  vec3 refl = reflect(-v, n);
+  float fres = pow(1.0 - max(dot(n, v), 0.0), 3.0);
+
+  vec3 col = studio(refl, t * 0.6) * (0.55 + 0.9 * fres);
+  col *= mix(vec3(1.0), 0.35 + 1.3 * pal(h * 1.1 + 0.4 * n.x + 0.04 * t), 0.55);
+  float la = uBarTime * TAU / 4.0 + uCam.x * TAU;
+  vec3 l1 = normalize(vec3(cos(la), sin(la), 0.9));
+  vec3 l2 = normalize(vec3(-sin(la * 0.5), 0.6 * cos(la * 0.5), 0.7));
+  float spec = pow(max(dot(refl, l1), 0.0), 48.0) + 0.6 * pow(max(dot(refl, l2), 0.0), 24.0);
+  col += mix(uPalette[2], uPalette[3], 0.7) * spec * (0.9 + 1.2 * uBeat + 1.4 * uTension);
+  col *= 0.5 + 0.5 * smoothstep(0.05, 0.85, h);
+  col *= 1.1 + 0.35 * uEnergy;
   outColor = vec4(col, 1.0);
 }`;
 
 /**
- * Polar tunnel of lit panels. Travel is locked to the beat (one ring every
- * two beats), tension twists and narrows it. Params: twist, panels.
+ * Raymarched faceted tunnel along a winding path (at most 48 steps). The camera
+ * passes one light ring per beat; a chase light runs ahead on each beat
+ * and tension twists the facets. Params: twist, panels.
  */
 const TUNNEL = `${COMMON}
-void mainImage(out vec4 outColor, in vec2 fragCoord) {
-  vec2 p = centered(fragCoord);
-  p += 0.04 * vec2(sin(uBarTime * TAU / 4.0 + uCam.x * TAU), cos(uBarTime * TAU / 8.0));
-  float r = length(p) + 1e-4;
-  float a = atan(p.y, p.x) / TAU;
-  float seg = 2.0 * floor(mix(3.0, 9.0, uParams[1]) + 0.5);
-  float z = 0.5 / r;
-  float twist = (uParams[0] - 0.5) * 1.2 + 0.5 * uTension;
-  float travel = uBeatTime * 0.5 + 0.6 * uRise;
-  vec2 c = vec2(z * 1.5 - travel, a * seg + twist * z + uCam.y);
-  vec2 id = floor(c);
-  vec2 f = fract(c);
-  float edge = min(min(f.x, 1.0 - f.x) / 1.5, min(f.y, 1.0 - f.y) * r * TAU / seg * 4.0);
-  float frame = smoothstep(0.06, 0.0, edge);
-  float h = hash21(vec2(id.x, mod(id.y, seg)));
-  float lit = step(0.72 - 0.35 * uEnergy, fract(h + floor(uBeatTime) * 0.37));
-  vec3 base = pal(id.x * 0.11 + h * 0.2) * (0.16 + 0.7 * lit * (0.4 + 0.6 * uBeat));
-  vec3 col = base * (0.4 + 0.6 * smoothstep(0.0, 0.3, edge));
-  col += pal(id.x * 0.11 + 0.5) * frame * (0.7 + 1.6 * uKickPulse + 1.2 * uTension);
-  float fog = exp(-z * mix(0.12, 0.05, uTension));
-  col *= fog;
-  col += uPalette[3] * (0.02 + 0.25 * uTension + 0.2 * uKickPulse) / (r * 9.0 + 0.25);
-  outColor = vec4(col, 1.0);
-}`;
-
-/**
- * Perspective grid plane (and ceiling), one cell per beat towards the camera,
- * anti-aliased by screen-space derivatives. Params: ceiling, density.
- */
-const GRID_FLOOR = `${COMMON}
-float gridLines(vec2 g) {
-  // Lines keep their coverage when they get thinner than a pixel, so the far
-  // field fades to an even tone instead of aliasing.
-  const float WIDTH = 0.07;
-  vec2 w = fwidth(g);
-  vec2 draw = clamp(vec2(WIDTH), w, vec2(0.5));
-  vec2 aa = w * 1.5;
-  vec2 d = abs(fract(g - 0.5) - 0.5) * 2.0;
-  vec2 l = smoothstep(draw + aa, draw - aa, d) * clamp(WIDTH / draw, 0.0, 1.0);
-  l = mix(l, vec2(WIDTH), clamp(w * 2.0 - 1.0, 0.0, 1.0));
-  return mix(l.x, 1.0, l.y);
+vec2 tunnelPath(float z) {
+  return vec2(1.1 * sin(z * 0.09) + 0.5 * sin(z * 0.043 + 1.3), 0.7 * cos(z * 0.071 + 0.6));
+}
+float tunnelWall(vec3 q, float n, float twist) {
+  vec2 l = q.xy - tunnelPath(q.z);
+  float s = TAU / n;
+  float a = mod(atan(l.y, l.x) + twist * q.z + 0.5 * s, s) - 0.5 * s;
+  return 1.0 - length(l) * cos(a);
 }
 void mainImage(out vec4 outColor, in vec2 fragCoord) {
   vec2 p = centered(fragCoord);
-  float horizon = 0.06 + 0.02 * sin(uBarTime * TAU / 8.0);
-  vec3 rd = normalize(vec3(p.x, p.y - horizon, 0.9));
-  float density = mix(0.6, 2.4, uParams[1]);
-  float side = rd.y < 0.0 ? 1.0 : uParams[0];
-  float depth = 0.5 / max(abs(rd.y), 1e-3);
-  vec2 g = rd.xz * depth * density;
-  g.x += (uCam.x - 0.5) * 0.6;
-  g.y += uBeatTime;
-  float fade = exp(-depth * 0.05);
-  float line = gridLines(g) * fade;
-  float pulse = exp(-8.0 * abs(fract(g.y * 0.25 - uBeatTime * 0.5) - 0.5));
-  vec3 col = pal(0.5 + 0.08 * floor(g.y)) * line * (0.7 + 1.6 * uKickPulse * pulse + 0.4 * uEnergy);
-  col += uPalette[1] * 0.06 * fade * (0.4 + uMid);
-  col *= side;
-  float glow = exp(-abs(p.y - horizon) * 14.0);
-  col += mix(uPalette[1], uPalette[3], glow * glow) * glow * (0.25 + 0.3 * uEnergy + 0.4 * uBeat);
+  float n = floor(mix(4.0, 10.0, uParams[1]) + 0.5);
+  float twist = (uParams[0] - 0.5) * 0.5 + 0.12 * uTension;
+  float camZ = uBeatTime * 2.0 + 2.5 * uRise + floor(uCam.z * 64.0) * 4.0;
+  vec3 ro = vec3(tunnelPath(camZ), camZ);
+  vec3 ta = vec3(tunnelPath(camZ + 4.0), camZ + 4.0);
+  vec3 f = normalize(ta - ro);
+  vec3 rt = normalize(cross(vec3(0.0, 1.0, 0.0), f));
+  vec3 up = cross(f, rt);
+  p *= rot(0.3 * sin(uBarTime * TAU / 8.0 + uCam.x * TAU) + 0.03 * uKickPulse);
+  vec3 rd = normalize(p.x * rt + p.y * up + 0.6 * f);
+
+  float t = 0.0;
+  float hit = 0.0;
+  for (int i = 0; i < 48; i++) {
+    float d = tunnelWall(ro + rd * t, n, twist);
+    if (d < 0.003 * (1.0 + t)) {
+      hit = 1.0;
+      break;
+    }
+    t += d * 0.8;
+    if (t > 60.0) break;
+  }
+
+  vec3 q = ro + rd * t;
+  vec2 l = q.xy - tunnelPath(q.z);
+  float s = TAU / n;
+  float af = (atan(l.y, l.x) + twist * q.z) / s + 0.5;
+  float face = mod(floor(af), n);
+  float u = fract(af);
+  float zc = q.z * 0.5;
+  float zi = floor(zc);
+  float zf = fract(zc);
+  float e = min(min(u, 1.0 - u), min(zf, 1.0 - zf));
+  float h = hash21(vec2(face, zi));
+
+  float ringId = floor(zc + 0.5);
+  float dz = min(zf, 1.0 - zf) * 2.0;
+  float rel = q.z - camZ;
+  float chase = exp(-0.35 * abs(rel - 30.0 * fract(uBeatTime)));
+  vec3 ringTone = pal(ringId * 0.13 + 0.3);
+  float ringPower = 0.9 + 2.2 * chase + 1.2 * uKickPulse * exp(-max(rel, 0.0) * 0.12) + 0.8 * uTension;
+
+  float brushed = 0.55 + 0.45 * hash21(vec2(face * 7.0 + floor(u * 24.0), zi));
+  vec3 surf = uPalette[0] * 0.02 + ringTone * exp(-dz * 1.3) * ringPower * 0.45 * brushed;
+  float lit = step(0.74 - 0.3 * uEnergy, fract(h + floor(uBeatTime) * 0.37));
+  surf += pal(zi * 0.07 + h * 0.3) * lit * smoothstep(0.06, 0.12, e) * (0.5 + 1.0 * uBeat);
+  surf *= 0.35 + 0.65 * smoothstep(0.0, 0.05, e);
+  surf += ringTone * smoothstep(0.1, 0.04, dz) * ringPower * 1.6;
+  surf += pal(zi * 0.07 + 0.55) * smoothstep(0.03, 0.0, min(u, 1.0 - u)) * (0.12 + 0.5 * uTension + 0.4 * chase);
+
+  vec3 haze = mix(uPalette[0], uPalette[1], 0.5) * (0.05 + 0.08 * uEnergy);
+  vec3 col = mix(haze, surf, hit * exp(-t * 0.05));
+  vec3 far = vec3(tunnelPath(camZ + 28.0), camZ + 28.0) - ro;
+  vec2 fp = vec2(dot(far, rt), dot(far, up)) / dot(far, f) * 0.6;
+  col += uPalette[3] * (0.04 + 0.35 * uTension + 0.25 * uKickPulse) / (1.0 + 70.0 * dot(p - fp, p - fp));
   outColor = vec4(col, 1.0);
 }`;
 
 /**
- * LED bar meter. Bars interpolate the four band envelopes from kick (left or
- * centre) to air, with a floor reflection. Params: mirror, bars.
+ * Ridgeline: stacked terrain profiles with hidden-line occlusion, one row per
+ * beat towards the camera; the kick lifts the central massif and a highlight
+ * runs through the rows. Params: height, detail.
  */
-const SPECTRUM = `${COMMON}
+const RIDGELINE = `${COMMON}
 void mainImage(out vec4 outColor, in vec2 fragCoord) {
-  vec2 uv = fragCoord / iResolution.xy;
-  float aspect = iResolution.x / iResolution.y;
-  float count = floor(mix(8.0, 40.0, uParams[1]) + 0.5);
-  float x = uParams[0] > 0.5 ? abs(uv.x * 2.0 - 1.0) : uv.x;
-  if (uParams[0] > 0.5) count = floor(count * 0.5 + 0.5);
-  float idx = floor(x * count);
-  float bx = fract(x * count);
-  float u = (idx + 0.5) / count;
+  const float N = 20.0;
+  vec2 p = centered(fragCoord);
+  p *= rot(0.05 * sin(uBarTime * TAU / 8.0 + uCam.x * TAU));
+  float horizon = 0.2;
+  float amp = mix(0.5, 1.5, uParams[0]) * (0.6 + 0.5 * uEnergy);
+  float detail = mix(0.3, 1.0, uParams[1]);
+  float fs = fract(uBeatTime);
+  float base = floor(uBeatTime);
+  float sway = 2.0 * sin(uBarTime * TAU / 16.0 + uCam.y * TAU);
 
-  float b = u * 3.0;
+  vec3 hazeTone = mix(uPalette[1], uPalette[2], 0.5);
+  float up = max(p.y - horizon, 0.0);
+  vec3 col = mix(hazeTone * 0.2, rich(uPalette[0], 0.5) * 0.03, smoothstep(0.0, 0.45, up));
+  col += mix(uPalette[2], uPalette[3], 0.5) * exp(-length(p - vec2(0.0, horizon + 0.04)) * 5.0) * (0.35 + 0.35 * uEnergy + 0.3 * uBeat);
+
+  float sweep = N * fract(uBeatTime * 0.25);
+  for (int i = 0; i < 20; i++) {
+    float fi = float(i);
+    float k = fi + fs;
+    float id = fi - base;
+    float z = 0.6 + (N - k) * 0.3;
+    float xw = p.x * z * 1.15;
+    vec2 np = vec2((xw + sway) * detail, id * 0.37) + uCam.yz * 40.0;
+    float n1 = 0.65 * gnoise(np) + 0.35 * gnoise(np * 2.3 + 17.0);
+    float massif = exp(-xw * xw * 0.12);
+    float reach = smoothstep(0.6, 2.6, z);
+    float hgt = amp * reach * smoothstep(0.3, 0.8, n1) * (0.3 + 0.9 * massif);
+    hgt += amp * 0.4 * reach * uKickPulse * massif * smoothstep(0.35, 0.6, n1);
+    hgt += 0.03 * uAir * sin(xw * 23.0 + id * 5.0 + uSceneTime * 6.0) * massif;
+    float yl = horizon + (hgt - 1.0) / z * 0.62;
+    float slope = dFdx(yl) * iResolution.y;
+    float show = smoothstep(0.0, 3.0, k) * smoothstep(N, N - 1.0, k);
+    float fog = exp(-z * 0.16);
+    vec3 tone = pal(id * 0.045 + 0.3);
+    float below = smoothstep(1.0, -1.0, (p.y - yl) * iResolution.y);
+    vec3 body = mix(hazeTone * 0.2, uPalette[0] * 0.015 + tone * 0.3 * exp(-(yl - p.y) * 5.0 * z), fog);
+    col = mix(col, body, below * show);
+    float w = (1.0 + 2.2 / z) / iResolution.y;
+    float line = smoothstep(w, w * 0.3, abs(p.y - yl) / sqrt(1.0 + slope * slope));
+    float bright = 0.7 + 1.6 * exp(-0.7 * abs(k - sweep)) + 1.3 * uKickPulse * massif * smoothstep(N * 0.3, N, k) + 0.8 * uTension;
+    col += mix(tone, uPalette[3], 0.25) * line * bright * show * mix(0.35, 1.0, fog);
+  }
+  outColor = vec4(col, 1.0);
+}`;
+
+/**
+ * A city of light columns seen from a low flight, two columns per beat. Column
+ * height follows the band envelopes from kick (centre) to air (edges); every
+ * beat sends a wave outwards. Exact grid traversal, at most 56 cells per ray.
+ * Params: height, spread.
+ */
+const BLOCKS = `${COMMON}
+vec2 columnHeight(vec2 c, float camZ, float peak) {
+  vec2 rel = c + 0.5 - vec2(0.0, camZ);
+  float b = clamp(abs(rel.x) / mix(5.0, 16.0, uParams[1]), 0.0, 1.0) * 3.0;
   float low = mix(uKickPulse, uMid, smoothstep(0.0, 1.0, b));
   float high = mix(uSnare, uAir, smoothstep(2.0, 3.0, b));
   float level = mix(low, high, smoothstep(1.0, 2.0, b));
-  float wobble = 0.7 + 0.3 * sin(idx * 2.4 + uBeatTime * PI + hash11(idx + uCam.x * 9.0) * TAU);
-  float height = 0.04 + 0.6 * clamp(level * wobble + 0.3 * uEnergy, 0.0, 1.0);
+  float h = hash21(c);
+  float wobble = 0.55 + 0.45 * sin(h * TAU + uBeatTime * PI * 0.5);
+  float age = fract(uBeatTime);
+  float wave = exp(-0.5 * abs(length(rel - vec2(0.0, 6.0)) - 22.0 * age) - 2.0 * age) * smoothstep(0.1, 0.5, uEnergy);
+  float skyline = gnoise(c * 0.17 + uCam.yz * 30.0) * smoothstep(0.35, 0.7, gnoise(c * 0.06 + 40.0));
+  float lift = clamp(0.25 * h * h * (0.3 + uEnergy) + 0.7 * skyline + 0.7 * level * wobble + 0.5 * wave, 0.0, 1.0);
+  return vec2(0.12 + peak * lift, clamp(0.3 * skyline + 0.9 * level * wobble + wave, 0.0, 1.0));
+}
+void mainImage(out vec4 outColor, in vec2 fragCoord) {
+  const float GAP = 0.07;
+  vec2 p = centered(fragCoord);
+  float peak = mix(1.5, 3.5, uParams[0]);
+  float camZ = uBeatTime * 2.0;
+  float swing = uBarTime * TAU / 8.0 + uCam.x * TAU;
+  vec3 ro = vec3(0.0, peak + 1.5 + 0.3 * sin(swing * 0.5), camZ);
+  vec3 f = normalize(vec3(0.35 * sin(swing), -0.42 + 0.06 * cos(swing), 1.0));
+  vec3 rt = normalize(cross(vec3(0.0, 1.0, 0.0), f));
+  vec3 up = cross(f, rt);
+  p *= rot(0.08 * sin(swing * 0.5));
+  vec3 rd = normalize(p.x * rt + p.y * up + 0.95 * f);
+  rd += 1e-4 * step(abs(rd), vec3(1e-4));
 
-  const float BASE = 0.3;
-  float y = uv.y - BASE;
-  float gap = smoothstep(0.5, 0.42, abs(bx - 0.5));
-  float rows = 60.0;
-  float led = smoothstep(0.5, 0.3, abs(fract(abs(y) * rows) - 0.5));
-  float ya = y >= 0.0 ? y : -y * 2.2;
-  float on = step(ya, height);
-  vec3 tone = ramp(ya / 0.6);
-  vec3 col = tone * on * gap * led * (0.75 + 0.5 * level);
-  col += uPalette[3] * gap * smoothstep(0.012, 0.0, abs(ya - height)) * 2.0;
-  if (y < 0.0) col *= 0.3 * exp(y * 7.0);
-  col += pal(u * 0.5) * exp(-abs(y) * 60.0) * (0.25 + 0.6 * uBeat);
-  col += uPalette[0] * 0.05 * (1.0 - uv.y);
-  col *= 1.0 - 0.3 * abs(uv.x - 0.5) * 2.0 / max(aspect, 1.0);
+  vec3 hazeTone = mix(uPalette[1], uPalette[2], 0.5);
+  float skyGlow = exp(-abs(rd.y + 0.02) * 9.0);
+  vec3 sky = rich(uPalette[0], 0.5) * 0.03 + hazeTone * skyGlow * (0.22 + 0.25 * uEnergy + 0.2 * uBeat);
+  vec3 col = sky;
+
+  if (rd.y < 0.0) {
+    vec2 cell = floor(ro.xz);
+    vec2 rs = sign(rd.xz);
+    vec2 ird = 1.0 / abs(rd.xz);
+    vec2 side = (rs * (cell - ro.xz) + 0.5 + 0.5 * rs) * ird;
+    vec3 m = 1.0 / rd;
+    float t = 0.0;
+    float hit = 0.0;
+    vec3 nrm = vec3(0.0);
+    vec2 info = vec2(0.0);
+    float tGround = -ro.y / rd.y;
+    for (int i = 0; i < 56; i++) {
+      vec2 hh = columnHeight(cell, camZ, peak);
+      float tExit = min(side.x, side.y);
+      vec3 bc = vec3(cell.x + 0.5, hh.x - 20.0, cell.y + 0.5);
+      vec3 nn = m * (ro - bc);
+      vec3 kk = abs(m) * vec3(0.5 - GAP, 20.0, 0.5 - GAP);
+      vec3 t1 = -nn - kk;
+      vec3 t2 = -nn + kk;
+      float tN = max(max(t1.x, t1.y), t1.z);
+      float tF = min(min(t2.x, t2.y), t2.z);
+      if (tN < tF && tF > 0.0 && tN < tExit) {
+        hit = 1.0;
+        t = max(tN, 0.0);
+        nrm = step(t1.yzx, t1.xyz) * step(t1.zxy, t1.xyz);
+        info = hh;
+        break;
+      }
+      if (tGround < tExit) {
+        hit = 2.0;
+        t = tGround;
+        break;
+      }
+      vec2 mask = side.x < side.y ? vec2(1.0, 0.0) : vec2(0.0, 1.0);
+      side += mask * ird;
+      cell += mask * rs;
+      t = tExit;
+      if (t > 60.0) break;
+    }
+    if (hit > 0.5) {
+      vec3 q = ro + rd * t;
+      vec3 surf;
+      if (hit > 1.5) {
+        surf = hazeTone * 0.02;
+      } else {
+        vec3 tone = ramp(info.x / (peak + 0.12));
+        vec2 uv = abs(fract(q.xz) - 0.5) / (0.5 - GAP);
+        float level = info.y;
+        if (nrm.y > 0.5) {
+          float rim = smoothstep(0.8, 0.97, max(uv.x, uv.y));
+          surf = tone * (0.12 + 1.2 * level) + mix(tone, uPalette[3], 0.5) * rim * (0.6 + 2.0 * level);
+        } else {
+          float dy = info.x - q.y;
+          float corner = smoothstep(0.9, 1.0, nrm.x > 0.5 ? uv.y : uv.x);
+          float shade = nrm.x > 0.5 ? 0.6 : 1.0;
+          surf = tone * shade * (0.03 + (0.25 + 1.3 * level) * exp(-dy * mix(3.5, 1.2, level)));
+          surf += mix(tone, uPalette[3], 0.5) * smoothstep(0.05, 0.0, dy) * (0.5 + 1.6 * level);
+          surf += tone * corner * 0.12;
+        }
+      }
+      col = mix(sky, surf, exp(-t * 0.045));
+    }
+  }
   outColor = vec4(col, 1.0);
 }`;
 
 /**
- * Self-similar rings in log-polar space rushing outwards; with tension they
- * accelerate, thin out, spin and the core lights up. Params: density, segments.
+ * Gyroscope of glowing tori marched as emissive volume (at most 48 steps).
+ * The rings tumble freely; rising tension spins them up and pulls them into
+ * one plane while the core ignites. Params: rings, segments.
  */
 const RISER_RINGS = `${COMMON}
 void mainImage(out vec4 outColor, in vec2 fragCoord) {
   vec2 p = centered(fragCoord);
-  p += uTension * uTension * 0.012 * (hash22(vec2(floor(uSceneTime * 30.0), 3.0)) - 0.5);
-  float r = length(p) + 1e-4;
-  float a = atan(p.y, p.x) / TAU;
-  float density = mix(1.5, 5.0, uParams[0]);
-  float t = uSceneTime * 0.4 + 2.2 * uRise;
-  float l = log(r) * density - t;
-  float id = floor(l);
-  float f = fract(l);
-  float width = mix(0.3, 0.07, uTension);
-  float ring = smoothstep(width, width * 0.4, abs(f - 0.5));
-  float segs = floor(mix(1.0, 12.0, uParams[1]) + 0.5);
-  float dir = mod(id, 2.0) * 2.0 - 1.0;
-  float sa = fract(a * segs + dir * (uBarTime * 0.25 + 0.3 * uRise) + hash11(id) );
-  float dash = segs > 1.5 ? smoothstep(0.0, 0.04, sa) * smoothstep(0.75, 0.71, sa) : 1.0;
-  vec3 col = pal(id * 0.13 + 0.2) * ring * dash * (0.4 + 1.1 * uTension + 0.5 * uBeat);
-  col += uPalette[0] * 0.1 * (1.0 - ring);
-  float core = exp(-r * mix(9.0, 3.0, uTension));
-  col += mix(uPalette[2], uPalette[3], uTension) * core * (0.2 + 1.4 * uTension * uTension + 0.4 * uKickPulse);
-  col *= smoothstep(0.0, 0.05, r) * 0.9 + 0.1;
+  p += uTension * uTension * 0.01 * (hash22(vec2(floor(uSceneTime * 30.0), 3.0)) - 0.5);
+  p *= rot(0.2 * sin(uBarTime * TAU / 8.0 + uCam.y * TAU));
+  float n = floor(mix(3.0, 6.0, uParams[0]) + 0.5);
+  float segs = floor(mix(0.0, 10.0, uParams[1]) + 0.5);
+  float spin = uSceneTime * 0.35 + 1.8 * uRise + uCam.x * 10.0;
+  float lock = smoothstep(0.5, 1.0, uTension);
+  float amp = mix(1.35, 0.1, lock);
+  vec3 ro = vec3(0.0, 0.0, -3.7 + 0.5 * uTension);
+  vec3 rd = normalize(vec3(p, 1.25));
+
+  float r = length(p);
+  vec3 col = uPalette[0] * 0.04 * (1.0 - 0.6 * r);
+  float dc = length(cross(ro, rd));
+  col += mix(uPalette[2], uPalette[3], uTension) * exp(-dc * mix(10.0, 5.0, uTension)) * (0.25 + 1.0 * uTension * uTension + 0.5 * uKickPulse);
+
+  mat3 frame[6];
+  for (int k = 0; k < 6; k++) {
+    float fk = float(k);
+    float a1 = amp * sin(spin * (0.9 + 0.23 * fk) + fk * 1.7);
+    float a2 = amp * cos(spin * (0.7 + 0.17 * fk) + fk * 2.9);
+    float c1 = cos(a1), s1 = sin(a1), c2 = cos(a2), s2 = sin(a2);
+    frame[k] = mat3(c2, 0.0, s2, 0.0, 1.0, 0.0, -s2, 0.0, c2) * mat3(1.0, 0.0, 0.0, 0.0, c1, -s1, 0.0, s1, c1);
+  }
+
+  float reach = 0.35 + 0.2 * (n - 1.0) + 0.12;
+  float b = dot(ro, rd);
+  float disc = b * b - dot(ro, ro) + reach * reach;
+  if (disc > 0.0) {
+    float root = sqrt(disc);
+    float t = -b - root + 0.03 * hash21(fragCoord + fract(uSceneTime) * 61.0);
+    float tEnd = -b + root;
+    float gain = 0.8 + 0.6 * uTension + 0.4 * uBeat + 0.4 * uKickPulse;
+    for (int i = 0; i < 48; i++) {
+      vec3 q = ro + rd * t;
+      float dmin = 1.0;
+      vec3 glow = vec3(0.0);
+      for (int k = 0; k < 6; k++) {
+        float fk = float(k);
+        if (fk >= n) break;
+        vec3 w = frame[k] * q;
+        float radius = 0.35 + 0.2 * fk;
+        float d = length(vec2(length(w.xy) - radius, w.z)) - 0.008;
+        float dir = mod(fk, 2.0) * 2.0 - 1.0;
+        float sa = fract(atan(w.y, w.x) / TAU * segs * (1.0 + fk) + dir * spin * 0.35);
+        float dash = segs > 0.5 ? smoothstep(0.0, 0.05, sa) * smoothstep(0.72, 0.67, sa) : 1.0;
+        float dd = max(d, 0.0);
+        glow += pal(fk * 0.17 + 0.2) * dash * (0.0014 / (0.0003 + dd * dd) + 0.03 * exp(-dd * 12.0));
+        dmin = min(dmin, abs(d));
+      }
+      float ds = clamp(dmin * 0.7, 0.01, 0.3);
+      col += glow * ds * gain;
+      t += ds;
+      if (t > tEnd) break;
+    }
+  }
   outColor = vec4(col, 1.0);
 }`;
 
 /**
- * Radial star streaks from the vanishing point; tension stretches them into
- * warp lines, kicks push the travel. Params: density, streak.
+ * Depth-sorted particle field with a focal plane: particles away from focus
+ * swell into soft bokeh discs, tension and kicks stretch the sharp ones into
+ * warp streaks. Six layers, four cells each. Params: density, streak.
  */
 const STARFIELD = `${COMMON}
 void mainImage(out vec4 outColor, in vec2 fragCoord) {
   vec2 p = centered(fragCoord);
-  p -= 0.08 * vec2(sin(uBarTime * TAU / 8.0 + uCam.x * TAU), cos(uBarTime * TAU / 4.0 + uCam.y * TAU));
-  float r = length(p) + 1e-4;
-  float a = atan(p.y, p.x) / TAU + 0.5;
-  float travel = uSceneTime * 0.12 + 0.7 * uRise + 0.35 * uFlow + uBeatTime * 0.04;
-  float streak = mix(0.02, 0.5, uParams[1]) * (0.25 + 1.6 * uTension + 0.8 * uKickPulse);
+  vec2 drift = 0.12 * vec2(sin(uBarTime * TAU / 8.0 + uCam.x * TAU), cos(uBarTime * TAU / 6.0 + uCam.y * TAU));
+  vec2 pc = p - drift;
+  float r = length(pc) + 1e-4;
+  float push = floor(uBeatTime) + smoothstep(0.0, 0.35, fract(uBeatTime));
+  float travel = uSceneTime * 0.04 + 0.3 * uRise + 0.1 * uFlow + 0.02 * push;
+  float stretch = mix(0.0, 8.0, uParams[1]) * (1.5 * uTension + 0.15 * uKickPulse) * smoothstep(0.0, 0.3, r);
+  float cells = mix(3.0, 8.0, uParams[0]);
   vec3 col = vec3(0.0);
-  for (int layer = 0; layer < 4; layer++) {
+  for (int layer = 0; layer < 6; layer++) {
     float fl = float(layer);
-    float n = floor(mix(40.0, 140.0, uParams[0])) * (1.0 + 0.5 * fl);
-    float cell = floor(a * n);
-    float fa = fract(a * n) - 0.5;
-    vec2 h = hash22(vec2(cell, fl * 7.0 + uCam.z * 31.0));
-    float s = fract(h.x + travel * (0.5 + h.y));
-    float head = s * s * 1.1;
-    float tail = head * (1.0 - streak) - 0.003;
-    float along = smoothstep(tail, head, r) * step(r, head);
-    float width = max(0.0015 * (1.0 + 3.0 * head), 1.0 / iResolution.y);
-    float across = smoothstep(width, 0.0, abs(fa) * r * TAU / n);
-    float bright = (0.3 + 0.7 * h.y) * smoothstep(0.0, 0.15, s) * (0.5 + 2.5 * head);
-    col += pal(h.x * 0.6 + fl * 0.2 + 0.4) * along * across * bright;
+    float z = fract(fl / 6.0 - travel);
+    float depth = mix(0.3, 4.5, z * z);
+    float fade = smoothstep(1.0, 0.85, z) * smoothstep(0.0, 0.1, z);
+    mat2 turn = rot(fl * 2.4 + 0.15 * sin(uBarTime * TAU / 16.0));
+    vec2 g = turn * pc * depth * cells + fl * 19.7;
+    vec2 radial = turn * (pc / r);
+    vec2 id = floor(g);
+    vec2 f = fract(g);
+    vec2 near = step(0.5, f) * 2.0 - 1.0;
+    float blur = 0.2 * abs(z - 0.45);
+    for (int j = 0; j < 2; j++) {
+      for (int i = 0; i < 2; i++) {
+        vec2 o = vec2(float(i), float(j)) * near;
+        vec2 h = hash22(id + o + fl * 31.0 + floor(uCam.z * 97.0));
+        vec2 c = o + 0.5 + (fract(h.yx * 57.31 + h * 13.7) - 0.5) * 0.5;
+        vec2 d = f - c;
+        float rad = 0.025 + 0.035 * h.y + blur;
+        float pull = 1.0 + min(stretch * smoothstep(0.06, 0.02, blur), 0.7 / rad - 1.0);
+        float along = dot(d, radial);
+        float dd = length(vec2(along / pull, length(d - along * radial)));
+        float disc = smoothstep(rad, rad * 0.8, dd);
+        float rim = 1.0 + 0.7 * smoothstep(rad * 0.55, rad * 0.95, dd) * smoothstep(0.03, 0.08, blur);
+        float power = 0.004 / (rad * rad) / sqrt(pull);
+        float twinkle = 0.65 + 0.35 * sin(uSceneTime * (1.0 + 3.0 * h.y) + h.x * 40.0);
+        col += pal(h.y * 0.7 + fl * 0.11 + 0.4) * disc * rim * power * twinkle * fade * step(0.3, h.x);
+      }
+    }
   }
-  col *= 0.9 + 1.2 * uEnergy + 1.5 * uBeat * uTension;
-  col += uPalette[3] * exp(-r * 14.0) * (0.15 + 1.5 * uTension + 0.6 * uKickPulse);
+  col *= 0.8 + 0.9 * uEnergy + 0.5 * uBeat;
+  col += uPalette[0] * 0.03 + mix(uPalette[1], uPalette[2], 0.5) * 0.05 * fbm3(p * 1.5 + uCam.xy * 9.0 + 0.02 * uSceneTime);
+  col += uPalette[3] * exp(-r * 12.0) * (0.03 + 0.7 * uTension * uTension + 0.3 * uKickPulse);
   outColor = vec4(col, 1.0);
 }`;
 
@@ -291,33 +508,77 @@ void mainImage(out vec4 outColor, in vec2 fragCoord) {
 }`;
 
 /**
- * Log-polar checker tunnel: bevelled tiles step outwards on the beat, random
- * tiles fire on the kick. Params: rotate (0.5 is still), wedges.
+ * Broken mirror: Voronoi shards with exact edges, each a tilted pane that
+ * refracts a banded backdrop and catches a moving light. Shards tumble in
+ * eased steps on the beat; the kick opens the cracks. Params: shards, tumble.
  */
-const WEDGES = `${COMMON}
+const FRACTURE = `${COMMON}
+vec2 shardPoint(vec2 cell, float tick) {
+  vec2 o = hash22(cell);
+  return 0.5 + 0.38 * sin(TAU * o + 0.5 * tick * (0.5 + o.yx));
+}
+vec3 backdrop(vec2 q, float t) {
+  float r = length(q);
+  float a = atan(q.y, q.x);
+  float bands = sin(r * 10.0 - t * PI + 1.5 * sin(a * 3.0 + t * 0.5));
+  return pal(r * 0.55 - t * 0.125 + 0.12 * sin(a * 2.0)) * (0.1 + 0.9 * smoothstep(-0.2, 0.3, bands));
+}
 void mainImage(out vec4 outColor, in vec2 fragCoord) {
   vec2 p = centered(fragCoord);
-  float r = length(p) + 1e-4;
-  float a = atan(p.y, p.x) / TAU;
-  float n = 2.0 * floor(mix(3.0, 9.0, uParams[1]) + 0.5);
-  float step_ = floor(uBeatTime) + smoothstep(0.0, 0.3, fract(uBeatTime));
-  float spin = (uParams[0] - 0.5) * 2.0;
-  float z = log(r) * n / TAU;
-  vec2 c = vec2(a * n + spin * uBarTime * 2.0 + 0.5 * sin(z * 0.6 + uCam.x * TAU), z - step_ * 0.5);
-  vec2 id = floor(c);
-  vec2 f = fract(c);
-  float checker = mod(id.x + id.y, 2.0);
-  float e = min(min(f.x, 1.0 - f.x), min(f.y, 1.0 - f.y));
-  float bevel = smoothstep(0.0, 0.18, e);
-  float shade = 0.55 + 0.45 * (f.x - f.y);
-  vec3 tile = pal(id.y * 0.08 + 0.1 * checker + 0.3);
-  vec3 col = mix(uPalette[0] * 0.07, tile * shade, checker) * (0.25 + 0.75 * bevel);
-  col += tile * (1.0 - bevel) * checker * 0.5;
-  float fire = step(0.78, hash21(vec2(mod(id.x, n), id.y) + floor(uBeatTime * 2.0) * 13.0));
-  col += uPalette[3] * fire * bevel * (0.15 + 2.2 * uKickPulse);
-  col *= 0.65 + 0.6 * uBeat + 0.4 * uEnergy;
-  col *= smoothstep(0.0, 0.22, r);
-  col += uPalette[3] * exp(-r * 9.0) * (0.3 + 2.0 * uKickPulse);
+  float tick = floor(uBeatTime) + smoothstep(0.0, 0.25, fract(uBeatTime));
+  float scale = mix(2.5, 7.0, uParams[0]);
+  vec2 g = p * rot(0.12 * tick + uCam.x * TAU) * scale * (1.0 - 0.06 * uKickPulse) + floor(uCam.yz * 30.0);
+  vec2 ip = floor(g);
+  vec2 fp = fract(g);
+  vec2 mg = vec2(0.0);
+  vec2 mr = vec2(0.0);
+  float md = 8.0;
+  for (int j = -1; j <= 1; j++) {
+    for (int i = -1; i <= 1; i++) {
+      vec2 o = vec2(float(i), float(j));
+      vec2 rr = o + shardPoint(ip + o, tick) - fp;
+      float d = dot(rr, rr);
+      if (d < md) {
+        md = d;
+        mr = rr;
+        mg = o;
+      }
+    }
+  }
+  float ed = 8.0;
+  for (int j = -2; j <= 2; j++) {
+    for (int i = -2; i <= 2; i++) {
+      vec2 o = mg + vec2(float(i), float(j));
+      vec2 rr = o + shardPoint(ip + o, tick) - fp;
+      vec2 dv = rr - mr;
+      if (dot(dv, dv) > 1e-5) ed = min(ed, dot(0.5 * (mr + rr), normalize(dv)));
+    }
+  }
+  vec2 cid = ip + mg;
+  vec2 h = hash22(cid + 3.3);
+  float h2 = hash21(cid + 9.1);
+  float tumble = mix(0.15, 1.1, uParams[1]) * (0.4 + 0.6 * uEnergy);
+  vec2 tilt = tumble * vec2(sin(tick * (0.6 + h.x) + h.y * TAU), cos(tick * (0.5 + h.y) + h.x * TAU));
+  vec3 n = normalize(vec3(tilt, 1.0));
+
+  vec2 local = -mr / scale;
+  vec2 sp = p * (1.0 + 0.2 * (h2 - 0.5) * (0.5 + uKickPulse)) + n.xy * 0.4;
+  vec3 col = backdrop(sp, uBeatTime) * (0.5 + 0.6 * n.z);
+  float sheen = dot(local * scale, tilt);
+  col *= 0.8 + 0.5 * sheen;
+  float la = uBarTime * TAU / 2.0;
+  vec3 light = normalize(vec3(0.55 * sin(la), 0.45 * cos(la * 0.5), 1.0));
+  float spec = pow(max(dot(n, light), 0.0), 40.0);
+  col += mix(uPalette[2], uPalette[3], 0.7) * spec * (1.2 + 1.0 * uKickPulse);
+  float fire = step(0.8, fract(h2 + floor(uBeatTime * 2.0) * 0.37));
+  col += uPalette[3] * fire * (0.1 + 0.8 * uKickPulse);
+
+  float gap = 0.012 + 0.055 * uKickPulse;
+  float inside = smoothstep(gap, gap + 0.02, ed);
+  float bevel = smoothstep(gap + 0.08, gap + 0.01, ed) * inside;
+  col = col * inside + mix(pal(h.x), uPalette[3], 0.4) * bevel * (0.4 + 0.4 * uBeat);
+  col += mix(uPalette[2], uPalette[3], 0.5) * (1.0 - inside) * (0.03 + 0.8 * uKickPulse);
+  col *= 0.6 + 0.35 * uEnergy;
   outColor = vec4(col, 1.0);
 }`;
 
@@ -342,7 +603,7 @@ export const BUILT_IN_SCENES: SceneSpec[] = [
   },
   {
     id: 'plasma',
-    name: 'Plasma',
+    name: 'Liquid Chrome',
     tags: ['AMBIENT', 'BUILDUP'],
     feedback: false,
     enabled: true,
@@ -359,22 +620,22 @@ export const BUILT_IN_SCENES: SceneSpec[] = [
     source: TUNNEL,
   },
   {
-    id: 'grid-floor',
-    name: 'Grid Floor',
+    id: 'ridgeline',
+    name: 'Ridgeline',
     tags: ['GROOVE', 'COOLDOWN'],
     feedback: false,
     enabled: true,
-    params: [param('Ceiling', 0.6), param('Density', 0.4)],
-    source: GRID_FLOOR,
+    params: [param('Height', 0.5), param('Detail', 0.4)],
+    source: RIDGELINE,
   },
   {
-    id: 'spectrum-bars',
-    name: 'Spectrum Bars',
+    id: 'blocks',
+    name: 'Block City',
     tags: ['GROOVE', 'COOLDOWN', 'PEAK'],
     feedback: false,
     enabled: true,
-    params: [{ label: 'Mirror', min: 0, max: 1, step: 1, default: 1 }, param('Bars', 0.5)],
-    source: SPECTRUM,
+    params: [param('Height', 0.5), param('Spread', 0.5)],
+    source: BLOCKS,
   },
   {
     id: 'riser-rings',
@@ -382,7 +643,7 @@ export const BUILT_IN_SCENES: SceneSpec[] = [
     tags: ['BUILDUP'],
     feedback: false,
     enabled: true,
-    params: [param('Density', 0.5), param('Segments', 0.4)],
+    params: [param('Rings', 0.5), param('Segments', 0)],
     source: RISER_RINGS,
   },
   {
@@ -404,13 +665,13 @@ export const BUILT_IN_SCENES: SceneSpec[] = [
     source: BURST,
   },
   {
-    id: 'strobe-wedges',
-    name: 'Strobe Wedges',
+    id: 'fracture',
+    name: 'Fracture',
     tags: ['DROP', 'PEAK'],
     feedback: false,
     enabled: true,
-    params: [param('Rotate', 0.6), param('Wedges', 0.5)],
-    source: WEDGES,
+    params: [param('Shards', 0.4), param('Tumble', 0.6)],
+    source: FRACTURE,
   },
   ...EXTRA_SCENES,
 ];

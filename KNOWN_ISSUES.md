@@ -12,8 +12,16 @@ devices in Chromium.
   full-rate file monitor and the 22.05 kHz analysis copy (`getOutputTimestamp()` and
   the 2 s drift re-sync path).
 - Real MIDI ports: timestamped clock out, clock in.
-- A real GPU: frame rates are unmeasured. `corridor` and `horizon` are the scenes most
-  likely to need render scale 0.75 on weak integrated graphics.
+- A real GPU: frame rates are unmeasured. On software WebGL at 640x360 the scenes
+  rewritten in the December 2026 visual pass cost 14-40 ms a frame against 15-24 ms for
+  the older ones; `ridgeline`, `starfield-warp` and `blocks` (32-40 ms) are the most
+  likely to need render scale 0.75 on weak integrated graphics, then `corridor` and
+  `horizon`.
+- The rewritten scenes (`plasma`, `tunnel`, `ridgeline`, `blocks`, `riser-rings`,
+  `starfield-warp`, `fracture`) were judged on stills and eight-frame sequences driven by
+  a synthetic 128 BPM envelope, not in motion against real audio. `fracture` and `blocks`
+  brighten a large part of the frame on every kick; this is outside the strobe cap and
+  was not measured against a flash-safety limit.
 - `KHR_parallel_shader_compile`: exercised only with a faked extension. Without the
   extension a cut to a scene that is not yet compiled still blocks.
 - Fullscreen on a second display, the blocked-pop-up path, browsers other than
@@ -62,8 +70,11 @@ devices in Chromium.
 - Running stings do not survive closing and reopening the output window.
 - `pipeline.setActiveScene(id)` exists in core but is not wired: there is no way for the
   operator to pick a specific scene directly, only "next scene".
-- `spectrum-bars` Mirror is still a stepped slider. Slider labels and defaults changed
-  in the rework; saved values were migrated to `autovj.settings.v2` and some reset.
+- Slider labels and defaults changed in the rework; saved values were migrated to
+  `autovj.settings.v2` and some reset.
+- `grid-floor`, `spectrum-bars` and `strobe-wedges` were replaced by `ridgeline`, `blocks`
+  and `fracture`. Saved enable flags and slider values for the old ids are ignored, and
+  external OSC mappings keyed on those `cut` details no longer fire.
 - No Content-Security-Policy on the pages. Imported SVG is rebuilt from an allow-list,
   but a CSP would be sensible defence in depth; it was left out because it risks
   breaking the Vite dev server and the ONNX wasm loader.
@@ -81,3 +92,7 @@ devices in Chromium.
 - The root vitest config does not include `apps/web`; its pure-logic tests run inside
   Playwright (`e2e/stings-unit.spec.ts`).
 - e2e needs `AUTOVJ_CHROMIUM` on NixOS/WSL (see README).
+- `e2e/control.spec.ts` "microphone input tracks the synthetic EDM track" is flaky on
+  software WebGL: the tempo did not settle within 0.8 BPM in 45 s in 4 of 5 runs
+  (2 of 2 with the previous scene set, 2 of 3 with the current one). The output and
+  source-switching specs each failed once in a full run and passed when re-run.
