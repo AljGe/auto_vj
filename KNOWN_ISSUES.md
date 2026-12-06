@@ -18,7 +18,8 @@ devices in Chromium.
   likely to need render scale 0.75 on weak integrated graphics, then `corridor` and
   `horizon`.
 - The rewritten scenes (`plasma`, `tunnel`, `ridgeline`, `blocks`, `riser-rings`,
-  `starfield-warp`, `fracture`) were judged on stills and eight-frame sequences driven by
+  `starfield-warp`, `fracture`) and the five style scenes in `scenes/styles.ts`
+  (`mercury`, `hyperbloom`, `acid-wave`, `y2k`, `aero`; 12-28 ms) were judged on stills and eight-frame sequences driven by
   a synthetic 128 BPM envelope, not in motion against real audio. `fracture` and `blocks`
   brighten a large part of the frame on every kick; this is outside the strobe cap and
   was not measured against a flash-safety limit.
@@ -64,6 +65,9 @@ devices in Chromium.
 
 ## Visuals and stings
 
+- `aero` mixes a fixed aqua and lime half-and-half with the director palette, so it
+  follows palette changes less than every other scene. `hyperbloom` is written to
+  overexpose; at high energy its flowers wash towards white.
 - Stings are a DOM overlay: they sit outside bloom, feedback and chromatic aberration.
   Rasterising them into the GL pipeline (and exposing them to scenes as a texture) is
   not implemented.
@@ -96,3 +100,5 @@ devices in Chromium.
   software WebGL: the tempo did not settle within 0.8 BPM in 45 s in 4 of 5 runs
   (2 of 2 with the previous scene set, 2 of 3 with the current one). The output and
   source-switching specs each failed once in a full run and passed when re-run.
+  With the style scenes added it failed 2 of 3 more runs, once on the step-time bound
+  (median p95 23.3 ms against 23.2 ms).

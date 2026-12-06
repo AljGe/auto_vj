@@ -1,6 +1,7 @@
 import type { SceneSpec } from '../engine/showState';
 import { EXTRA_SCENES } from './extra';
 import { COMMON, param } from './lib';
+import { STYLE_SCENES } from './styles';
 
 /** Domain-warped gradient-noise clouds with a star layer. Params: scale, drift. */
 const NEBULA = `${COMMON}
@@ -674,4 +675,5 @@ export const BUILT_IN_SCENES: SceneSpec[] = [
     source: FRACTURE,
   },
   ...EXTRA_SCENES,
+  ...STYLE_SCENES,
 ];

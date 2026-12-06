@@ -143,8 +143,9 @@ each declared `uParamN` becomes a slider bound to exactly that element. A scene 
 shader fails to compile in the preview or the output window is flagged **shader failed**
 in the list instead of silently rendering black.
 
-Sixteen built-in scenes cover ambient drift, grooves, builds, drops and peaks, from 2D
-feedback and flow fields to raymarched tunnels, column fields and mirror surfaces. Feedback
+Twenty-one built-in scenes cover ambient drift, grooves, builds, drops and peaks, from 2D
+feedback and flow fields to raymarched tunnels, column fields and mirror surfaces, plus
+five style pieces (`mercury`, `hyperbloom`, `acid-wave`, `y2k`, `aero`). Feedback
 scenes read their own previous frame through `iChannel0`. Slider values persist per
 scene; a slider that was renamed or moved by an update starts from its new default.
 
