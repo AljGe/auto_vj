@@ -1,0 +1,627 @@
+/**
+ * WebGL2 renderer: scene pass per slot into a float target, bloom chain over
+ * the crossfaded image, composite with grade, tonemap, strobe, flash, blackout
+ * and dither. Scene programs live in one cache shared by both slots and are
+ * compiled ahead of time, spread over frames.
+ */
+
+import type { FrameState, SceneSpec, SlotState } from '../engine/showState';
+import { wrapScene } from '../importShaders';
+import { SCENE_UNIFORMS, type SceneUniform } from '../shaderProtocol';
+import { BLOOM_DOWN, BLOOM_PREFILTER, BLOOM_UP, BORDER, COMPOSITE, VERTEX } from './passes';
+
+interface Program {
+  program: WebGLProgram;
+  uniforms: Map<string, WebGLUniformLocation | null>;
+}
+
+type SceneLocations = Record<SceneUniform, WebGLUniformLocation | null>;
+
+interface SceneProgram {
+  source: string;
+  status: 'compiling' | 'ready' | 'failed';
+  program: WebGLProgram | null;
+  shader: WebGLShader | null;
+  locations: SceneLocations | null;
+  /** Show-clock time a slot first needed this program while it was compiling. */
+  wantedAt: number;
+}
+
+interface Target {
+  fbo: WebGLFramebuffer;
+  tex: WebGLTexture;
+  w: number;
+  h: number;
+}
+
+/** A ping-pong target pair owned by one running scene (`SlotState.serial`). */
+interface RenderSlot {
+  serial: number;
+  targets: [Target, Target] | null;
+  write: number;
+  last: number;
+}
+
+interface ParallelCompile {
+  COMPLETION_STATUS_KHR: number;
+}
+
+/** Bloom gain per level relative to the level below it (wider = a bit stronger). */
+const BLOOM_SPREAD = 1.15;
+const BLOOM_THRESHOLD = 0.55;
+const BLOOM_KNEE = 0.45;
+const BLOOM_MAX_LEVELS = 8;
+/** Compiles in flight at once when the driver compiles in the background. */
+const PARALLEL_COMPILES = 2;
+/** Longest a cut waits on a background compile before it is forced (seconds). */
+const COMPILE_HOLD = 0.4;
+/** ACES places scene 0.18 below display 0.18; this pre-gain puts it back. */
+const EXPOSURE_BIAS = 1.46;
+
+export class Renderer {
+  private readonly gl: WebGL2RenderingContext | null;
+  readonly ok: boolean;
+  /** Linear gain before the tonemap; 1 keeps mid grey where scenes put it. */
+  exposure = 1;
+  /** How far colours are pulled to the director palette by luminance, 0..1. */
+  paletteTint = 0.2;
+  private readonly canvas: HTMLCanvasElement;
+  private readonly vao: WebGLVertexArrayObject | null = null;
+  private readonly parallel: ParallelCompile | null = null;
+  private vertexShader: WebGLShader | null = null;
+  private composite: Program | null = null;
+  private prefilter: Program | null = null;
+  private down: Program | null = null;
+  private up: Program | null = null;
+  private border: Program | null = null;
+  private blackTex: WebGLTexture | null = null;
+  private warmTarget: Target | null = null;
+  private floatTargets = false;
+  private readonly programs = new Map<string, SceneProgram>();
+  private readonly slots: [RenderSlot, RenderSlot] = [
+    { serial: -1, targets: null, write: 0, last: 0 },
+    { serial: -1, targets: null, write: 0, last: 0 },
+  ];
+  private shownA: RenderSlot | null = null;
+  private sceneList: SceneSpec[] | null = null;
+  private readonly sceneById = new Map<string, SceneSpec>();
+  private compileQueue: SceneSpec[] = [];
+  private compiling = 0;
+  private bloom: Target[] = [];
+  private readonly paletteFlat = new Float32Array(12);
+  private readonly paramsFlat = new Float32Array(8);
+  private width = 1;
+  private height = 1;
+
+  constructor(canvas: HTMLCanvasElement) {
+    this.canvas = canvas;
+    const gl = canvas.getContext('webgl2', {
+      alpha: false,
+      antialias: false,
+      depth: false,
+      stencil: false,
+      powerPreference: 'high-performance',
+      desynchronized: true,
+    });
+    this.gl = gl;
+    if (!gl) {
+      this.ok = false;
+      return;
+    }
+    this.floatTargets = gl.getExtension('EXT_color_buffer_float') !== null;
+    this.parallel = gl.getExtension('KHR_parallel_shader_compile') as ParallelCompile | null;
+    this.vao = gl.createVertexArray();
+    gl.bindVertexArray(this.vao);
+    gl.disable(gl.DEPTH_TEST);
+    gl.disable(gl.CULL_FACE);
+    gl.disable(gl.BLEND);
+    this.vertexShader = compile(gl, gl.VERTEX_SHADER, VERTEX);
+    this.composite = makeProgram(gl, VERTEX, COMPOSITE);
+    this.prefilter = makeProgram(gl, VERTEX, BLOOM_PREFILTER);
+    this.down = makeProgram(gl, VERTEX, BLOOM_DOWN);
+    this.up = makeProgram(gl, VERTEX, BLOOM_UP);
+    this.border = makeProgram(gl, VERTEX, BORDER);
+    this.blackTex = makeBlackTexture(gl);
+    this.warmTarget = createTarget(gl, 1, 1, gl.RGBA8);
+    this.ok =
+      this.vertexShader !== null &&
+      this.composite !== null &&
+      this.prefilter !== null &&
+      this.down !== null &&
+      this.up !== null &&
+      this.border !== null &&
+      this.blackTex !== null;
+  }
+
+  resize(width: number, height: number, pixelRatio = 1): void {
+    const w = Math.max(1, Math.round(width * pixelRatio));
+    const h = Math.max(1, Math.round(height * pixelRatio));
+    if (w === this.width && h === this.height && this.slots[0].targets) return;
+    this.width = w;
+    this.height = h;
+    this.canvas.width = w;
+    this.canvas.height = h;
+    const gl = this.gl;
+    if (!gl) return;
+    gl.viewport(0, 0, w, h);
+    const sceneFormat = this.floatTargets ? gl.RGBA16F : gl.RGBA8;
+    for (const slot of this.slots) {
+      if (slot.targets) for (const t of slot.targets) deleteTarget(gl, t);
+      slot.targets = [createTarget(gl, w, h, sceneFormat), createTarget(gl, w, h, sceneFormat)];
+      slot.serial = -1;
+      slot.write = 0;
+      slot.last = 0;
+    }
+    this.shownA = null;
+
+    // Half resolution down to roughly 8 px on the short side: the widest level
+    // spans the same fraction of the picture at any output size.
+    for (const t of this.bloom) deleteTarget(gl, t);
+    this.bloom = [];
+    const levels = Math.min(BLOOM_MAX_LEVELS, Math.max(2, Math.floor(Math.log2(Math.min(w, h))) - 3));
+    let bloomFormat: number = sceneFormat;
+    if (this.floatTargets) {
+      const probe = createTarget(gl, 4, 4, gl.R11F_G11F_B10F);
+      gl.bindFramebuffer(gl.FRAMEBUFFER, probe.fbo);
+      if (gl.checkFramebufferStatus(gl.FRAMEBUFFER) === gl.FRAMEBUFFER_COMPLETE) bloomFormat = gl.R11F_G11F_B10F;
+      gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+      deleteTarget(gl, probe);
+    }
+    let bw = w;
+    let bh = h;
+    for (let i = 0; i < levels; i++) {
+      bw = Math.max(1, bw >> 1);
+      bh = Math.max(1, bh >> 1);
+      this.bloom.push(createTarget(gl, bw, bh, bloomFormat));
+    }
+  }
+
+  /**
+   * Queue every enabled scene for compilation so no cut has to wait for one.
+   * `render` calls this itself whenever it is handed a new `scenes` array and
+   * then works the queue off a little each frame; call it directly only to
+   * start warming up before the first frame.
+   */
+  prepare(scenes: SceneSpec[]): void {
+    if (!this.gl || !this.ok) return;
+    this.sceneList = scenes;
+    this.sceneById.clear();
+    for (const scene of scenes) this.sceneById.set(scene.id, scene);
+    for (const [id, entry] of this.programs) {
+      const spec = this.sceneById.get(id);
+      if (!spec || spec.source !== entry.source) this.dropProgram(id, entry);
+    }
+    this.compileQueue = scenes.filter((s) => s.enabled && s.source !== undefined && !this.programs.has(s.id));
+  }
+
+  /** True once every enabled scene has been compiled (or has failed). */
+  get warm(): boolean {
+    return this.compileQueue.length === 0 && this.compiling === 0;
+  }
+
+  /** Ids of scenes whose shader failed to compile or link. */
+  get failedScenes(): string[] {
+    const out: string[] = [];
+    for (const [id, entry] of this.programs) if (entry.status === 'failed') out.push(id);
+    return out;
+  }
+
+  render(f: FrameState, scenes: SceneSpec[]): void {
+    const gl = this.gl;
+    if (!gl || !this.ok) return;
+    if (!this.slots[0].targets) this.resize(this.canvas.clientWidth || 640, this.canvas.clientHeight || 360, 1);
+    if (scenes !== this.sceneList) this.prepare(scenes);
+
+    const a = this.renderSlot(gl, f, f.slotA, true, f.slotB ? f.slotB.serial : -1, null);
+    const b = f.slotB ? this.renderSlot(gl, f, f.slotB, false, f.slotA.serial, a) : null;
+    this.shownA = a;
+    this.pumpCompiles(gl);
+
+    const targetA = a?.targets?.[a.last];
+    if (!targetA) return;
+    const targetB = b?.targets?.[b.last] ?? null;
+    const mix = targetB ? f.mix * f.mix * (3 - 2 * f.mix) : 0;
+
+    this.renderBloom(gl, targetA, targetB, mix, f.zoom);
+
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+    gl.viewport(0, 0, this.width, this.height);
+    gl.disable(gl.BLEND);
+    const p = this.composite!;
+    gl.useProgram(p.program);
+    bindTexture(gl, p, 'texA', 0, targetA.tex);
+    bindTexture(gl, p, 'texB', 1, (targetB ?? targetA).tex);
+    bindTexture(gl, p, 'texBloom', 2, this.bloom[0]?.tex ?? this.blackTex);
+    setUniform1f(gl, p, 'uMix', mix);
+    setUniform1f(gl, p, 'uZoom', f.zoom > 0.01 ? f.zoom : 1);
+    setUniform1f(gl, p, 'uChroma', 0.004 * f.kick);
+    setUniform1f(gl, p, 'uBloom', f.bloom);
+    setUniform1f(gl, p, 'uExposure', this.exposure * EXPOSURE_BIAS);
+    setUniform1f(gl, p, 'uSaturation', f.saturation);
+    setUniform1f(gl, p, 'uContrast', f.contrast);
+    setUniform1f(gl, p, 'uStrobe', f.strobe);
+    setUniform1f(gl, p, 'uFlash', f.flashBorder ? 0 : f.flash);
+    setUniform1f(gl, p, 'uBlackout', f.blackout);
+    setUniform1f(gl, p, 'uPaletteMix', this.paletteTint);
+    setUniform1f(gl, p, 'uSeed', (f.frame % 64) * 17.31);
+    const paletteLoc = location(gl, p, 'uPalette');
+    if (paletteLoc) gl.uniform3fv(paletteLoc, this.flattenPalette(f.palette));
+    gl.drawArrays(gl.TRIANGLES, 0, 3);
+
+    if (f.flashBorder && f.flash > 0.001) {
+      gl.enable(gl.BLEND);
+      gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
+      const border = this.border!;
+      gl.useProgram(border.program);
+      setUniform2f(gl, border, 'iResolution', this.width, this.height);
+      setUniform1f(gl, border, 'uFlash', f.flash);
+      gl.drawArrays(gl.TRIANGLES, 0, 3);
+      gl.disable(gl.BLEND);
+    }
+  }
+
+  /**
+   * Draw one show slot and return the target pair holding its image. The pair
+   * follows `SlotState.serial`, so a scene promoted from slot B to slot A keeps
+   * its program and feedback history; a scene that starts gets cleared targets.
+   * While a program is still compiling in the background the main slot keeps
+   * showing its previous picture instead of stalling the frame.
+   */
+  private renderSlot(
+    gl: WebGL2RenderingContext,
+    f: FrameState,
+    state: SlotState,
+    main: boolean,
+    otherSerial: number,
+    taken: RenderSlot | null,
+  ): RenderSlot | null {
+    const spec = this.sceneById.get(state.id);
+    let slot = this.slots[0].serial === state.serial ? this.slots[0] : this.slots[1].serial === state.serial ? this.slots[1] : null;
+    const fallback = main ? this.shownA : null;
+    const canHold = slot === null && (!main || (fallback !== null && fallback.serial !== otherSerial));
+    const program = spec ? this.sceneProgram(gl, spec, f.now, canHold) : null;
+    if (!slot) {
+      if (spec && !program && canHold && this.programs.get(spec.id)?.status === 'compiling') return fallback;
+      slot = this.slots[0] !== taken && this.slots[0].serial !== otherSerial ? this.slots[0] : this.slots[1];
+      if (slot === taken || !slot.targets) return null;
+      slot.serial = state.serial;
+      slot.write = 0;
+      slot.last = 0;
+      gl.clearColor(0, 0, 0, 0);
+      for (const t of slot.targets) {
+        gl.bindFramebuffer(gl.FRAMEBUFFER, t.fbo);
+        gl.clear(gl.COLOR_BUFFER_BIT);
+      }
+    }
+    if (!spec || !program || !program.program || !program.locations || !slot.targets) return slot;
+
+    const read = slot.targets[slot.write];
+    const write = slot.targets[1 - slot.write];
+    const u = program.locations;
+    gl.bindFramebuffer(gl.FRAMEBUFFER, write.fbo);
+    gl.viewport(0, 0, write.w, write.h);
+    gl.disable(gl.BLEND);
+    gl.useProgram(program.program);
+    gl.activeTexture(gl.TEXTURE0);
+    gl.bindTexture(gl.TEXTURE_2D, spec.feedback ? read.tex : this.blackTex);
+    for (let i = 1; i < 4; i++) {
+      gl.activeTexture(gl.TEXTURE0 + i);
+      gl.bindTexture(gl.TEXTURE_2D, this.blackTex);
+    }
+    gl.uniform2f(u.iResolution, write.w, write.h);
+    gl.uniform1f(u.iTime, f.now);
+    gl.uniform1i(u.iFrame, f.frame);
+    gl.uniform4f(u.iMouse, 0, 0, 0, 0);
+    gl.uniform1f(u.iTimeDelta, f.dt);
+    if (u.iChannelResolution) gl.uniform3f(u.iChannelResolution, write.w, write.h, 1);
+    gl.uniform1f(u.uPhase, f.beatPhase);
+    gl.uniform1f(u.uBarPhase, f.barPhase);
+    gl.uniform1f(u.uBeat, f.beat);
+    gl.uniform1f(u.uDownbeat, f.downbeat);
+    gl.uniform1f(u.uKick, f.kick);
+    gl.uniform1f(u.uSnare, f.snare);
+    gl.uniform1f(u.uMid, f.mid);
+    gl.uniform1f(u.uAir, f.air);
+    gl.uniform1f(u.uEnergy, f.energy);
+    gl.uniform1f(u.uTension, f.tension);
+    gl.uniform1i(u.uState, f.state);
+    gl.uniform1f(u.uSceneTime, state.time);
+    gl.uniform1f(u.uBpm, f.bpm);
+    gl.uniform1f(u.uBar, f.bar);
+    gl.uniform1f(u.uFlow, state.flow);
+    gl.uniform1f(u.uRise, state.rise);
+    gl.uniform1f(u.uBeatTime, f.beatTime);
+    gl.uniform1f(u.uBarTime, f.barTime);
+    gl.uniform1f(u.uPhrasePhase, f.phrasePhase);
+    gl.uniform1f(u.uSinceDrop, f.sinceDrop);
+    gl.uniform1f(u.uSection, f.section);
+    gl.uniform1f(u.uKickPulse, f.kickPulse);
+    if (u.uPalette) gl.uniform3fv(u.uPalette, this.flattenPalette(f.palette));
+    if (u.uParams) {
+      const flat = this.paramsFlat;
+      for (let i = 0; i < 8; i++) {
+        const v = state.params[i];
+        flat[i] = Number.isFinite(v) ? v : 0.5;
+      }
+      gl.uniform1fv(u.uParams, flat);
+    }
+    gl.uniform3f(u.uCam, state.cam[0], state.cam[1], state.cam[2]);
+    gl.drawArrays(gl.TRIANGLES, 0, 3);
+    slot.write = 1 - slot.write;
+    slot.last = slot.write;
+    return slot;
+  }
+
+  /**
+   * The ready program for a scene, or null while it compiles (when `canWait`
+   * and the driver compiles in the background) or after it failed.
+   */
+  private sceneProgram(gl: WebGL2RenderingContext, spec: SceneSpec, now: number, canWait: boolean): SceneProgram | null {
+    if (spec.source === undefined) return null;
+    let entry = this.programs.get(spec.id);
+    if (entry && entry.source !== spec.source) {
+      this.dropProgram(spec.id, entry);
+      entry = undefined;
+    }
+    if (!entry) entry = this.startCompile(gl, spec);
+    if (entry.status === 'compiling') {
+      if (entry.wantedAt < 0) entry.wantedAt = now;
+      const waited = now - entry.wantedAt;
+      const force = !this.parallel || !canWait || waited > COMPILE_HOLD || waited < 0;
+      this.finishCompile(gl, spec.id, entry, force);
+    }
+    return entry.status === 'ready' ? entry : null;
+  }
+
+  private startCompile(gl: WebGL2RenderingContext, spec: SceneSpec): SceneProgram {
+    const entry: SceneProgram = {
+      source: spec.source ?? '',
+      status: 'failed',
+      program: null,
+      shader: null,
+      locations: null,
+      wantedAt: -1,
+    };
+    this.programs.set(spec.id, entry);
+    const shader = gl.createShader(gl.FRAGMENT_SHADER);
+    const program = gl.createProgram();
+    if (!shader || !program || !this.vertexShader) return entry;
+    gl.shaderSource(shader, wrapScene(entry.source));
+    gl.compileShader(shader);
+    gl.attachShader(program, this.vertexShader);
+    gl.attachShader(program, shader);
+    gl.linkProgram(program);
+    entry.program = program;
+    entry.shader = shader;
+    entry.status = 'compiling';
+    this.compiling++;
+    return entry;
+  }
+
+  /** Resolve a compiling program if it is done, or block on it when `force`. */
+  private finishCompile(gl: WebGL2RenderingContext, id: string, entry: SceneProgram, force: boolean): void {
+    const program = entry.program;
+    if (entry.status !== 'compiling' || !program) return;
+    if (!force && this.parallel && !gl.getProgramParameter(program, this.parallel.COMPLETION_STATUS_KHR)) return;
+    this.compiling--;
+    if (!gl.getProgramParameter(program, gl.LINK_STATUS)) {
+      const log = (entry.shader && gl.getShaderInfoLog(entry.shader)) || gl.getProgramInfoLog(program);
+      console.error(`autovj: scene "${id}" failed to compile`, log);
+      if (entry.shader) gl.deleteShader(entry.shader);
+      gl.deleteProgram(program);
+      entry.program = null;
+      entry.shader = null;
+      entry.status = 'failed';
+      return;
+    }
+    if (entry.shader) gl.deleteShader(entry.shader);
+    entry.shader = null;
+    const locations = {} as SceneLocations;
+    for (const name of SCENE_UNIFORMS) locations[name] = gl.getUniformLocation(program, name);
+    entry.locations = locations;
+    entry.status = 'ready';
+    gl.useProgram(program);
+    gl.uniform1i(locations.iChannel0, 0);
+    gl.uniform1i(locations.iChannel1, 1);
+    gl.uniform1i(locations.iChannel2, 2);
+    gl.uniform1i(locations.iChannel3, 3);
+    // One throwaway pixel: drivers that defer code generation to the first
+    // draw do it here instead of on the cut.
+    if (this.warmTarget) {
+      gl.bindFramebuffer(gl.FRAMEBUFFER, this.warmTarget.fbo);
+      gl.viewport(0, 0, 1, 1);
+      for (let i = 0; i < 4; i++) {
+        gl.activeTexture(gl.TEXTURE0 + i);
+        gl.bindTexture(gl.TEXTURE_2D, this.blackTex);
+      }
+      gl.uniform2f(locations.iResolution, 1, 1);
+      gl.drawArrays(gl.TRIANGLES, 0, 3);
+    }
+  }
+
+  /** Advance ahead-of-time compilation by a bounded amount of work. */
+  private pumpCompiles(gl: WebGL2RenderingContext): void {
+    if (this.compiling > 0) {
+      for (const [id, entry] of this.programs) {
+        if (entry.status === 'compiling') this.finishCompile(gl, id, entry, !this.parallel);
+      }
+    }
+    const limit = this.parallel ? PARALLEL_COMPILES : 1;
+    let started = 0;
+    while (this.compileQueue.length > 0 && this.compiling < limit && started < 1) {
+      const spec = this.compileQueue.shift()!;
+      if (this.programs.has(spec.id)) continue;
+      const entry = this.startCompile(gl, spec);
+      started++;
+      if (!this.parallel) this.finishCompile(gl, spec.id, entry, true);
+    }
+  }
+
+  private dropProgram(id: string, entry: SceneProgram): void {
+    const gl = this.gl;
+    if (entry.status === 'compiling') this.compiling--;
+    if (gl && entry.shader) gl.deleteShader(entry.shader);
+    if (gl && entry.program) gl.deleteProgram(entry.program);
+    this.programs.delete(id);
+  }
+
+  private flattenPalette(palette: FrameState['palette']): Float32Array {
+    const flat = this.paletteFlat;
+    for (let i = 0; i < 4; i++) {
+      const c = palette[i];
+      flat[i * 3] = c ? c[0] : 0.5;
+      flat[i * 3 + 1] = c ? c[1] : 0.5;
+      flat[i * 3 + 2] = c ? c[2] : 0.5;
+    }
+    return flat;
+  }
+
+  private renderBloom(gl: WebGL2RenderingContext, a: Target, b: Target | null, mix: number, zoom: number): void {
+    const levels = this.bloom.length;
+    if (levels < 2) return;
+    gl.disable(gl.BLEND);
+    const prefilter = this.prefilter!;
+    const first = this.bloom[0];
+    gl.bindFramebuffer(gl.FRAMEBUFFER, first.fbo);
+    gl.viewport(0, 0, first.w, first.h);
+    gl.useProgram(prefilter.program);
+    bindTexture(gl, prefilter, 'texA', 0, a.tex);
+    bindTexture(gl, prefilter, 'texB', 1, (b ?? a).tex);
+    setUniform2f(gl, prefilter, 'texel', 1 / a.w, 1 / a.h);
+    setUniform1f(gl, prefilter, 'uMix', mix);
+    setUniform1f(gl, prefilter, 'uZoom', zoom > 0.01 ? zoom : 1);
+    setUniform1f(gl, prefilter, 'uThreshold', BLOOM_THRESHOLD);
+    setUniform1f(gl, prefilter, 'uKnee', BLOOM_KNEE);
+    gl.drawArrays(gl.TRIANGLES, 0, 3);
+
+    const down = this.down!;
+    gl.useProgram(down.program);
+    for (let i = 1; i < levels; i++) {
+      const src = this.bloom[i - 1];
+      const dst = this.bloom[i];
+      gl.bindFramebuffer(gl.FRAMEBUFFER, dst.fbo);
+      gl.viewport(0, 0, dst.w, dst.h);
+      bindTexture(gl, down, 'src', 0, src.tex);
+      setUniform2f(gl, down, 'texel', 1 / src.w, 1 / src.h);
+      gl.drawArrays(gl.TRIANGLES, 0, 3);
+    }
+
+    // Each level is added onto the finer one; the gains make the finest level
+    // end up as a normalised sum (weights BLOOM_SPREAD^level / total).
+    let total = 0;
+    for (let i = 0; i < levels; i++) total += BLOOM_SPREAD ** i;
+    const up = this.up!;
+    gl.useProgram(up.program);
+    gl.enable(gl.BLEND);
+    gl.blendColor(1 / total, 1 / total, 1 / total, 1);
+    for (let i = levels - 1; i > 0; i--) {
+      const src = this.bloom[i];
+      const dst = this.bloom[i - 1];
+      gl.bindFramebuffer(gl.FRAMEBUFFER, dst.fbo);
+      gl.viewport(0, 0, dst.w, dst.h);
+      // The last step also scales what is already in level 0 by 1/total.
+      if (i === 1) gl.blendFunc(gl.ONE, gl.CONSTANT_COLOR);
+      else gl.blendFunc(gl.ONE, gl.ONE);
+      bindTexture(gl, up, 'src', 0, src.tex);
+      setUniform2f(gl, up, 'texel', 1 / src.w, 1 / src.h);
+      setUniform1f(gl, up, 'uGain', i === 1 ? BLOOM_SPREAD / total : BLOOM_SPREAD);
+      gl.drawArrays(gl.TRIANGLES, 0, 3);
+    }
+    gl.disable(gl.BLEND);
+  }
+}
+
+function makeProgram(gl: WebGL2RenderingContext, vs: string, fs: string): Program | null {
+  const v = compile(gl, gl.VERTEX_SHADER, vs);
+  const f = compile(gl, gl.FRAGMENT_SHADER, fs);
+  if (!v || !f) return null;
+  const program = gl.createProgram();
+  if (!program) return null;
+  gl.attachShader(program, v);
+  gl.attachShader(program, f);
+  gl.linkProgram(program);
+  gl.deleteShader(v);
+  gl.deleteShader(f);
+  if (!gl.getProgramParameter(program, gl.LINK_STATUS)) {
+    console.error('autovj: link failed', gl.getProgramInfoLog(program));
+    return null;
+  }
+  return { program, uniforms: new Map() };
+}
+
+function compile(gl: WebGL2RenderingContext, type: number, source: string): WebGLShader | null {
+  const shader = gl.createShader(type);
+  if (!shader) return null;
+  gl.shaderSource(shader, source);
+  gl.compileShader(shader);
+  if (!gl.getShaderParameter(shader, gl.COMPILE_STATUS)) {
+    console.error('autovj: shader compile failed', gl.getShaderInfoLog(shader));
+    gl.deleteShader(shader);
+    return null;
+  }
+  return shader;
+}
+
+function location(gl: WebGL2RenderingContext, p: Program, name: string): WebGLUniformLocation | null {
+  let loc = p.uniforms.get(name);
+  if (loc === undefined) {
+    loc = gl.getUniformLocation(p.program, name);
+    p.uniforms.set(name, loc);
+  }
+  return loc;
+}
+
+function setUniform1f(gl: WebGL2RenderingContext, p: Program, name: string, v: number): void {
+  const loc = location(gl, p, name);
+  if (loc) gl.uniform1f(loc, v);
+}
+
+function setUniform2f(gl: WebGL2RenderingContext, p: Program, name: string, x: number, y: number): void {
+  const loc = location(gl, p, name);
+  if (loc) gl.uniform2f(loc, x, y);
+}
+
+function bindTexture(
+  gl: WebGL2RenderingContext,
+  p: Program,
+  name: string,
+  unit: number,
+  tex: WebGLTexture | null,
+): void {
+  gl.activeTexture(gl.TEXTURE0 + unit);
+  gl.bindTexture(gl.TEXTURE_2D, tex);
+  const loc = location(gl, p, name);
+  if (loc) gl.uniform1i(loc, unit);
+}
+
+function createTarget(gl: WebGL2RenderingContext, w: number, h: number, internalFormat: number): Target {
+  const tex = gl.createTexture()!;
+  gl.bindTexture(gl.TEXTURE_2D, tex);
+  gl.texStorage2D(gl.TEXTURE_2D, 1, internalFormat, w, h);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+  const fbo = gl.createFramebuffer()!;
+  gl.bindFramebuffer(gl.FRAMEBUFFER, fbo);
+  gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, tex, 0);
+  gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+  return { fbo, tex, w, h };
+}
+
+function deleteTarget(gl: WebGL2RenderingContext, t: Target): void {
+  gl.deleteFramebuffer(t.fbo);
+  gl.deleteTexture(t.tex);
+}
+
+function makeBlackTexture(gl: WebGL2RenderingContext): WebGLTexture | null {
+  const tex = gl.createTexture();
+  if (!tex) return null;
+  gl.bindTexture(gl.TEXTURE_2D, tex);
+  gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, 1, 1, 0, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array([0, 0, 0, 255]));
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+  return tex;
+}

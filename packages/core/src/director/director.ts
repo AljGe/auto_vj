@@ -1,0 +1,832 @@
+/**
+ * Show Director: turns beat-synchronous features into state, modulators and cues.
+ *
+ * Two inputs drive it. `onBeat` runs once per counted beat; beats are announced
+ * a few milliseconds before they sound, so the features it receives describe
+ * the beat BEFORE the one being announced. `onAudio` runs once per audio
+ * quantum with the kick onset detector's result, which is the fast path a drop
+ * is confirmed on.
+ *
+ * Drops. While a build or a breakdown is running, each announced beat is
+ * checked for "this may be the drop" (a kick gap after a build with kicks, a
+ * bar line in a kickless build, a bar line in a long breakdown). Such a beat is
+ * armed. Nothing an audience would read as a drop is sent on the prediction
+ * alone: the state change, the hard cut, the flash and the strobe wait for a
+ * kick onset inside a small window around the armed beat and are then stamped
+ * with that beat's time, so they land on the downbeat. Only harmless cues go
+ * out ahead: the `predrop` sting one bar before a predicted phrase boundary and
+ * the strobe going dark in the gap. A prediction no kick answers simply
+ * expires. A drop that was confirmed by an onset but whose beat then shows no
+ * kick or no level in the features is retracted on the next beat. Without the
+ * fast path (no audio hook, onset outside the window, a build that keeps its
+ * kick up to the drop) the features decide one beat late.
+ *
+ * Bars are counted in beats: the clock may report a 4/4 track as 2/4 for a
+ * while, so every bar-based setting uses a unit of 4 beats when the meter is 2.
+ * Phrases are anchored at section changes (drop, breakdown start, kick return,
+ * build start); automatic cuts and `phrase` stings fall on phrase boundaries.
+ *
+ * With the auto director off the musical state is still tracked (state, mod,
+ * stings, grid phrase), but no automatic cut, flash or strobe is produced and
+ * the director's idea of the active scene is not touched. Manual commands
+ * (next scene, blackout) and the calibration flash always pass.
+ *
+ * All cue times are beat wall times; the pipeline adds the user's visual offset.
+ */
+
+import type { BeatFeatures } from '../features/structure';
+import { DEFAULT_DIRECTOR_CONFIG, type DirectorConfig } from './defaults';
+import { modFor, mulberry32, paletteFor } from './palettes';
+import type {
+  Cue,
+  CueMsg,
+  DirectorBeatInput,
+  DirectorCommand,
+  DirectorOutput,
+  DirectorState,
+  ModMsg,
+  ShowSettings,
+  StingTrigger,
+  StrobeSubdivision,
+} from './types';
+import { DEFAULT_SHOW_SETTINGS } from './types';
+
+export interface CatalogScene {
+  id: string;
+  tags: DirectorState[];
+}
+
+export type ScenePicker = (state: DirectorState, exclude: string[]) => string;
+
+interface StrobeState {
+  on: boolean;
+  subdivision: StrobeSubdivision;
+  maxHz: number;
+}
+
+/** A beat that may be a drop, waiting for a kick onset. */
+interface Armed {
+  beat: number;
+  at: number;
+  from: 'build' | 'breakdown';
+  /** Onset level needed relative to the groove's kicks (dB); null: any kick. */
+  minDb: number | null;
+}
+
+/** A drop taken on the fast path until the features of its beat arrive. */
+interface Provisional {
+  beat: number;
+  floorDb: number;
+  state: DirectorState;
+  stateSince: number;
+  lastDropBeat: number;
+  anchor: number;
+  phraseLen: number;
+}
+
+/** Short level measurement that starts on a kick onset. */
+interface Probe {
+  until: number;
+  sum: number;
+  n: number;
+  armed: Armed | null;
+  kickAt: number;
+}
+
+const RECENT = 2;
+const NEVER = Number.NEGATIVE_INFINITY;
+const STROBE_OFF: StrobeState = { on: false, subdivision: 1, maxHz: 0 };
+const STROBE_RATES: readonly StrobeSubdivision[] = [8, 4, 2, 1, 0.5, 0.25];
+/** A kick may be detected this long before the armed beat's announced time (s). */
+const ARM_EARLY = 0.05;
+/** Cues of a confirmed drop keep the grid time when the kick is this close to it (s). */
+const GRID_SNAP = 0.025;
+/** Intensity at which flashes reach full amplitude. */
+const FULL_FLASH_INTENSITY = 0.8;
+
+/** Tags tried in order when a catalog has no scene for the state itself. */
+const SCENE_TAGS: Record<DirectorState, DirectorState[]> = {
+  AMBIENT: ['AMBIENT', 'COOLDOWN'],
+  GROOVE: ['GROOVE', 'COOLDOWN'],
+  BUILDUP: ['BUILDUP', 'GROOVE'],
+  DROP: ['DROP', 'PEAK', 'GROOVE'],
+  PEAK: ['PEAK', 'DROP', 'GROOVE'],
+  COOLDOWN: ['COOLDOWN', 'GROOVE', 'AMBIENT'],
+};
+
+function mean(values: number[], count: number): number {
+  const from = Math.max(0, values.length - count);
+  if (values.length === from) return 0;
+  let sum = 0;
+  for (let i = from; i < values.length; i++) sum += values[i];
+  return sum / (values.length - from);
+}
+
+export class ShowDirector {
+  private stateValue: DirectorState = 'GROOVE';
+  private settings: ShowSettings = { ...DEFAULT_SHOW_SETTINGS };
+  private catalog: CatalogScene[] = [];
+  private readonly rand: () => number;
+  private readonly picker: ScenePicker | null;
+  private hue: number;
+
+  private activeSceneId = '';
+  private activeTags: DirectorState[] = [];
+  private recent: string[] = [];
+  private tension = 0;
+  private lastLevel = -60;
+
+  /** Own count of announced beats; every "since" below is in these beats. */
+  private beat = 0;
+  private lastClockBeat: number | null = null;
+  private beatWall = 0;
+  private period = 0.5;
+  private meter = 4;
+  private lastBarStartBeat = NEVER;
+  private stateSince = 0;
+  private lastDropBeat = NEVER;
+  private leftBuildBeat = NEVER;
+
+  private kickAbsent = 0;
+  private kickStreak = 0;
+  private streakBeforeGap = 0;
+  /** The first beat of the current (or last) run of beats without a kick. */
+  private gapStart = NEVER;
+  private buildSince = NEVER;
+  private tenseBeats = 0;
+  private calmBeats = 0;
+  private levels: number[] = [];
+  private grooveLevel: number | null = null;
+  private grooveCount = 0;
+  private breakdownLevel: number | null = null;
+  private buildPeak = NEVER;
+  private peakSum = 0;
+  private peakCount = 0;
+  private kickRef: number | null = null;
+
+  private anchor = 0;
+  private anchorSet = false;
+  private phraseLen: number;
+  private lastCutBeat = NEVER;
+  private pendingCut: { sceneId: string; xfadeMs: number } | null = null;
+  private strobe: StrobeState = STROBE_OFF;
+  /** Index into STROBE_RATES of the fastest rate under the cap at the current tempo. */
+  private strobeTop = -1;
+  private buildStage = 0;
+  private buildStrobing = false;
+  private predropFor = NEVER;
+
+  private armed: Armed | null = null;
+  private provisional: Provisional | null = null;
+  private probe: Probe | null = null;
+  private lastKickAt = NEVER;
+
+  constructor(
+    private readonly cfg: DirectorConfig = DEFAULT_DIRECTOR_CONFIG,
+    pickScene: ScenePicker | null = null,
+    seed = 1,
+  ) {
+    this.picker = pickScene;
+    this.rand = mulberry32(seed);
+    this.hue = this.rand();
+    this.phraseLen = cfg.phraseLen;
+  }
+
+  get state(): DirectorState {
+    return this.stateValue;
+  }
+
+  get activeScene(): string {
+    return this.activeSceneId;
+  }
+
+  /**
+   * Position in the current phrase, in beats since its anchor, and the phrase
+   * length in beats. Both are for the beat announced last.
+   */
+  get phrase(): { beat: number; beats: number } {
+    const beats = this.phraseBeats;
+    return { beat: this.anchorSet ? this.mod(this.beat - this.anchor, beats) : 0, beats };
+  }
+
+  /** Clear show history, keeping settings, catalog, hue and RNG. */
+  reset(): void {
+    this.stateValue = 'GROOVE';
+    this.tension = 0;
+    this.lastLevel = -60;
+    this.beat = 0;
+    this.lastClockBeat = null;
+    this.beatWall = 0;
+    this.period = 0.5;
+    this.meter = 4;
+    this.lastBarStartBeat = NEVER;
+    this.stateSince = 0;
+    this.lastDropBeat = NEVER;
+    this.leftBuildBeat = NEVER;
+    this.kickAbsent = 0;
+    this.kickStreak = 0;
+    this.streakBeforeGap = 0;
+    this.gapStart = NEVER;
+    this.buildSince = NEVER;
+    this.tenseBeats = 0;
+    this.calmBeats = 0;
+    this.levels = [];
+    this.grooveLevel = null;
+    this.grooveCount = 0;
+    this.breakdownLevel = null;
+    this.buildPeak = NEVER;
+    this.peakSum = 0;
+    this.peakCount = 0;
+    this.kickRef = null;
+    this.anchor = 0;
+    this.anchorSet = false;
+    this.phraseLen = this.cfg.phraseLen;
+    this.lastCutBeat = NEVER;
+    this.pendingCut = null;
+    this.strobe = STROBE_OFF;
+    this.strobeTop = -1;
+    this.buildStage = 0;
+    this.buildStrobing = false;
+    this.predropFor = NEVER;
+    this.armed = null;
+    this.provisional = null;
+    this.probe = null;
+    this.lastKickAt = NEVER;
+    this.activeSceneId = '';
+    this.activeTags = [];
+    this.recent = [];
+  }
+
+  setCatalog(scenes: CatalogScene[]): void {
+    this.catalog = scenes.map((s) => ({ id: s.id, tags: s.tags.slice() }));
+    const active = this.catalog.find((s) => s.id === this.activeSceneId);
+    this.activeTags = active ? active.tags.slice() : [];
+  }
+
+  applySettings(s: ShowSettings): void {
+    this.settings = { ...s };
+    // A cut queued by the auto director must not fire after it was switched off.
+    if (!s.autoDirector) this.pendingCut = null;
+  }
+
+  /** Tell the director which scene is on screen after a cut it did not make. */
+  setActiveScene(sceneId: string): void {
+    this.activeSceneId = sceneId;
+    this.activeTags = this.catalog.find((s) => s.id === sceneId)?.tags.slice() ?? [];
+    this.pendingCut = null;
+    this.lastCutBeat = this.beat;
+  }
+
+  onBeat(input: DirectorBeatInput): DirectorOutput {
+    const cues: CueMsg[] = [];
+    const at = input.wallTime;
+    let step = 1;
+    if (input.beatIndex !== undefined) {
+      if (this.lastClockBeat !== null) {
+        const d = input.beatIndex - this.lastClockBeat;
+        if (d >= 1 && d <= 8) step = d;
+      }
+      this.lastClockBeat = input.beatIndex;
+    }
+    this.beat += step;
+    this.beatWall = at;
+    if (input.period > 0) this.period = input.period;
+    if (input.meter > 0) this.meter = input.meter;
+    const prevWasBarStart = this.lastBarStartBeat === this.beat - step;
+    if (!this.anchorSet) {
+      this.anchor = this.beat;
+      this.anchorSet = true;
+    }
+    if (input.barStart) {
+      this.lastBarStartBeat = this.beat;
+      // The clock moved its bar phase: keep the phrase grid on bar lines.
+      const off = this.mod(this.beat - this.anchor, this.meter);
+      if (off !== 0) this.anchor += off <= this.meter / 2 ? off : off - this.meter;
+    }
+
+    if (!input.detected) {
+      // A synthetic beat carries no new evidence: only the counters move.
+      return { cues, mod: this.modMsg() };
+    }
+
+    const f: BeatFeatures | null = input.features;
+    const kick = f?.kickPresent ?? false;
+    const level = f?.levelDb ?? this.lastLevel;
+    this.lastLevel = level;
+    this.tension = f?.tension ?? this.tension;
+    const unit = this.unit;
+
+    if (kick) {
+      this.kickStreak += 1;
+      this.kickAbsent = 0;
+    } else {
+      if (this.kickAbsent === 0) {
+        this.streakBeforeGap = this.kickStreak;
+        this.gapStart = this.beat - step;
+      }
+      this.kickStreak = 0;
+      this.kickAbsent += 1;
+    }
+    this.tenseBeats = this.tension >= this.cfg.buildEnterTension ? this.tenseBeats + 1 : 0;
+    this.calmBeats = this.tension < this.cfg.buildExitTension ? this.calmBeats + 1 : 0;
+    this.levels.push(level);
+    if (this.levels.length > 16) this.levels.shift();
+
+    // A fast-path drop is checked against the features of its own beat.
+    if (this.provisional && this.beat > this.provisional.beat) {
+      const p = this.provisional;
+      this.provisional = null;
+      if (f && (!kick || level < p.floorDb)) this.retract(p);
+    }
+
+    const before = this.stateValue;
+    const candidate = this.armed;
+    this.armed = null;
+    if (f && kick && this.stateValue !== 'DROP' && this.dropAllowed()) {
+      const lateConfirmed =
+        candidate !== null && candidate.beat === this.beat - step && this.featuresConfirm(candidate, level);
+      // A build that keeps its kick up to the drop: only the features show it.
+      const gapless =
+        this.stateValue === 'BUILDUP' &&
+        this.beat - this.stateSince >= 2 * unit &&
+        prevWasBarStart &&
+        (f.lowReturn === true || level - this.buildPeak >= this.cfg.dropStepDb);
+      // One beat late: the cues go out now, the section still starts on its downbeat.
+      if (lateConfirmed || gapless) this.enterState('DROP', at, cues, this.beat - step);
+    }
+    if (this.stateValue === before) {
+      const next = this.evaluate(f, kick, level);
+      if (next !== this.stateValue) this.enterState(next, at, cues, this.beat);
+    }
+    const changed = this.stateValue !== before;
+    this.trackLevels(kick, level);
+
+    this.armed = this.arm(input.barStart, at);
+    if (this.armed && this.armed.minDb === null && this.lastKickAt >= at - ARM_EARLY) {
+      // The kick was detected before its beat was announced.
+      this.takeDrop(this.armed, this.lastKickAt, cues);
+    }
+
+    this.updateBuild(f, at, cues);
+
+    if (this.pendingCut && input.barStart && this.settings.autoDirector) {
+      const { sceneId, xfadeMs } = this.pendingCut;
+      this.pendingCut = null;
+      cues.push(this.cutMsg(sceneId, 'xfade', xfadeMs, at));
+    }
+    if (!changed && this.stateValue === before) this.onPhrase(input.barStart, at, cues);
+
+    this.updateStrobe(at, cues);
+
+    if (this.settings.calibrationFlash) {
+      cues.push({ type: 'cue', at, cue: { kind: 'flash', amp: 0.5, border: true } });
+    }
+    return { cues, mod: this.modMsg() };
+  }
+
+  /**
+   * Per-quantum hook: `wallTime` is the wall time of the quantum's end,
+   * `kickHit` the onset detector's result for it and `rms` its linear level.
+   * Returns cues and a mod only when a drop was taken (or nothing to send).
+   */
+  onAudio(wallTime: number, kickHit: boolean, rms: number): DirectorOutput | null {
+    let out: DirectorOutput | null = null;
+    const probe = this.probe;
+    if (probe) {
+      probe.sum += rms * rms;
+      probe.n += 1;
+      if (wallTime >= probe.until) {
+        this.probe = null;
+        out = this.finishProbe(probe);
+      }
+    }
+    if (!kickHit) return out;
+    const kickAt = wallTime - this.cfg.kickLatencyMs / 1000;
+    this.lastKickAt = kickAt;
+    const a = this.armed;
+    const inWindow =
+      a !== null && kickAt >= a.at - ARM_EARLY && kickAt <= a.at + this.cfg.dropConfirmMs / 1000;
+    if (a && inWindow && this.stateValue !== 'DROP') {
+      if (a.minDb === null || (a.from === 'build' && this.kickRef === null)) {
+        const cues: CueMsg[] = [];
+        this.takeDrop(a, kickAt, cues);
+        return { cues, mod: this.modMsg() };
+      }
+      this.probe = { until: wallTime + this.cfg.probeMs / 1000, sum: rms * rms, n: 1, armed: a, kickAt };
+    } else if (!this.probe && this.inKickSection()) {
+      this.probe = { until: wallTime + this.cfg.probeMs / 1000, sum: rms * rms, n: 1, armed: null, kickAt };
+    }
+    return out;
+  }
+
+  command(cmd: DirectorCommand, now: number): CueMsg[] {
+    if (cmd === 'blackoutOn') return [{ type: 'cue', at: now, cue: { kind: 'blackout', on: true } }];
+    if (cmd === 'blackoutOff') return [{ type: 'cue', at: now, cue: { kind: 'blackout', on: false } }];
+    // A manual cut replaces whatever the director had queued.
+    this.pendingCut = null;
+    const sceneId = this.choose(this.stateValue);
+    return [this.cutMsg(sceneId, 'hard', 0, now)];
+  }
+
+  /** Beats per musical bar; a clock that reports 2/4 is counted in pairs of bars. */
+  private get unit(): number {
+    return this.meter === 2 ? 4 : this.meter;
+  }
+
+  private get phraseBeats(): number {
+    return this.phraseLen * this.unit;
+  }
+
+  private mod(x: number, m: number): number {
+    return ((x % m) + m) % m;
+  }
+
+  private modMsg(): ModMsg {
+    // The build's look follows the tension, pushed further as the build escalates.
+    const drive = this.stateValue === 'BUILDUP' ? this.tension * (0.5 + 0.25 * this.buildStage) : this.tension;
+    const m = modFor(this.stateValue, drive, this.settings.intensity);
+    return {
+      type: 'mod',
+      state: this.stateValue,
+      tension: this.tension,
+      ...m,
+      palette: paletteFor(this.stateValue, this.hue, this.tension),
+    };
+  }
+
+  private inKickSection(): boolean {
+    const s = this.stateValue;
+    return s === 'GROOVE' || s === 'COOLDOWN' || s === 'PEAK' || s === 'DROP';
+  }
+
+  private dropAllowed(): boolean {
+    return this.beat - this.lastDropBeat >= this.cfg.dropLockoutBars * this.unit;
+  }
+
+  /** Everything except the drop; first match wins. */
+  private evaluate(f: BeatFeatures | null, kick: boolean, level: number): DirectorState {
+    const s = this.stateValue;
+    const unit = this.unit;
+    const inState = this.beat - this.stateSince;
+    if (s === 'DROP') return inState >= unit && !this.provisional ? 'PEAK' : s;
+    if (s === 'BUILDUP') {
+      // A build without a kick is still a build while the tension holds.
+      if (this.calmBeats >= 2 * unit) return this.kickAbsent < unit ? 'GROOVE' : 'AMBIENT';
+      return s;
+    }
+    const building = this.tenseBeats >= 2 && (s !== 'PEAK' || this.beat - this.lastDropBeat >= 2 * unit);
+    if (building) return 'BUILDUP';
+    if (s === 'AMBIENT') {
+      return this.kickStreak >= 2 || (kick && f?.lowReturn === true) ? 'GROOVE' : s;
+    }
+    const fell = this.grooveLevel !== null && this.grooveLevel - level >= this.cfg.clearBreakDb;
+    // A groove that just came out of a breakdown gets a bar before the quick rule applies.
+    const quick = this.kickAbsent >= 2 && fell && (s !== 'GROOVE' || inState >= unit);
+    if (quick || this.kickAbsent >= 2 * unit) return 'AMBIENT';
+    if (s === 'PEAK') {
+      const settled = this.peakCount >= 2 * unit && inState >= 4 * unit;
+      if (settled && mean(this.levels, 2 * unit) <= this.peakSum / this.peakCount - this.cfg.peakExitDb) {
+        return 'COOLDOWN';
+      }
+      const onPhrase = this.mod(this.beat - this.anchor, this.phraseBeats) === 0;
+      if (onPhrase && this.beat - this.lastDropBeat >= this.cfg.peakMaxBars * unit) return 'GROOVE';
+    }
+    if (s === 'COOLDOWN' && inState >= this.cfg.cooldownMinBars * unit) return 'GROOVE';
+    return s;
+  }
+
+  private enterState(next: DirectorState, at: number, cues: CueMsg[], entryBeat: number): void {
+    const prev = this.stateValue;
+    const unit = this.unit;
+    const barMs = this.period * unit * 1000;
+    if (prev === 'BUILDUP') this.leftBuildBeat = entryBeat;
+    this.stateValue = next;
+    this.stateSince = entryBeat;
+    this.armed = null;
+
+    switch (next) {
+      case 'DROP': {
+        this.lastDropBeat = entryBeat;
+        this.setAnchor(entryBeat);
+        this.peakSum = 0;
+        this.peakCount = 0;
+        this.pendingCut = null;
+        this.hue = (this.hue + 0.382) % 1;
+        this.sting('drop', at, cues);
+        if (this.settings.autoDirector) {
+          cues.push(this.cutMsg(this.choose('DROP'), 'hard', 0, at));
+          this.flash(1, at, cues);
+        }
+        break;
+      }
+      case 'PEAK':
+        this.sting('peak', at, cues);
+        break;
+      case 'COOLDOWN':
+        this.queueCut('COOLDOWN', ['COOLDOWN', 'GROOVE'], 2 * barMs);
+        break;
+      case 'AMBIENT':
+        // The breakdown began where the kick stopped.
+        if (prev !== 'BUILDUP') this.setAnchor(this.nearestBarStart(entryBeat - this.kickAbsent));
+        this.breakdownLevel = null;
+        this.sting('breakdown', at, cues);
+        this.queueCut('AMBIENT', ['AMBIENT'], 2 * barMs);
+        break;
+      case 'GROOVE':
+        if (prev === 'AMBIENT') {
+          this.setAnchor(this.nearestBarStart(entryBeat - Math.max(1, this.kickStreak)));
+          // The level reference follows the new section, not the one before the breakdown.
+          this.grooveCount = 0;
+        }
+        this.sting('groove', at, cues);
+        this.queueCut('GROOVE', ['GROOVE', 'COOLDOWN'], barMs);
+        break;
+      case 'BUILDUP':
+        // A build detected soon after a section change belongs to that phrase.
+        if (entryBeat - this.anchor >= this.phraseBeats / 2) {
+          this.setAnchor(this.nearestBarStart(entryBeat));
+        }
+        this.buildSince = entryBeat;
+        this.buildPeak = NEVER;
+        this.buildStage = 0;
+        this.buildStrobing = false;
+        this.sting('buildup', at, cues);
+        this.queueCut('BUILDUP', ['BUILDUP'], barMs);
+        break;
+    }
+  }
+
+  /** Queue a crossfade for the next bar line unless the scene on screen already fits. */
+  private queueCut(state: DirectorState, fitting: DirectorState[], xfadeMs: number): void {
+    if (!this.settings.autoDirector) return;
+    if (this.activeSceneId !== '' && fitting.some((t) => this.activeTags.includes(t))) {
+      this.pendingCut = null;
+      return;
+    }
+    this.pendingCut = { sceneId: this.choose(state), xfadeMs };
+  }
+
+  private setAnchor(beat: number): void {
+    const section = beat - this.anchor;
+    const long = 16 * this.unit;
+    this.phraseLen = this.anchorSet && section >= long && section % long === 0 ? 16 : this.cfg.phraseLen;
+    this.anchor = beat;
+    this.anchorSet = true;
+  }
+
+  private nearestBarStart(beat: number): number {
+    if (this.lastBarStartBeat === NEVER) return beat;
+    return this.lastBarStartBeat + Math.round((beat - this.lastBarStartBeat) / this.meter) * this.meter;
+  }
+
+  private trackLevels(kick: boolean, level: number): void {
+    const s = this.stateValue;
+    if (this.inKickSection()) {
+      const near = this.grooveLevel === null || level >= this.grooveLevel - this.cfg.clearBreakDb;
+      if (kick || (near && this.kickAbsent < this.unit)) {
+        this.grooveCount += 1;
+        const alpha = Math.max(0.1, 1 / this.grooveCount);
+        this.grooveLevel = this.grooveLevel === null ? level : this.grooveLevel + alpha * (level - this.grooveLevel);
+      }
+      if ((s === 'DROP' || s === 'PEAK') && this.peakCount < 2 * this.unit) {
+        this.peakSum += level;
+        this.peakCount += 1;
+      }
+    } else if (s === 'AMBIENT') {
+      this.breakdownLevel =
+        this.breakdownLevel === null ? level : this.breakdownLevel + 0.15 * (level - this.breakdownLevel);
+    } else if (s === 'BUILDUP' && kick) {
+      this.buildPeak = Math.max(this.buildPeak, level);
+    }
+  }
+
+  /** Decide whether the beat being announced may be a drop. */
+  private arm(barStart: boolean, at: number): Armed | null {
+    const s = this.stateValue;
+    if (s === 'DROP' || s === 'PEAK' || !this.dropAllowed()) return null;
+    const unit = this.unit;
+    const inBuild =
+      s === 'BUILDUP'
+        ? this.beat - this.stateSince >= unit
+        : this.beat - this.leftBuildBeat <= this.cfg.buildMemoryBars * unit;
+    if (inBuild) {
+      // The build's kick ran and then stopped: the classic gap before the
+      // drop. A sparse pattern (one kick per bar) never has a run of three.
+      if (this.kickAbsent >= 2 && this.inKickGap()) {
+        return { beat: this.beat, at, from: 'build', minDb: null };
+      }
+      // A kickless build drops on a bar line, with a kick that is not just a bass note.
+      if (this.kickAbsent >= unit + 2 && barStart) {
+        return { beat: this.beat, at, from: 'build', minDb: -this.cfg.buildKickMarginDb };
+      }
+      return null;
+    }
+    const longBreak = this.beat - this.stateSince >= this.cfg.breakdownMinBars * unit - 2;
+    if (s === 'AMBIENT' && barStart && longBreak && this.kickAbsent >= 2 && this.kickRef !== null) {
+      return { beat: this.beat, at, from: 'breakdown', minDb: this.cfg.returnFastStepDb };
+    }
+    return null;
+  }
+
+  /** The kick of this build stopped a moment ago (not: the build never had one). */
+  private inKickGap(): boolean {
+    return (
+      this.kickAbsent >= 1 &&
+      this.kickAbsent <= 2 * this.unit &&
+      this.streakBeforeGap >= 3 &&
+      this.gapStart > this.buildSince
+    );
+  }
+
+  /** The slow path: the features of an armed beat, one beat later. */
+  private featuresConfirm(a: Armed, level: number): boolean {
+    if (a.minDb === null) return true;
+    if (a.from === 'build') return this.grooveLevel === null || level >= this.grooveLevel - 6;
+    if (this.grooveLevel === null || level < this.grooveLevel - this.cfg.returnMarginDb) return false;
+    return this.breakdownLevel === null || level - this.breakdownLevel >= this.cfg.returnStepDb;
+  }
+
+  private finishProbe(probe: Probe): DirectorOutput | null {
+    const db = 10 * Math.log10(probe.sum / probe.n + 1e-12);
+    const a = probe.armed;
+    if (a === null) {
+      // Reference for "as hard as the groove's kicks": follows the loud onsets,
+      // forgets slowly, so bass notes between the kicks do not pull it down.
+      if (this.inKickSection()) {
+        this.kickRef = this.kickRef === null ? db : this.kickRef + (db > this.kickRef ? 0.5 : 0.05) * (db - this.kickRef);
+      }
+      return null;
+    }
+    if (this.armed !== a || this.stateValue === 'DROP' || this.kickRef === null || a.minDb === null) return null;
+    if (db < this.kickRef + a.minDb) return null;
+    const cues: CueMsg[] = [];
+    this.takeDrop(a, probe.kickAt, cues);
+    return { cues, mod: this.modMsg() };
+  }
+
+  /** Enter DROP for an armed beat a kick onset confirmed. */
+  private takeDrop(a: Armed, kickAt: number, cues: CueMsg[]): void {
+    const at = Math.abs(kickAt - a.at) <= GRID_SNAP ? a.at : kickAt;
+    const floorDb =
+      a.from === 'breakdown'
+        ? (this.breakdownLevel ?? -100) + this.cfg.returnStepDb / 2
+        : this.buildPeak > NEVER
+          ? this.buildPeak - 6
+          : -100;
+    this.provisional = {
+      beat: a.beat,
+      floorDb,
+      state: this.stateValue,
+      stateSince: this.stateSince,
+      lastDropBeat: this.lastDropBeat,
+      anchor: this.anchor,
+      phraseLen: this.phraseLen,
+    };
+    this.enterState('DROP', at, cues, a.beat);
+    this.updateStrobe(at, cues);
+  }
+
+  /** Undo a fast-path drop its own beat did not bear out; the strobe follows on this beat. */
+  private retract(p: Provisional): void {
+    this.stateValue = p.state;
+    this.stateSince = p.stateSince;
+    this.lastDropBeat = p.lastDropBeat;
+    this.anchor = p.anchor;
+    this.phraseLen = p.phraseLen;
+    if (p.state === 'BUILDUP') this.leftBuildBeat = NEVER;
+    this.queueCut(p.state, [p.state], this.period * this.unit * 1000);
+  }
+
+  /** Build escalation and the `predrop` sting. */
+  private updateBuild(f: BeatFeatures | null, at: number, cues: CueMsg[]): void {
+    if (this.stateValue !== 'BUILDUP') return;
+    const unit = this.unit;
+    const roll = f?.rollRate ?? 0;
+    const inBuild = this.beat - this.stateSince;
+    const toBoundary = this.phraseBeats - this.mod(this.beat - this.anchor, this.phraseBeats);
+    const toHalf = toBoundary > this.phraseBeats / 2 ? toBoundary - this.phraseBeats / 2 : toBoundary;
+    let stage = toBoundary <= 2 * unit ? 2 : toBoundary <= 4 * unit ? 1 : 0;
+    if (roll >= this.cfg.predropRoll || inBuild >= this.cfg.buildStrobeBars * unit) stage = 2;
+    // Never steps back while the same build runs, even past a boundary that did not drop.
+    this.buildStage = Math.max(this.buildStage, stage);
+
+    const rolling = roll >= this.cfg.predropRoll;
+    const expected = toBoundary === unit ? rolling || inBuild >= 4 * unit : toHalf === unit && rolling;
+    const target = this.beat + unit;
+    if (expected && this.tension >= this.cfg.predropTension && inBuild >= unit && this.predropFor !== target) {
+      this.predropFor = target;
+      this.sting('predrop', at, cues);
+    }
+  }
+
+  /** Phrase boundaries: `phrase` sting and the automatic cut of the state. */
+  private onPhrase(barStart: boolean, at: number, cues: CueMsg[]): void {
+    const unit = this.unit;
+    const since = this.beat - this.anchor;
+    // Not on an armed beat: if it drops, the drop is the event of this boundary.
+    if (since > 0 && since % this.phraseBeats === 0 && !this.armed) this.sting('phrase', at, cues);
+    if (!this.settings.autoDirector || this.pendingCut) return;
+    const s = this.stateValue;
+    if (this.activeSceneId === '') {
+      // Nothing chosen yet (start, or the auto director was just switched on).
+      if (barStart) cues.push(this.cutMsg(this.choose(s), 'hard', 0, at));
+      return;
+    }
+    let bars = this.cfg.phraseBars[s];
+    // Intensity is the master for how busy the peak is.
+    if (s === 'PEAK' && this.settings.intensity < 0.5) bars *= 2;
+    if (bars <= 0) return;
+    const every = Math.max(1, Math.round(bars / this.settings.cutRate)) * unit;
+    if (since <= 0 || since % every !== 0 || this.beat - this.lastCutBeat < 2 * unit) return;
+    const barMs = this.period * unit * 1000;
+    const sceneId = this.choose(s);
+    if (s === 'AMBIENT') cues.push(this.cutMsg(sceneId, 'xfade', 2 * barMs, at));
+    else if (s === 'COOLDOWN') cues.push(this.cutMsg(sceneId, 'xfade', barMs, at));
+    else cues.push(this.cutMsg(sceneId, 'hard', 0, at));
+    if (s === 'PEAK' && this.settings.intensity >= 0.5) this.flash(0.5, at, cues);
+    this.hue = (this.hue + 0.137 + 0.1 * this.rand()) % 1;
+  }
+
+  /**
+   * The strobe a state wants right now. Rates are musical (cycles per beat)
+   * and chosen at or below the safety cap. The build climbs a three-step
+   * ladder ending at the fastest safe rate, goes dark in the gap before a
+   * drop, and the drop's impact bar runs at the fastest safe rate. PEAK does
+   * not strobe: its accents are the flashes on its phrase cuts.
+   */
+  private wantedStrobe(): StrobeState {
+    const { intensity, flashSafety, autoDirector } = this.settings;
+    if (!autoDirector) return STROBE_OFF;
+    const maxHz = flashSafety ? 3 : 8;
+    let top = STROBE_RATES.findIndex((r) => r / this.period <= maxHz);
+    if (top < 0) return STROBE_OFF;
+    // A tempo sitting right at the cap must not flip the rate every beat: a
+    // running strobe only moves up to a faster rate with a little headroom.
+    const running = this.strobe.on && this.strobe.maxHz === maxHz ? this.strobeTop : -1;
+    if (running > top && STROBE_RATES[top] / this.period > 0.97 * maxHz) top = running;
+    this.strobeTop = top;
+    const s = this.stateValue;
+    if (s === 'DROP') {
+      return intensity >= 0.5 ? { on: true, subdivision: STROBE_RATES[top], maxHz } : STROBE_OFF;
+    }
+    if (s !== 'BUILDUP' || intensity < 0.3) return STROBE_OFF;
+    if (this.tension >= this.cfg.buildStrobeTension) this.buildStrobing = true;
+    else if (this.tension < this.cfg.buildExitTension) this.buildStrobing = false;
+    if (!this.buildStrobing) return STROBE_OFF;
+    // The kick just stopped: hold dark for the impact (not through a kickless build).
+    if (this.inKickGap() && this.kickAbsent <= this.unit) return STROBE_OFF;
+    const stage = intensity < 0.6 ? Math.min(1, this.buildStage) : this.buildStage;
+    const index = Math.min(STROBE_RATES.length - 1, top + (2 - stage));
+    return { on: true, subdivision: STROBE_RATES[index], maxHz };
+  }
+
+  private updateStrobe(at: number, cues: CueMsg[]): void {
+    const next = this.wantedStrobe();
+    const prev = this.strobe;
+    if (prev.on === next.on && prev.subdivision === next.subdivision && prev.maxHz === next.maxHz) return;
+    this.strobe = next;
+    cues.push({
+      type: 'cue',
+      at,
+      cue: { kind: 'strobe', on: next.on, subdivision: next.subdivision, maxHz: next.maxHz },
+    });
+  }
+
+  private flash(amp: number, at: number, cues: CueMsg[]): void {
+    const scaled = amp * Math.min(1, Math.max(0, this.settings.intensity) / FULL_FLASH_INTENSITY);
+    if (scaled > 0.02) cues.push({ type: 'cue', at, cue: { kind: 'flash', amp: scaled } });
+  }
+
+  private sting(trigger: StingTrigger, at: number, cues: CueMsg[]): void {
+    cues.push({ type: 'cue', at, cue: { kind: 'sting', trigger, period: this.period, meter: this.meter } });
+  }
+
+  private choose(state: DirectorState): string {
+    const exclude = this.recent.slice();
+    let id: string;
+    if (this.picker) {
+      id = this.picker(state, exclude);
+    } else {
+      let pool: CatalogScene[] = [];
+      for (const tag of SCENE_TAGS[state]) {
+        pool = this.catalog.filter((s) => s.tags.includes(tag));
+        if (pool.length > 0) break;
+      }
+      if (pool.length === 0) pool = this.catalog;
+      const candidates = pool.filter((s) => !exclude.includes(s.id));
+      const list = candidates.length > 0 ? candidates : pool;
+      id = list.length === 0 ? 'nebula' : list[Math.floor(this.rand() * list.length)].id;
+    }
+    this.recent.push(id);
+    if (this.recent.length > RECENT) this.recent.shift();
+    return id;
+  }
+
+  private cutMsg(sceneId: string, transition: 'hard' | 'xfade', xfadeMs: number, at: number): CueMsg {
+    this.activeSceneId = sceneId;
+    this.activeTags = this.catalog.find((s) => s.id === sceneId)?.tags.slice() ?? [];
+    this.lastCutBeat = this.beat;
+    const cue: Cue = { kind: 'cut', sceneId, transition, xfadeMs };
+    return { type: 'cue', at, cue };
+  }
+}

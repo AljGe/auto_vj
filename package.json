@@ -1,0 +1,25 @@
+{
+  "name": "auto-vj",
+  "private": true,
+  "packageManager": "pnpm@11.27.0",
+  "engines": {
+    "node": ">=24"
+  },
+  "scripts": {
+    "dev": "pnpm --filter @autovj/web dev",
+    "build": "pnpm --filter @autovj/web build",
+    "preview": "pnpm --filter @autovj/web preview",
+    "bridge": "pnpm --filter @autovj/bridge start",
+    "typecheck": "pnpm -r typecheck",
+    "test": "vitest run",
+    "e2e": "pnpm --filter @autovj/web e2e",
+    "fixtures": "uv run --project tools/model tools/model/make_fixtures.py",
+    "model:export": "uv run --project tools/model tools/model/export_model.py"
+  },
+  "devDependencies": {
+    "@types/node": "^24.10.0",
+    "onnxruntime-node": "^1.31.1",
+    "typescript": "^7.0.2",
+    "vitest": "^5.1.2"
+  }
+}

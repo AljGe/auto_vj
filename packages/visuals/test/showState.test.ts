@@ -1,0 +1,480 @@
+import { describe, expect, it } from 'vitest';
+import { ShowState, stateName, type SceneSpec, type StingEvent } from '../src/engine/showState';
+import { detectParams } from '../src/importShaders';
+
+const SCENES: SceneSpec[] = [
+  { id: 'a', name: 'A', tags: ['GROOVE'], feedback: false, enabled: true, params: [], source: 'void mainImage(out vec4 c, in vec2 p){ c = vec4(1.0); }' },
+  { id: 'b', name: 'B', tags: ['DROP'], feedback: false, enabled: true, params: [], source: 'void mainImage(out vec4 c, in vec2 p){ c = vec4(0.5); }' },
+];
+
+const GRID = {
+  type: 'grid' as const,
+  beat: true,
+  detected: true,
+  downbeat: false,
+  beatWall: 10,
+  period: 0.5,
+  meter: 4,
+  barAnchorWall: 10,
+  beatIndex: 0,
+  barIndex: 0,
+  bpm: 120,
+  locked: true,
+  freeRunning: false,
+  confidence: 1,
+};
+
+function rig() {
+  let now = 0;
+  const state = new ShowState(() => now);
+  state.onScenes(SCENES);
+  state.onSettings({ renderScale: 1, calibrationFlash: false, visualOffsetMs: 0 });
+  state.onGrid(GRID);
+  return {
+    state,
+    setNow: (v: number) => {
+      now = v;
+    },
+    frame: (v: number) => {
+      now = v;
+      return state.frame();
+    },
+  };
+}
+
+describe('ShowState', () => {
+  it('applies cues in time order, once each', () => {
+    const r = rig();
+    r.state.onCue({ type: 'cue', at: 10.3, cue: { kind: 'cut', sceneId: 'a', transition: 'hard', xfadeMs: 0 } });
+    r.state.onCue({ type: 'cue', at: 10.1, cue: { kind: 'cut', sceneId: 'b', transition: 'hard', xfadeMs: 0 } });
+    r.state.onCue({ type: 'cue', at: 10.7, cue: { kind: 'cut', sceneId: 'a', transition: 'hard', xfadeMs: 0 } });
+    const f1 = r.frame(10.2);
+    expect(f1.slotA.id).toBe('b');
+    const f2 = r.frame(10.4);
+    expect(f2.slotA.id).toBe('a');
+    const timeAfter = f2.slotA.time;
+    const f3 = r.frame(10.5);
+    expect(f3.slotA.id).toBe('a');
+    expect(f3.slotA.time).toBeGreaterThan(timeAfter);
+    const f4 = r.frame(10.8);
+    expect(f4.slotA.id).toBe('a');
+  });
+
+  it('applies a late flash with its decay already advanced, and still cuts', () => {
+    const r = rig();
+    r.state.onCue({ type: 'cue', at: 10.0, cue: { kind: 'cut', sceneId: 'b', transition: 'hard', xfadeMs: 0 } });
+    r.state.onCue({ type: 'cue', at: 10.0, cue: { kind: 'flash', amp: 1 } });
+    const f = r.frame(10.04);
+    expect(f.slotA.id).toBe('b');
+    expect(f.flash).toBeCloseTo(Math.exp(-0.04 / 0.12), 5);
+    expect(f.flashBorder).toBe(false);
+  });
+
+  it('drops a flash only once it has decayed away', () => {
+    const r = rig();
+    r.frame(10);
+    r.state.onCue({ type: 'cue', at: 10.0, cue: { kind: 'flash', amp: 1 } });
+    expect(r.frame(10.7).flash).toBe(0);
+    expect(r.frame(10.71).flash).toBe(0);
+  });
+
+  it('keeps a drop flash when a calibration border flash follows it', () => {
+    const r = rig();
+    r.state.onSettings({ renderScale: 1, calibrationFlash: true, visualOffsetMs: 0 });
+    r.state.onCue({ type: 'cue', at: 10.0, cue: { kind: 'flash', amp: 1 } });
+    r.state.onCue({ type: 'cue', at: 10.0, cue: { kind: 'flash', amp: 0.5, border: true } });
+    const f = r.frame(10.01);
+    expect(f.flashBorder).toBe(false);
+    expect(f.flash).toBeGreaterThan(0.9);
+    const later = r.frame(10.9);
+    expect(later.flash).toBeLessThan(0.001);
+    r.state.onCue({ type: 'cue', at: 11.0, cue: { kind: 'flash', amp: 0.5, border: true } });
+    const border = r.frame(11.0);
+    expect(border.flashBorder).toBe(true);
+    expect(border.flash).toBeCloseTo(0.5, 5);
+  });
+
+  it('fires uBeat on the beat frame and decays below 0.1 within 300 ms', () => {
+    const r = rig();
+    const onBeat = r.frame(10.0);
+    expect(onBeat.beat).toBeCloseTo(1, 5);
+    const later = r.frame(10.3);
+    expect(later.beat).toBeLessThan(0.1);
+  });
+
+  it('wraps the beat and bar phase exactly on the grid', () => {
+    const r = rig();
+    const at = r.frame(10 + 5 * 0.5);
+    expect(at.beatPhase).toBeCloseTo(0, 6);
+    const justBefore = r.frame(10 + 5 * 0.5 - 1e-6);
+    expect(justBefore.beatPhase).toBeGreaterThan(0.9999);
+    const bar = r.frame(10 + 4 * 0.5);
+    expect(bar.barPhase).toBeCloseTo(0, 6);
+  });
+
+  function strobeEdges(r: ReturnType<typeof rig>, start: number, end: number) {
+    let previous = r.frame(start).strobe;
+    const rising: number[] = [];
+    const all: number[] = [];
+    for (let t = start + 0.001; t <= end; t += 0.001) {
+      const value = r.frame(t).strobe;
+      if (value !== previous) {
+        all.push(t);
+        if (value === 1) rising.push(t);
+      }
+      previous = value;
+    }
+    return { rising, all };
+  }
+
+  it('quantises the strobe to a power-of-two subdivision at or below maxHz', () => {
+    const r = rig();
+    // Applied although it is a second late: a strobe is a state, not a one-shot.
+    r.state.onCue({ type: 'cue', at: 9, cue: { kind: 'strobe', on: true, subdivision: 16, maxHz: 3 } });
+    expect(r.frame(10).strobeHz).toBeCloseTo(2, 6);
+    const { rising, all } = strobeEdges(r, 10.2, 14.2);
+    expect(rising.length).toBe(8);
+    // An even pattern straight through the beat wraps: no short cycles.
+    for (let i = 1; i < all.length; i++) expect(all[i] - all[i - 1]).toBeGreaterThan(0.24);
+    for (let i = 1; i < rising.length; i++) expect(rising[i] - rising[i - 1]).toBeCloseTo(0.5, 2);
+  });
+
+  it('picks the fastest allowed subdivision when flash safety is off', () => {
+    const r = rig();
+    r.state.onCue({ type: 'cue', at: 10, cue: { kind: 'strobe', on: true, subdivision: 8, maxHz: 8 } });
+    expect(r.frame(10).strobeHz).toBeCloseTo(8, 6);
+    const { rising } = strobeEdges(r, 10.2, 12.2);
+    expect(rising.length).toBe(16);
+  });
+
+  it('strobes every second or fourth beat when one per beat is too fast', () => {
+    const r = rig();
+    r.state.onCue({ type: 'cue', at: 10, cue: { kind: 'strobe', on: true, subdivision: 4, maxHz: 1.5 } });
+    expect(r.frame(10).strobeHz).toBeCloseTo(1, 6);
+    const two = strobeEdges(r, 10.2, 14.2).rising;
+    expect(two.length).toBe(4);
+    for (let i = 1; i < two.length; i++) expect(two[i] - two[i - 1]).toBeCloseTo(1, 2);
+
+    r.state.onCue({ type: 'cue', at: 14.3, cue: { kind: 'strobe', on: true, subdivision: 4, maxHz: 0.6 } });
+    expect(r.frame(14.3).strobeHz).toBeCloseTo(0.5, 6);
+    const four = strobeEdges(r, 14.4, 22.4).rising;
+    expect(four.length).toBe(4);
+
+    r.state.onCue({ type: 'cue', at: 22.5, cue: { kind: 'strobe', on: true, subdivision: 4, maxHz: 0.1 } });
+    const none = r.frame(22.5);
+    expect(none.strobeHz).toBe(0);
+    expect(none.strobe).toBe(1);
+  });
+
+  it('honours a musical rate below one flash per beat', () => {
+    const r = rig();
+    r.state.onCue({ type: 'cue', at: 10, cue: { kind: 'strobe', on: true, subdivision: 0.5, maxHz: 3 } });
+    // The rig runs at 120 BPM: every second beat is 1 Hz, every fourth 0.5 Hz.
+    expect(r.frame(10).strobeHz).toBeCloseTo(1, 6);
+    expect(strobeEdges(r, 10.2, 14.2).rising.length).toBe(4);
+    r.state.onCue({ type: 'cue', at: 14.3, cue: { kind: 'strobe', on: true, subdivision: 0.25, maxHz: 3 } });
+    expect(r.frame(14.3).strobeHz).toBeCloseTo(0.5, 6);
+  });
+
+  it('never exceeds maxHz when the tempo jumps mid-strobe', () => {
+    const r = rig();
+    r.state.onCue({ type: 'cue', at: 10, cue: { kind: 'strobe', on: true, subdivision: 2, maxHz: 3 } });
+    let previous = r.frame(10).strobe;
+    const rising: number[] = [];
+    for (let t = 10.001; t <= 14; t += 0.001) {
+      // Hostile grid: re-anchored every 130 ms so a naive phase would retrigger.
+      const k = Math.floor((t - 10) / 0.13);
+      r.state.onGrid({ ...GRID, beatWall: 10 + k * 0.13, barAnchorWall: 10 + k * 0.13, beatIndex: k });
+      const value = r.frame(t).strobe;
+      if (value === 1 && previous === 0) rising.push(t);
+      previous = value;
+    }
+    for (let i = 1; i < rising.length; i++) expect(rising[i] - rising[i - 1]).toBeGreaterThanOrEqual(0.9 / 3 - 1e-6);
+  });
+
+  it('completes a crossfade and promotes slot B', () => {
+    const r = rig();
+    r.frame(10);
+    r.state.onCue({ type: 'cue', at: 10, cue: { kind: 'cut', sceneId: 'a', transition: 'hard', xfadeMs: 0 } });
+    r.frame(10.01);
+    r.state.onCue({ type: 'cue', at: 10.1, cue: { kind: 'cut', sceneId: 'b', transition: 'xfade', xfadeMs: 400 } });
+    const start = r.frame(10.1);
+    expect(start.slotB?.id).toBe('b');
+    expect(start.mix).toBeCloseTo(0, 5);
+    const middle = r.frame(10.3);
+    expect(middle.mix).toBeGreaterThan(0.4);
+    expect(middle.mix).toBeLessThan(0.6);
+    const done = r.frame(10.55);
+    expect(done.slotB).toBeNull();
+    expect(done.slotA.id).toBe('b');
+    expect(done.mix).toBe(1);
+  });
+
+  it('ramps blackout and restores visual state', () => {
+    const r = rig();
+    r.frame(10);
+    r.state.onCue({ type: 'cue', at: 10, cue: { kind: 'blackout', on: true } });
+    const halfway = r.frame(10.075);
+    expect(halfway.blackout).toBeGreaterThan(0);
+    expect(halfway.blackout).toBeLessThan(1);
+    const full = r.frame(10.2);
+    expect(full.blackout).toBe(1);
+    r.state.restore({ sceneId: 'b', blackout: false, strobe: null });
+    const restored = r.frame(10.3);
+    expect(restored.slotA.id).toBe('b');
+    expect(restored.blackout).toBe(0);
+  });
+
+  it('holds envelopes until their wall time plus the visual offset', () => {
+    const r = rig();
+    r.state.onSettings({ renderScale: 1, calibrationFlash: false, visualOffsetMs: 100 });
+    r.frame(10);
+    r.setNow(10.0);
+    r.state.onEnv({ type: 'env', wallTime: 10.02, kick: 1, snare: 0, mid: 0, air: 0, energy: 1 });
+    expect(r.frame(10.05).kick).toBe(0);
+    expect(r.frame(10.11).kick).toBe(0);
+    expect(r.frame(10.125).kick).toBeGreaterThan(0);
+    expect(r.frame(10.2).kick).toBeGreaterThan(0.99);
+  });
+
+  it('applies an envelope immediately when its wall time is missing, stale or implausible', () => {
+    for (const wallTime of [0, Number.NaN, 9.5, 500]) {
+      const r = rig();
+      r.frame(10);
+      r.state.onEnv({ type: 'env', wallTime, kick: 1, snare: 0, mid: 0, air: 0, energy: 1 });
+      expect(r.frame(10.05).kick).toBeGreaterThan(0.99);
+    }
+  });
+
+  it('bounds the envelope queue', () => {
+    const r = rig();
+    r.frame(10);
+    for (let i = 0; i < 2000; i++) {
+      r.state.onEnv({ type: 'env', wallTime: 10.5 + i * 1e-4, kick: i / 2000, snare: 0, mid: 0, air: 0, energy: 0 });
+    }
+    const queue = (r.state as unknown as { envQueue: unknown[] }).envQueue;
+    expect(queue.length).toBeLessThanOrEqual(256);
+    expect(r.frame(11).kick).toBeGreaterThan(0.9);
+  });
+
+  it('smooths energy over ~0.2 s and peak-holds the kick', () => {
+    const r = rig();
+    r.frame(10);
+    r.state.onEnv({ type: 'env', wallTime: 0, kick: 1, snare: 0, mid: 0, air: 0, energy: 1 });
+    const early = r.frame(10.016);
+    expect(early.energy).toBeLessThan(0.1);
+    expect(early.kick).toBeGreaterThan(0.8);
+    expect(r.frame(10.2).energy).toBeCloseTo(1 - Math.exp(-1), 1);
+    r.state.onEnv({ type: 'env', wallTime: 0, kick: 0, snare: 0, mid: 0, air: 0, energy: 1 });
+    const released = r.frame(10.3);
+    expect(released.kick).toBeLessThan(0.01);
+    expect(released.kickPulse).toBeGreaterThan(0.5);
+    for (let t = 10.4; t < 11.5; t += 0.1) r.frame(t);
+    expect(r.frame(11.5).kickPulse).toBeLessThan(0.01);
+  });
+
+  it('integrates flow and rise so a changing rate never makes motion jump', () => {
+    const r = rig();
+    r.frame(10);
+    r.state.onEnv({ type: 'env', wallTime: 0, kick: 0, snare: 0, mid: 0, air: 0, energy: 0.2 });
+    let previous = r.frame(10.01);
+    let prevPhase = previous.slotA.time + 3 * previous.slotA.flow;
+    for (let i = 2; i <= 3000; i++) {
+      if (i === 1500) {
+        r.state.onEnv({ type: 'env', wallTime: 0, kick: 0, snare: 0, mid: 0, air: 0, energy: 1 });
+        r.state.onMod({ type: 'mod', state: 'BUILDUP', tension: 1, zoom: 1, contrast: 1, saturation: 1, bloom: 1, palette: [] });
+      }
+      const f = r.frame(10 + i * 0.01);
+      const phase = f.slotA.time + 3 * f.slotA.flow;
+      // Speed is 1 + 3 * energy <= 4, so one 10 ms frame moves at most 0.04.
+      expect(phase - prevPhase).toBeGreaterThan(0);
+      expect(phase - prevPhase).toBeLessThanOrEqual(0.04 + 1e-9);
+      prevPhase = phase;
+      previous = f;
+    }
+    expect(previous.slotA.flow).toBeGreaterThan(0.2 * 15 + 1 * 14);
+    expect(previous.slotA.rise).toBeGreaterThan(14);
+    expect(previous.slotA.rise).toBeLessThan(15);
+  });
+
+  it('restarts the integrals with the scene', () => {
+    const r = rig();
+    r.frame(10);
+    r.state.onEnv({ type: 'env', wallTime: 0, kick: 0, snare: 0, mid: 0, air: 0, energy: 1 });
+    r.frame(12);
+    const before = r.frame(12.1);
+    const serial = before.slotA.serial;
+    expect(before.slotA.flow).toBeGreaterThan(0);
+    r.state.onCue({ type: 'cue', at: 12.1, cue: { kind: 'cut', sceneId: 'b', transition: 'hard', xfadeMs: 0 } });
+    const after = r.frame(12.11);
+    expect(after.slotA.flow).toBeLessThan(0.02);
+    expect(after.slotA.time).toBeCloseTo(0.01, 6);
+    expect(after.slotA.serial).not.toBe(serial);
+  });
+
+  it('counts beats and bars continuously and never backwards', () => {
+    const r = rig();
+    let last = r.frame(10);
+    expect(last.beatTime).toBeCloseTo(0, 6);
+    for (let i = 1; i <= 4000; i++) {
+      const t = 10 + i * 0.004;
+      const beat = Math.floor((t + 0.03 - 10) / 0.5);
+      // Each beat's grid message lands 30 ms early, like the real tracker.
+      r.state.onGrid({
+        ...GRID,
+        beatWall: 10 + beat * 0.5,
+        beatIndex: beat,
+        barIndex: Math.floor(beat / 4),
+        barAnchorWall: 10 + Math.floor(beat / 4) * 2,
+      });
+      const f = r.frame(t);
+      const beatTime = f.beatTime;
+      expect(beatTime).toBeGreaterThanOrEqual(last.beatTime);
+      expect(beatTime - (t - 10) / 0.5).toBeCloseTo(0, 6);
+      expect(f.barTime - (t - 10) / 2).toBeCloseTo(0, 6);
+      expect(f.bar).toBe(Math.floor((t - 10) / 2 + 1e-9));
+      last = { ...f };
+    }
+  });
+
+  it('absorbs a renumbered or nudged grid without stepping back', () => {
+    const r = rig();
+    r.frame(10);
+    const before = r.frame(13.2).beatTime;
+    expect(before).toBeCloseTo(6.4, 6);
+    // Tracker re-locks: index restarts and the phase moves 40 ms.
+    r.state.onGrid({ ...GRID, beatWall: 13.04, barAnchorWall: 13.04, beatIndex: 0, barIndex: 0 });
+    let previous = before;
+    for (let i = 1; i <= 200; i++) {
+      const f = r.frame(13.2 + i * 0.005);
+      expect(f.beatTime).toBeGreaterThanOrEqual(previous);
+      expect(f.beatTime - previous).toBeLessThan(0.02);
+      previous = f.beatTime;
+    }
+    // The phase has converged on the new grid; the count kept its integer run.
+    const f = r.frame(14.2);
+    expect(f.beatTime - Math.floor(f.beatTime)).toBeCloseTo(f.beatPhase, 3);
+    expect(f.beatTime).toBeGreaterThan(8);
+  });
+
+  it('derives the phrase phase from the grid, or from eight bars without it', () => {
+    const r = rig();
+    expect(r.frame(10 + 2 * 3).phrasePhase).toBeCloseTo(3 / 8, 6);
+    r.state.onGrid({ ...GRID, beatWall: 16, barAnchorWall: 16, beatIndex: 12, barIndex: 3, phraseBar: 5, phraseLen: 16 });
+    expect(r.frame(16).phrasePhase).toBeCloseTo(5 / 16, 6);
+    expect(r.frame(17).phrasePhase).toBeCloseTo(5.5 / 16, 6);
+  });
+
+  it('tracks PEAK, the time in the section and the time since the drop', () => {
+    const r = rig();
+    const mod = { type: 'mod' as const, tension: 0, zoom: 1, contrast: 1, saturation: 1, bloom: 1, palette: [] };
+    expect(r.frame(10).sinceDrop).toBeGreaterThanOrEqual(1e4);
+    r.state.onMod({ ...mod, state: 'DROP' });
+    expect(r.frame(10.5).state).toBe(3);
+    r.state.onMod({ ...mod, state: 'PEAK' });
+    const peak = r.frame(12);
+    expect(peak.state).toBe(5);
+    expect(stateName(peak.state)).toBe('PEAK');
+    expect(peak.sinceDrop).toBeCloseTo(2, 6);
+    expect(peak.section).toBeCloseTo(1.5, 6);
+    r.state.onMod({ ...mod, state: 'PEAK' });
+    expect(r.frame(13).section).toBeCloseTo(2.5, 6);
+  });
+
+  it('delivers stings on time to listeners and in the frame', () => {
+    const r = rig();
+    const seen: StingEvent[] = [];
+    const off = r.state.onSting((e) => seen.push(e));
+    r.state.onCue({ type: 'cue', at: 10.5, cue: { kind: 'sting', trigger: 'drop', period: 0.5, meter: 4 } });
+    expect(r.frame(10.4).lastSting).toBeNull();
+    expect(seen).toHaveLength(0);
+    const f = r.frame(10.52);
+    expect(seen).toEqual([{ trigger: 'drop', at: 10.5, period: 0.5, meter: 4 }]);
+    expect(f.lastSting).toEqual(seen[0]);
+    r.frame(10.6);
+    expect(seen).toHaveLength(1);
+    off();
+    r.state.onCue({ type: 'cue', at: 10.7, cue: { kind: 'sting', trigger: 'phrase', period: 0.5, meter: 4 } });
+    expect(r.frame(10.8).lastSting?.trigger).toBe('phrase');
+    expect(seen).toHaveLength(1);
+  });
+
+  it('follows a changed slider default on the live slot but keeps untouched live values', () => {
+    const r = rig();
+    const withParams = (a: number, b: number): SceneSpec[] => [
+      {
+        ...SCENES[0],
+        params: [
+          { label: 'A', min: 0, max: 1, step: 0.01, default: a },
+          { label: 'B', min: 0, max: 1, step: 0.01, default: b },
+        ],
+      },
+      SCENES[1],
+    ];
+    r.state.onScenes(withParams(0.2, 0.3));
+    r.state.restore({ sceneId: 'a', blackout: false, strobe: null });
+    expect(r.frame(10).slotA.params.slice(0, 2)).toEqual([0.2, 0.3]);
+    r.state.setSceneParam('a', 1, 0.9);
+    r.state.onScenes(withParams(0.7, 0.3));
+    expect(r.frame(10.1).slotA.params.slice(0, 2)).toEqual([0.7, 0.9]);
+    r.state.onScenes(withParams(0.7, 0.3));
+    expect(r.frame(10.2).slotA.params.slice(0, 2)).toEqual([0.7, 0.9]);
+  });
+
+  it('routes sliders to uParams[N] when a param carries an index', () => {
+    const r = rig();
+    const scenes: SceneSpec[] = [
+      { ...SCENES[0], params: detectParams('uniform float uParam5;\nuniform float uParam2;') },
+      SCENES[1],
+    ];
+    scenes[0].params[1].default = 0.8;
+    r.state.onScenes(scenes);
+    r.state.restore({ sceneId: 'a', blackout: false, strobe: null });
+    const f = r.frame(10);
+    expect(f.slotA.params[2]).toBe(0.5);
+    expect(f.slotA.params[5]).toBe(0.8);
+    r.state.setSceneParam('a', 0, 0.1);
+    expect(r.frame(10.1).slotA.params[2]).toBe(0.1);
+    expect(r.frame(10.1).slotA.params[0]).toBe(0.5);
+  });
+
+  it('keeps the slot identity through a crossfade and gives each slot its own seed', () => {
+    const r = rig();
+    r.frame(10);
+    const oldCam = [...r.frame(10.05).slotA.cam];
+    r.state.onCue({ type: 'cue', at: 10.1, cue: { kind: 'cut', sceneId: 'b', transition: 'xfade', xfadeMs: 400 } });
+    const fading = r.frame(10.2);
+    expect(fading.slotA.cam).toEqual(oldCam);
+    expect(fading.cam).toEqual(oldCam);
+    const serial = fading.slotB!.serial;
+    expect(serial).not.toBe(fading.slotA.serial);
+    r.frame(10.4);
+    const done = r.frame(10.6);
+    expect(done.slotA.serial).toBe(serial);
+    expect(done.slotA.time).toBeCloseTo(0.5, 6);
+    expect(r.state.visual.sceneId).toBe('b');
+  });
+
+  it('does not allocate a new palette per frame', () => {
+    const r = rig();
+    const a = r.frame(10).palette;
+    r.state.onMod({
+      type: 'mod',
+      state: 'GROOVE',
+      tension: 0,
+      zoom: 1,
+      contrast: 1,
+      saturation: 1,
+      bloom: 1,
+      palette: [
+        [1, 0, 0],
+        [0, 1, 0],
+        [0, 0, 1],
+        [1, 1, 1],
+      ],
+    });
+    const b = r.frame(13).palette;
+    expect(b).toBe(a);
+    expect(b[0]).toEqual([1, 0, 0]);
+  });
+});

@@ -1,0 +1,848 @@
+import { describe, expect, it } from 'vitest';
+import { ShowDirector, type CatalogScene } from '../src/director/director';
+import { DEFAULT_DIRECTOR_CONFIG } from '../src/director/defaults';
+import { modFor, paletteFor } from '../src/director/palettes';
+import { DEFAULT_SHOW_SETTINGS, DIRECTOR_STATES, type BeatFeatures, type Cue, type CueMsg } from '../src/director/types';
+import type { DirectorState, ShowSettings } from '../src/director/types';
+
+const PERIOD = 60 / 128;
+const METER = 4;
+
+const BASE: BeatFeatures = {
+  loud: 0.5,
+  levelDb: -10,
+  kickPresent: true,
+  centroid: 0.4,
+  flatness: 0.3,
+  onsetRate: 1,
+  tension: 0.1,
+};
+
+const TENSE: Partial<BeatFeatures> = { tension: 0.9, rollRate: 4 };
+const GAP: Partial<BeatFeatures> = { tension: 0.9, kickPresent: false, levelDb: -18 };
+const QUIET: Partial<BeatFeatures> = { kickPresent: false, levelDb: -24 };
+const IMPACT: Partial<BeatFeatures> = { tension: 0.5, levelDb: -6, lowReturn: true };
+
+const SCENES: CatalogScene[] = [
+  { id: 'amb', tags: ['AMBIENT'] },
+  { id: 'gro', tags: ['GROOVE'] },
+  { id: 'bld', tags: ['BUILDUP'] },
+  { id: 'drp', tags: ['DROP'] },
+];
+
+type CueOf<K extends Cue['kind']> = Extract<Cue, { kind: K }>;
+
+function ofKind<K extends Cue['kind']>(cues: CueMsg[], kind: K): (CueOf<K> & { at: number })[] {
+  return cues.filter((c) => c.cue.kind === kind).map((c) => ({ ...(c.cue as CueOf<K>), at: c.at }));
+}
+
+/**
+ * Drives a director the way the pipeline does: `beat(f)` announces the next
+ * beat with the features of the beat BEFORE it; `kick()` is the onset detector
+ * firing for the beat announced last.
+ */
+class Rig {
+  readonly director: ShowDirector;
+  readonly cues: CueMsg[] = [];
+  readonly states: DirectorState[] = [];
+  wall = 0;
+  lastWall = 0;
+  barIndex = 0;
+  beatInBar = 0;
+  meter = METER;
+
+  constructor(opts: { settings?: Partial<ShowSettings>; seed?: number; scenes?: CatalogScene[]; meter?: number } = {}) {
+    this.director = new ShowDirector(DEFAULT_DIRECTOR_CONFIG, null, opts.seed ?? 7);
+    this.director.setCatalog(opts.scenes ?? SCENES);
+    this.director.applySettings({ ...DEFAULT_SHOW_SETTINGS, ...opts.settings });
+    this.meter = opts.meter ?? METER;
+  }
+
+  private seen(cues: CueMsg[]): void {
+    this.cues.push(...cues);
+    const s = this.director.state;
+    if (this.states[this.states.length - 1] !== s) this.states.push(s);
+  }
+
+  beat(overrides: Partial<BeatFeatures> = {}, opts: { barStart?: boolean; detected?: boolean } = {}) {
+    const barStart = opts.barStart ?? this.beatInBar === 0;
+    const detected = opts.detected ?? true;
+    const features = detected ? { ...BASE, ...overrides } : null;
+    const res = this.director.onBeat({
+      wallTime: this.wall,
+      period: PERIOD,
+      meter: this.meter,
+      barStart,
+      barIndex: this.barIndex,
+      features,
+      detected,
+    });
+    this.seen(res.cues);
+    this.lastWall = this.wall;
+    this.wall += PERIOD;
+    this.beatInBar += 1;
+    if (this.beatInBar >= this.meter) {
+      this.beatInBar = 0;
+      this.barIndex += 1;
+    }
+    return res;
+  }
+
+  /** Onset detector output for a kick on the beat announced last: `db` is its short-window level. */
+  kick(db = -4, offsetMs = 0): CueMsg[] {
+    const rms = 10 ** (db / 20);
+    const t = this.lastWall + DEFAULT_DIRECTOR_CONFIG.kickLatencyMs / 1000 + offsetMs / 1000;
+    const cues: CueMsg[] = [];
+    for (let q = 0; q < 5; q++) {
+      const out = this.director.onAudio(t + q * 0.0058, q === 0, rms);
+      if (out) cues.push(...out.cues);
+    }
+    this.seen(cues);
+    return cues;
+  }
+
+  beats(n: number, overrides: Partial<BeatFeatures> = {}) {
+    const out = [];
+    for (let i = 0; i < n; i++) out.push(this.beat(overrides));
+    return out;
+  }
+
+  bars(n: number, overrides: Partial<BeatFeatures> = {}, opts: { barStart?: boolean } = {}) {
+    const out = [];
+    for (let i = 0; i < n * this.meter; i++) out.push(this.beat(overrides, opts));
+    return out;
+  }
+
+  /** A groove whose kicks the onset detector hears (sets the kick reference). */
+  groove(bars: number, db = -4, overrides: Partial<BeatFeatures> = {}): void {
+    for (let i = 0; i < bars * this.meter; i++) {
+      this.beat(overrides);
+      this.kick(db);
+    }
+  }
+
+  /**
+   * `bars` of build with kicks whose last two beats are silent; returns with
+   * the downbeat after the gap announced (and armed).
+   */
+  buildWithGap(bars = 4) {
+    this.bars(bars - 1, TENSE);
+    this.beats(3, TENSE);
+    this.beat(GAP);
+    return this.beat(GAP);
+  }
+
+  /** Announce the rest of a drop bar that really happened; the next beat is the following downbeat. */
+  dropBar(): void {
+    this.beat({ ...IMPACT });
+    this.beats(this.meter - 2, { levelDb: -6 });
+  }
+
+  /** A breakdown of `bars` from the next beat (a bar line); returns with the bar line after it announced. */
+  breakdown(bars: number) {
+    this.beat();
+    return this.beats(bars * this.meter, QUIET).pop()!;
+  }
+}
+
+describe('ShowDirector sections', () => {
+  it('goes to AMBIENT after a 12 dB fall without kicks, with a breakdown sting', () => {
+    const rig = new Rig();
+    rig.bars(8);
+    expect(rig.director.state).toBe('GROOVE');
+    const first = rig.beat({ kickPresent: false, levelDb: -22 });
+    expect(rig.director.state).toBe('GROOVE');
+    const second = rig.beat({ kickPresent: false, levelDb: -22 });
+    expect(rig.director.state).toBe('AMBIENT');
+    expect(first.mod.state).toBe('GROOVE');
+    expect(ofKind(second.cues, 'sting').map((s) => s.trigger)).toEqual(['breakdown']);
+  });
+
+  it('returns to GROOVE after two kicks; a short breakdown never ends in a DROP', () => {
+    const rig = new Rig();
+    rig.groove(8);
+    rig.beats(2, QUIET);
+    expect(rig.director.state).toBe('AMBIENT');
+    rig.bars(1, QUIET);
+    rig.beats(2, QUIET);
+    // The kick is back on a bar line, harder than before, after 2 bars.
+    rig.kick(0);
+    rig.beat({ levelDb: -6, lowReturn: false });
+    expect(rig.director.state).toBe('AMBIENT');
+    rig.beat({ levelDb: -6 });
+    expect(rig.director.state).toBe('GROOVE');
+    expect(rig.states).toEqual(['GROOVE', 'AMBIENT', 'GROOVE']);
+    expect(ofKind(rig.cues, 'flash')).toEqual([]);
+    expect(ofKind(rig.cues, 'sting').map((s) => s.trigger)).toEqual(['phrase', 'breakdown', 'groove']);
+  });
+
+  it('enters BUILDUP after two beats of high tension', () => {
+    const rig = new Rig();
+    rig.bars(8);
+    rig.beat(TENSE);
+    expect(rig.director.state).toBe('GROOVE');
+    const res = rig.beat(TENSE);
+    expect(rig.director.state).toBe('BUILDUP');
+    expect(ofKind(res.cues, 'sting').map((s) => s.trigger)).toEqual(['buildup']);
+  });
+
+  it('keeps a kickless build a build: no flapping, no extra cuts', () => {
+    const rig = new Rig();
+    rig.bars(8);
+    rig.beats(2, QUIET);
+    expect(rig.director.state).toBe('AMBIENT');
+    rig.bars(2, QUIET);
+    const before = rig.cues.length;
+    rig.bars(16, { ...GAP, levelDb: -20 });
+    expect(rig.states).toEqual(['GROOVE', 'AMBIENT', 'BUILDUP']);
+    const cuts = ofKind(rig.cues.slice(before), 'cut');
+    expect(cuts.map((c) => c.sceneId)).toEqual(['bld']);
+    // Tension gone for two bars: back to the breakdown, strobe off.
+    rig.bars(2, QUIET);
+    expect(rig.director.state).toBe('AMBIENT');
+    const strobes = ofKind(rig.cues, 'strobe');
+    expect(strobes.length).toBeGreaterThan(1);
+    expect(strobes[strobes.length - 1].on).toBe(false);
+  });
+
+  it('follows DROP with PEAK, then COOLDOWN and GROOVE once the energy falls', () => {
+    const rig = new Rig();
+    rig.bars(8);
+    rig.buildWithGap();
+    rig.kick();
+    expect(rig.director.state).toBe('DROP');
+    rig.dropBar();
+    const entry = rig.beat({ levelDb: -6 });
+    expect(rig.director.state).toBe('PEAK');
+    expect(ofKind(entry.cues, 'sting').map((s) => s.trigger)).toEqual(['peak']);
+    expect(ofKind(entry.cues, 'strobe').map((s) => s.on)).toEqual([false]);
+    rig.beats(3, { levelDb: -6 });
+    rig.bars(10, { levelDb: -6 });
+    expect(rig.director.state).toBe('PEAK');
+    // The energy falls by 6 dB: two bars later the peak is over.
+    rig.bars(2, { levelDb: -12 });
+    rig.beat({ levelDb: -12 });
+    expect(rig.director.state).toBe('COOLDOWN');
+    rig.bars(DEFAULT_DIRECTOR_CONFIG.cooldownMinBars, { levelDb: -12 });
+    expect(rig.director.state).toBe('GROOVE');
+    expect(rig.states).toEqual(['GROOVE', 'BUILDUP', 'DROP', 'PEAK', 'COOLDOWN', 'GROOVE']);
+  });
+
+  it('leaves a long PEAK for GROOVE on a phrase boundary', () => {
+    const rig = new Rig();
+    rig.bars(8);
+    rig.buildWithGap();
+    rig.kick();
+    rig.dropBar();
+    rig.bars(DEFAULT_DIRECTOR_CONFIG.peakMaxBars - 2, { levelDb: -6 });
+    expect(rig.director.state).toBe('PEAK');
+    rig.bars(1, { levelDb: -6 });
+    rig.beat({ levelDb: -6 });
+    expect(rig.director.state).toBe('GROOVE');
+  });
+
+  it('goes from PEAK straight to AMBIENT on a breakdown', () => {
+    const rig = new Rig();
+    rig.bars(8);
+    rig.buildWithGap();
+    rig.kick();
+    rig.dropBar();
+    rig.bars(4, { levelDb: -6 });
+    rig.beats(2, QUIET);
+    expect(rig.director.state).toBe('AMBIENT');
+  });
+
+  it('advances on synthetic beats without transitions or cues', () => {
+    const rig = new Rig();
+    rig.bars(8);
+    const res = rig.beat({}, { detected: false, barStart: true });
+    expect(res.cues).toEqual([]);
+    expect(rig.director.state).toBe('GROOVE');
+  });
+});
+
+describe('ShowDirector drops', () => {
+  it('lands a predicted drop on its downbeat once the kick confirms it', () => {
+    const rig = new Rig();
+    rig.bars(8);
+    const armed = rig.buildWithGap();
+    const downbeat = rig.lastWall;
+    // Nothing a viewer reads as a drop goes out on the prediction alone.
+    expect(rig.director.state).toBe('BUILDUP');
+    expect(ofKind(armed.cues, 'cut')).toEqual([]);
+    expect(ofKind(armed.cues, 'flash')).toEqual([]);
+    expect(ofKind(rig.cues, 'strobe').pop()?.on).toBe(false);
+
+    const cues = rig.kick();
+    expect(rig.director.state).toBe('DROP');
+    const cut = ofKind(cues, 'cut')[0];
+    expect(cut.sceneId).toBe('drp');
+    expect(cut.transition).toBe('hard');
+    expect(cut.at).toBe(downbeat);
+    expect(ofKind(cues, 'flash')[0].at).toBe(downbeat);
+    expect(ofKind(cues, 'flash')[0].amp).toBe(1);
+    expect(ofKind(cues, 'sting').map((s) => [s.trigger, s.at])).toEqual([['drop', downbeat]]);
+    const strobe = ofKind(cues, 'strobe')[0];
+    expect(strobe.on).toBe(true);
+    expect(strobe.maxHz).toBe(3);
+    expect(strobe.subdivision / PERIOD).toBeLessThanOrEqual(3);
+  });
+
+  it('sends a predrop sting one bar before the expected drop', () => {
+    const rig = new Rig();
+    rig.bars(8);
+    // The build starts on a phrase boundary and runs 8 bars; the roll peaks at the end.
+    rig.bars(7, TENSE);
+    const lastBar = rig.beat({ ...TENSE, rollRate: 8 });
+    const at = rig.lastWall;
+    expect(ofKind(lastBar.cues, 'sting').map((s) => [s.trigger, s.at])).toEqual([['predrop', at]]);
+    rig.beat({ ...TENSE, rollRate: 8 });
+    rig.beat({ ...TENSE, rollRate: 8 });
+    rig.beat(GAP);
+    rig.beat(GAP);
+    expect(rig.lastWall).toBeCloseTo(at + 4 * PERIOD, 9);
+    rig.kick();
+    expect(rig.director.state).toBe('DROP');
+    expect(ofKind(rig.cues, 'sting').filter((s) => s.trigger === 'predrop').length).toBe(1);
+  });
+
+  it('lets a false prediction expire: no DROP, no cut, no flash', () => {
+    const rig = new Rig();
+    rig.bars(8);
+    rig.buildWithGap();
+    const before = rig.cues.length;
+    // No kick comes: the silence simply goes on.
+    rig.bars(3, GAP);
+    expect(rig.states).toEqual(['GROOVE', 'BUILDUP']);
+    const after = rig.cues.slice(before);
+    expect(ofKind(after, 'cut')).toEqual([]);
+    expect(ofKind(after, 'flash')).toEqual([]);
+    expect(ofKind(after, 'sting').filter((s) => s.trigger === 'drop')).toEqual([]);
+  });
+
+  it('ignores a kick outside the window of the armed beat', () => {
+    const rig = new Rig();
+    rig.bars(8);
+    rig.buildWithGap();
+    rig.kick(-4, 180);
+    expect(rig.director.state).toBe('BUILDUP');
+    expect(ofKind(rig.cues, 'flash')).toEqual([]);
+  });
+
+  it('retracts a fast-path drop whose beat shows no kick, and can still drop afterwards', () => {
+    const rig = new Rig();
+    rig.bars(8);
+    rig.buildWithGap();
+    rig.kick();
+    expect(rig.director.state).toBe('DROP');
+    // The features of that beat: nothing happened (a stray onset).
+    const res = rig.beat(GAP);
+    expect(rig.director.state).toBe('BUILDUP');
+    expect(res.mod.state).toBe('BUILDUP');
+    expect(ofKind(res.cues, 'strobe').map((s) => s.on)).toEqual([false]);
+    expect(ofKind(res.cues, 'sting')).toEqual([]);
+    // The real drop, two beats later, is not locked out by the retracted one.
+    rig.beat(GAP);
+    rig.kick();
+    expect(rig.director.state).toBe('DROP');
+    rig.dropBar();
+    rig.beat({ levelDb: -6 });
+    expect(rig.director.state).toBe('PEAK');
+  });
+
+  it('catches an unpredicted drop off the bar line on the fast path', () => {
+    const rig = new Rig();
+    rig.bars(8);
+    rig.bars(3, TENSE);
+    rig.beat(TENSE);
+    rig.beat(GAP);
+    const armed = rig.beat(GAP, { barStart: false });
+    expect(rig.beatInBar).not.toBe(1);
+    const at = rig.lastWall;
+    expect(ofKind(armed.cues, 'flash')).toEqual([]);
+    const cues = rig.kick(-4, 6);
+    expect(rig.director.state).toBe('DROP');
+    expect(ofKind(cues, 'cut')[0].at).toBe(at);
+    expect(ofKind(cues, 'flash')[0].at).toBe(at);
+  });
+
+  it('stamps the cues with the kick when it is far from the announced beat', () => {
+    const rig = new Rig();
+    rig.bars(8);
+    rig.buildWithGap();
+    const at = rig.lastWall;
+    const cues = rig.kick(-4, 60);
+    expect(rig.director.state).toBe('DROP');
+    expect(ofKind(cues, 'cut')[0].at).toBeCloseTo(at + 0.06, 6);
+  });
+
+  it('takes a kick that was detected just before its beat was announced', () => {
+    const rig = new Rig();
+    rig.bars(8);
+    rig.bars(3, TENSE);
+    rig.beats(3, TENSE);
+    rig.beat(GAP);
+    // The onset of the downbeat arrives 10 ms before the announcement of that beat.
+    const kickAt = rig.wall - 0.01;
+    rig.director.onAudio(kickAt + DEFAULT_DIRECTOR_CONFIG.kickLatencyMs / 1000, true, 0.5);
+    expect(rig.director.state).toBe('BUILDUP');
+    const res = rig.beat(GAP);
+    expect(rig.director.state).toBe('DROP');
+    expect(ofKind(res.cues, 'cut')[0].at).toBe(rig.lastWall);
+  });
+
+  it('falls back to the features one beat late when no onset was reported', () => {
+    const rig = new Rig();
+    rig.bars(8);
+    rig.buildWithGap();
+    const downbeat = rig.lastWall;
+    const res = rig.beat(IMPACT);
+    expect(rig.director.state).toBe('DROP');
+    expect(ofKind(res.cues, 'cut')[0].at).toBeCloseTo(downbeat + PERIOD, 9);
+    // The section still counts from the real downbeat: PEAK starts one bar after it.
+    rig.beats(2, { levelDb: -6 });
+    expect(rig.director.state).toBe('DROP');
+    rig.beat({ levelDb: -6 });
+    expect(rig.director.state).toBe('PEAK');
+    expect(rig.lastWall).toBeCloseTo(downbeat + METER * PERIOD, 9);
+  });
+
+  it('sees a drop without a gap in the features (low end back on a bar line)', () => {
+    const rig = new Rig();
+    rig.bars(8);
+    rig.bars(4, TENSE);
+    rig.beat(TENSE);
+    expect(rig.director.state).toBe('BUILDUP');
+    rig.beat(IMPACT);
+    expect(rig.director.state).toBe('DROP');
+  });
+
+  it('blocks a second drop until the lockout has passed', () => {
+    const rig = new Rig();
+    rig.bars(8);
+    rig.buildWithGap();
+    rig.kick();
+    rig.dropBar();
+    expect(rig.director.state).toBe('DROP');
+    // A second build right away: its gap ends 5 bars after the drop.
+    rig.buildWithGap(4);
+    expect(rig.director.state).toBe('BUILDUP');
+    rig.kick();
+    expect(rig.director.state).toBe('BUILDUP');
+    // Another gap 9 bars after the drop is taken.
+    rig.beat({ ...TENSE, levelDb: -6 });
+    rig.beats(3, TENSE);
+    rig.buildWithGap(3);
+    rig.kick();
+    expect(rig.director.state).toBe('DROP');
+    expect(rig.states.filter((s) => s === 'DROP').length).toBe(2);
+  });
+
+  it('treats a hard kick return after a long breakdown as a DROP on the downbeat', () => {
+    const rig = new Rig();
+    rig.groove(8, -6);
+    const armed = rig.breakdown(8);
+    const downbeat = rig.lastWall;
+    expect(rig.director.state).toBe('AMBIENT');
+    expect(ofKind(armed.cues, 'flash')).toEqual([]);
+    const cues = rig.kick(-3);
+    expect(rig.director.state).toBe('DROP');
+    expect(ofKind(cues, 'cut')[0].at).toBe(downbeat);
+    expect(ofKind(cues, 'flash')[0].at).toBe(downbeat);
+    rig.dropBar();
+    rig.beat({ levelDb: -6 });
+    expect(rig.states).toEqual(['GROOVE', 'AMBIENT', 'DROP', 'PEAK']);
+  });
+
+  it('makes a soft re-entry after a breakdown a plain GROOVE transition', () => {
+    const rig = new Rig();
+    rig.groove(8, -6);
+    rig.breakdown(8);
+    // The kick comes back 2 dB softer than the groove's, the beat 3 dB lower.
+    rig.kick(-8);
+    const res = rig.beat({ levelDb: -13, lowReturn: true });
+    expect(rig.director.state).toBe('GROOVE');
+    expect(ofKind(res.cues, 'sting').map((s) => s.trigger)).toEqual(['groove']);
+    rig.bars(2, { levelDb: -13 });
+    expect(rig.states).toEqual(['GROOVE', 'AMBIENT', 'GROOVE']);
+    expect(ofKind(rig.cues, 'flash')).toEqual([]);
+    // It crossfades to a groove scene on the next bar line instead of cutting.
+    const cut = ofKind(rig.cues, 'cut').pop();
+    expect(cut?.sceneId).toBe('gro');
+    expect(cut?.transition).toBe('xfade');
+  });
+
+  it('decides a return at groove level from the features, one beat late', () => {
+    const rig = new Rig();
+    rig.groove(8, -6);
+    rig.breakdown(8);
+    // As hard as the groove's kicks, not harder: the onset alone is not enough.
+    rig.kick(-6);
+    expect(rig.director.state).toBe('AMBIENT');
+    rig.beat({ levelDb: -10, lowReturn: true });
+    expect(rig.director.state).toBe('DROP');
+  });
+
+  it('drops a kickless build on a bar-line kick, not on a bass note', () => {
+    const rig = new Rig();
+    rig.groove(8, -6);
+    rig.beats(2, QUIET);
+    rig.bars(3, { ...GAP, levelDb: -20 });
+    rig.beats(2, { ...GAP, levelDb: -20 });
+    expect(rig.director.state).toBe('BUILDUP');
+    // A low transient 9 dB under the groove's kicks on a downbeat.
+    rig.kick(-15);
+    expect(rig.director.state).toBe('BUILDUP');
+    rig.beat({ ...GAP, levelDb: -20, kickPresent: true });
+    expect(rig.director.state).toBe('BUILDUP');
+    // A kick off the bar line does nothing either.
+    rig.beats(2, { ...GAP, levelDb: -20 });
+    rig.kick(-5);
+    expect(rig.director.state).toBe('BUILDUP');
+    rig.beat({ ...GAP, levelDb: -20 });
+    rig.beats(METER + 2, { ...GAP, levelDb: -20 });
+    while (rig.beatInBar !== 1) rig.beat({ ...GAP, levelDb: -20 });
+    rig.kick(-5);
+    expect(rig.director.state).toBe('DROP');
+  });
+
+  for (const pattern of [
+    { name: 'one kick per bar in 3/4', meter: 3, every: 3 },
+    { name: 'one kick per bar in 4/4', meter: 4, every: 4 },
+    { name: 'half-time kicks', meter: 4, every: 2 },
+  ]) {
+    it(`never drops, builds or breaks down on a sparse groove: ${pattern.name}`, () => {
+      const rig = new Rig({ meter: pattern.meter });
+      for (let i = 0; i < 40 * pattern.meter; i++) {
+        // Features of the previous beat; the kick sounds on beat 0 of the pattern.
+        const prevKick = (i + pattern.every - 1) % pattern.every === 0;
+        rig.beat({ kickPresent: prevKick, levelDb: prevKick ? -14 : -22, lowReturn: false });
+        if (i % pattern.every === 0) rig.kick(-6);
+      }
+      expect(rig.states).toEqual(['GROOVE']);
+      expect(ofKind(rig.cues, 'flash')).toEqual([]);
+      expect(ofKind(rig.cues, 'strobe')).toEqual([]);
+    });
+  }
+
+  it('does not take the bar-line kicks of a sparse pattern inside a build for drops', () => {
+    const rig = new Rig();
+    rig.bars(8);
+    for (let i = 0; i < 12 * METER; i++) {
+      const prevKick = (i + 3) % 4 === 0;
+      rig.beat({ ...TENSE, kickPresent: prevKick, levelDb: prevKick ? -12 : -16, lowReturn: false });
+      if (i % 4 === 0) rig.kick(-5);
+    }
+    expect(rig.states).toEqual(['GROOVE', 'BUILDUP']);
+    expect(ofKind(rig.cues, 'flash')).toEqual([]);
+  });
+});
+
+describe('ShowDirector strobe', () => {
+  function buildStrobes(settings: Partial<ShowSettings>) {
+    const rig = new Rig({ settings });
+    rig.bars(8);
+    rig.buildWithGap(8);
+    return { rig, strobes: ofKind(rig.cues, 'strobe') };
+  }
+
+  it('escalates with the build, with clean values and never above the cap', () => {
+    const { strobes } = buildStrobes({});
+    // One cue per step, not one per beat: three steps and the dark gap.
+    expect(strobes.map((s) => [s.on, s.subdivision, s.maxHz])).toEqual([
+      [true, 0.25, 3],
+      [true, 0.5, 3],
+      [true, 1, 3],
+      [false, 1, 0],
+    ]);
+    for (const s of strobes.filter((c) => c.on)) expect(s.subdivision / PERIOD).toBeLessThanOrEqual(s.maxHz);
+    // The fastest step starts two bars before the expected drop.
+    const top = strobes[2];
+    const gapOff = strobes[3];
+    expect(gapOff.at - top.at).toBeCloseTo((2 * METER - 1) * PERIOD, 6);
+  });
+
+  it('uses the 8 Hz cap without flash safety', () => {
+    const { rig, strobes } = buildStrobes({ flashSafety: false });
+    expect(strobes.filter((s) => s.on).map((s) => [s.subdivision, s.maxHz])).toEqual([
+      [0.5, 8],
+      [1, 8],
+      [2, 8],
+    ]);
+    const cues = rig.kick();
+    const drop = ofKind(cues, 'strobe')[0];
+    expect([drop.on, drop.subdivision, drop.maxHz]).toEqual([true, 2, 8]);
+  });
+
+  it('is off after every way out of a build', () => {
+    const lastStrobe = (rig: Rig) => ofKind(rig.cues, 'strobe').pop();
+    // The build fizzles out into the groove.
+    const fizzle = new Rig();
+    fizzle.bars(8);
+    fizzle.bars(4, TENSE);
+    expect(lastStrobe(fizzle)?.on).toBe(true);
+    fizzle.bars(3);
+    expect(fizzle.director.state).toBe('GROOVE');
+    expect(lastStrobe(fizzle)?.on).toBe(false);
+    // The build ends in a breakdown.
+    const broke = new Rig();
+    broke.bars(8);
+    broke.bars(4, TENSE);
+    broke.bars(3, QUIET);
+    expect(broke.director.state).toBe('AMBIENT');
+    expect(lastStrobe(broke)?.on).toBe(false);
+    // The build drops: on for the impact bar, off with PEAK.
+    const dropped = new Rig();
+    dropped.bars(8);
+    dropped.buildWithGap();
+    dropped.kick();
+    expect(lastStrobe(dropped)?.on).toBe(true);
+    dropped.dropBar();
+    dropped.beat({ levelDb: -6 });
+    expect(dropped.director.state).toBe('PEAK');
+    expect(lastStrobe(dropped)?.on).toBe(false);
+    dropped.bars(8, { levelDb: -6 });
+    expect(lastStrobe(dropped)?.on).toBe(false);
+  });
+
+  it('resumes after the gap when no drop came, without stepping back', () => {
+    const rig = new Rig();
+    rig.bars(8);
+    rig.buildWithGap(8);
+    rig.bars(2, GAP);
+    expect(rig.director.state).toBe('BUILDUP');
+    const strobes = ofKind(rig.cues, 'strobe');
+    expect(strobes.pop()).toMatchObject({ on: true, subdivision: 1, maxHz: 3 });
+  });
+});
+
+describe('ShowDirector phrases and scenes', () => {
+  it('cuts on phrase boundaries: every 8 bars in GROOVE, every 4 at cutRate 2', () => {
+    const run = (cutRate: 1 | 2) => {
+      const rig = new Rig({ settings: { cutRate } });
+      rig.bars(17);
+      return rig;
+    };
+    const one = run(1);
+    expect(ofKind(one.cues, 'cut').map((c) => c.at / (METER * PERIOD))).toEqual([0, 8, 16]);
+    expect(ofKind(one.cues, 'sting').map((s) => [s.trigger, s.at / (METER * PERIOD)])).toEqual([
+      ['phrase', 8],
+      ['phrase', 16],
+    ]);
+    expect(ofKind(run(2).cues, 'cut').length).toBe(5);
+  });
+
+  it('re-anchors the phrase at the drop and cuts PEAK every 4 bars from it', () => {
+    const rig = new Rig({
+      scenes: [...SCENES, { id: 'pk1', tags: ['PEAK'] }, { id: 'pk2', tags: ['PEAK'] }, { id: 'pk3', tags: ['PEAK'] }],
+    });
+    rig.bars(8);
+    rig.bars(1);
+    // The build is not aligned to the first phrase; the drop is 5.5 bars after it.
+    rig.buildWithGap(4);
+    const drop = rig.lastWall;
+    rig.kick();
+    expect(rig.director.phrase).toEqual({ beat: 0, beats: 8 * METER });
+    const before = rig.cues.length;
+    rig.dropBar();
+    rig.bars(16, { levelDb: -6 });
+    const bar = METER * PERIOD;
+    const cuts = ofKind(rig.cues.slice(before), 'cut');
+    expect(cuts.map((c) => Math.round((c.at - drop) / bar))).toEqual([4, 8, 12, 16]);
+    for (const c of cuts) {
+      expect(c.transition).toBe('hard');
+      expect(c.sceneId.startsWith('pk')).toBe(true);
+    }
+    const stings = ofKind(rig.cues.slice(before), 'sting');
+    expect(stings.map((s) => [s.trigger, Math.round((s.at - drop) / bar)])).toEqual([
+      ['peak', 1],
+      ['phrase', 8],
+      ['phrase', 16],
+    ]);
+    expect(rig.director.phrase.beat).toBe(METER - 1);
+  });
+
+  it('falls back from PEAK to DROP to GROOVE tags, and to the whole catalog', () => {
+    const peakCut = (scenes: CatalogScene[]) => {
+      const rig = new Rig({ scenes });
+      rig.bars(8);
+      rig.buildWithGap();
+      rig.kick();
+      rig.dropBar();
+      const before = rig.cues.length;
+      rig.bars(4, { levelDb: -6 });
+      return ofKind(rig.cues.slice(before), 'cut').map((c) => c.sceneId);
+    };
+    expect(peakCut(SCENES)).toEqual(['drp']);
+    expect(peakCut([{ id: 'a', tags: ['AMBIENT'] }, { id: 'g', tags: ['GROOVE'] }])).toEqual(['g']);
+    expect(peakCut([{ id: 'only', tags: ['AMBIENT'] }])).toEqual(['only']);
+    expect(
+      peakCut([...SCENES, { id: 'pk', tags: ['PEAK'] }]),
+    ).toEqual(['pk']);
+  });
+
+  it('counts a clock that reports 2/4 in four-beat bars', () => {
+    const rig = new Rig({ meter: 2 });
+    rig.bars(34);
+    // 8 musical bars are 16 of the clock's bars.
+    expect(ofKind(rig.cues, 'cut').map((c) => c.at / (2 * PERIOD))).toEqual([0, 16, 32]);
+    expect(rig.director.phrase.beats).toBe(32);
+  });
+
+  it('uses 16-bar phrases after a section of 16 bars', () => {
+    const rig = new Rig();
+    rig.bars(16);
+    rig.beats(2, QUIET);
+    expect(rig.director.state).toBe('AMBIENT');
+    expect(rig.director.phrase.beats).toBe(16 * METER);
+  });
+
+  it('lets a manual next scene replace a queued crossfade', () => {
+    const rig = new Rig();
+    rig.bars(8);
+    rig.beat();
+    rig.beats(2, QUIET);
+    expect(rig.director.state).toBe('AMBIENT');
+    const manual = rig.director.command('nextScene', rig.wall);
+    expect(manual[0].cue.kind).toBe('cut');
+    const chosen = rig.director.activeScene;
+    const before = rig.cues.length;
+    rig.bars(3, QUIET);
+    expect(ofKind(rig.cues.slice(before), 'cut')).toEqual([]);
+    expect(rig.director.activeScene).toBe(chosen);
+  });
+});
+
+describe('ShowDirector settings', () => {
+  function dropWith(settings: Partial<ShowSettings>) {
+    const rig = new Rig({ settings });
+    rig.bars(8);
+    rig.buildWithGap(8);
+    const cues = rig.kick();
+    return { rig, cues };
+  }
+
+  it('scales the show with intensity: flashes, strobe, mods and the peak cut rate', () => {
+    const full = dropWith({ intensity: 1 });
+    const mid = dropWith({ intensity: 0.4 });
+    const off = dropWith({ intensity: 0 });
+    expect(ofKind(full.cues, 'flash')[0].amp).toBe(1);
+    expect(ofKind(mid.cues, 'flash')[0].amp).toBeCloseTo(0.5, 6);
+    expect(ofKind(off.cues, 'flash')).toEqual([]);
+    // Low intensity: the build strobe stops one step early and the drop does not strobe.
+    expect(Math.max(...ofKind(full.rig.cues, 'strobe').map((s) => (s.on ? s.subdivision : 0)))).toBe(1);
+    expect(Math.max(...ofKind(mid.rig.cues, 'strobe').map((s) => (s.on ? s.subdivision : 0)))).toBe(0.5);
+    expect(ofKind(mid.cues, 'strobe')).toEqual([]);
+    expect(ofKind(off.rig.cues, 'strobe')).toEqual([]);
+    // The cut still happens: intensity is not the auto director switch.
+    expect(ofKind(off.cues, 'cut').length).toBe(1);
+
+    const modOf = (r: Rig) => r.beat(IMPACT).mod;
+    const a = modOf(full.rig);
+    const b = modOf(mid.rig);
+    const c = modOf(off.rig);
+    expect(a.bloom).toBeGreaterThan(b.bloom);
+    expect(b.bloom).toBeGreaterThan(c.bloom);
+    expect(a.contrast).toBeGreaterThan(b.contrast);
+    expect(c.contrast).toBeCloseTo(1, 6);
+    expect(c.zoom).toBeCloseTo(1, 6);
+
+    const peakCuts = (r: Rig) => {
+      r.beats(METER - 1, { levelDb: -6 });
+      const before = r.cues.length;
+      r.bars(8, { levelDb: -6 });
+      return ofKind(r.cues.slice(before), 'cut').length;
+    };
+    expect(peakCuts(full.rig)).toBe(2);
+    expect(peakCuts(mid.rig)).toBe(1);
+  });
+
+  it('tracks the music but touches nothing on screen while the auto director is off', () => {
+    const rig = new Rig({ settings: { autoDirector: false } });
+    rig.bars(8);
+    rig.buildWithGap(8);
+    rig.kick();
+    expect(rig.director.state).toBe('DROP');
+    rig.dropBar();
+    const res = rig.beat({ levelDb: -6 });
+    expect(res.mod.state).toBe('PEAK');
+    rig.bars(8, { levelDb: -6 });
+    expect(rig.cues.filter((c) => c.cue.kind !== 'sting')).toEqual([]);
+    expect(ofKind(rig.cues, 'sting').map((s) => s.trigger)).toEqual(['phrase', 'buildup', 'predrop', 'drop', 'peak', 'phrase']);
+    // Its idea of the scene on screen did not move.
+    expect(rig.director.activeScene).toBe('');
+    // Manual commands still work and are what it then believes is showing.
+    const cut = rig.director.command('nextScene', 1);
+    expect(cut[0].cue.kind).toBe('cut');
+    expect(rig.director.activeScene).toBe(cut[0].cue.kind === 'cut' ? cut[0].cue.sceneId : '');
+    expect(rig.director.command('blackoutOn', 1)[0].cue).toEqual({ kind: 'blackout', on: true });
+    rig.director.setActiveScene('amb');
+    expect(rig.director.activeScene).toBe('amb');
+  });
+
+  it('turns a running strobe off and drops a queued cut when the auto director is switched off', () => {
+    const rig = new Rig();
+    rig.bars(8);
+    rig.bars(2, TENSE);
+    expect(ofKind(rig.cues, 'strobe').pop()?.on).toBe(true);
+    const scene = rig.director.activeScene;
+    rig.director.applySettings({ ...DEFAULT_SHOW_SETTINGS, autoDirector: false });
+    const res = rig.beat(TENSE);
+    expect(ofKind(res.cues, 'strobe').map((s) => s.on)).toEqual([false]);
+    rig.bars(4, TENSE);
+    rig.bars(4, QUIET);
+    expect(ofKind(rig.cues, 'strobe').pop()?.on).toBe(false);
+    expect(rig.director.activeScene).toBe(scene);
+    // Switched back on, it picks up at the next phrase boundary without a burst of cues.
+    rig.director.applySettings({ ...DEFAULT_SHOW_SETTINGS });
+    const back = rig.beat(QUIET);
+    expect(ofKind(back.cues, 'cut')).toEqual([]);
+  });
+
+  it('emits calibration flashes on every detected beat, also with the auto director off', () => {
+    for (const autoDirector of [true, false]) {
+      const rig = new Rig({ settings: { calibrationFlash: true, autoDirector } });
+      rig.beat();
+      const res = rig.beat();
+      const flash = ofKind(res.cues, 'flash');
+      expect(flash.length).toBe(1);
+      expect(flash[0].amp).toBe(0.5);
+      expect(flash[0].border).toBe(true);
+    }
+  });
+});
+
+describe('palettes and mods', () => {
+  it('covers every state, PEAK included', () => {
+    for (const state of DIRECTOR_STATES) {
+      const p = paletteFor(state, 0.3, 0.5);
+      expect(p.length).toBe(4);
+      for (const c of p) for (const v of c) expect(v >= 0 && v <= 1).toBe(true);
+      const m = modFor(state, 0.5);
+      expect(Number.isFinite(m.zoom + m.contrast + m.saturation + m.bloom)).toBe(true);
+    }
+  });
+
+  it('makes PEAK stronger than GROOVE and COOLDOWN, DROP strongest', () => {
+    const groove = modFor('GROOVE', 0);
+    const peak = modFor('PEAK', 0);
+    const drop = modFor('DROP', 0);
+    const cool = modFor('COOLDOWN', 0);
+    for (const key of ['contrast', 'saturation', 'bloom'] as const) {
+      expect(peak[key]).toBeGreaterThan(groove[key]);
+      expect(peak[key]).toBeGreaterThan(cool[key]);
+      expect(drop[key]).toBeGreaterThan(peak[key]);
+    }
+  });
+
+  it('gives AMBIENT a coloured palette that follows the hue', () => {
+    const chroma = (c: number[]) => Math.max(...c) - Math.min(...c);
+    const a = paletteFor('AMBIENT', 0.1, 0);
+    const b = paletteFor('AMBIENT', 0.6, 0);
+    expect(Math.max(...a.map(chroma))).toBeGreaterThan(0.25);
+    expect(a).not.toEqual(b);
+    // Calmer than the groove: a narrower spread of colours.
+    const g = paletteFor('GROOVE', 0.1, 0);
+    expect(Math.max(...a.map(chroma))).toBeLessThan(Math.max(...g.map(chroma)));
+  });
+});

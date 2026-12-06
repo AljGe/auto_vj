@@ -1,0 +1,21 @@
+{
+  "name": "@autovj/bridge",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "bin": {
+    "autovj-bridge": "dist/cli.js"
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.build.json",
+    "start": "tsc -p tsconfig.build.json && node dist/cli.js",
+    "typecheck": "tsc -p tsconfig.json"
+  },
+  "dependencies": {
+    "osc": "^2.4.5",
+    "ws": "^8.23.1"
+  },
+  "devDependencies": {
+    "@types/ws": "^8.18.1"
+  }
+}

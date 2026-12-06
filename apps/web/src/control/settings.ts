@@ -1,0 +1,206 @@
+import { DIRECTOR_STATES } from '@autovj/core';
+import type { SceneParam, SceneSpec } from '@autovj/visuals';
+import { BUILT_IN_STINGS } from '../stings/builtin';
+import { sanitizeSvg } from '../stings/sanitize';
+import { STING_LIMITS, normalizeSting } from '../stings/types';
+import type { StingDef } from '../stings/types';
+import { DEFAULT_SETTINGS } from './store';
+import type { AppSettings } from './store';
+
+/**
+ * Persisted settings. v2 adds scene slider values and stings; v1 (settings,
+ * devices, custom scenes, scene toggles) is migrated on first load and left
+ * in place, so an older build still finds its own data.
+ */
+const KEY = 'autovj.settings.v2';
+const KEY_V1 = 'autovj.settings.v1';
+
+/** Slider values per scene id, keyed by `paramKey` (uParams element + label). */
+export type SceneParamValues = Record<string, Record<string, number>>;
+
+export interface Persisted {
+  v: 2;
+  settings: AppSettings;
+  monitorAudio: boolean;
+  midiInDeviceId: string | null;
+  midiOutDeviceId: string | null;
+  bridgeUrl: string;
+  customScenes: SceneSpec[];
+  sceneEnabled: Record<string, boolean>;
+  sceneParams: SceneParamValues;
+  /** Built-in stings are stored without their SVG; it comes from the build. */
+  stings: StingDef[];
+}
+
+export const DEFAULT_PERSISTED: Persisted = {
+  v: 2,
+  settings: DEFAULT_SETTINGS,
+  monitorAudio: true,
+  midiInDeviceId: null,
+  midiOutDeviceId: null,
+  bridgeUrl: 'ws://127.0.0.1:8787/ws',
+  customScenes: [],
+  sceneEnabled: {},
+  sceneParams: {},
+  stings: [],
+};
+
+/**
+ * Identity of a slider for persistence: the uParams element it drives and its
+ * label. The built-in scenes' parameters change between versions; a value
+ * saved for "Speed" on element 0 must not come back as "Twist" on element 0,
+ * so a slider that was renamed or moved simply starts from its new default.
+ */
+export function paramKey(param: SceneParam, position: number): string {
+  return `${param.index ?? position}:${param.label}`;
+}
+
+/** Apply saved slider values to a scene's defaults, clamped to the slider's range. */
+export function withSavedParams(scene: SceneSpec, saved: Record<string, number> | undefined): SceneSpec {
+  if (!saved) return scene;
+  let changed = false;
+  const params = scene.params.map((param, i) => {
+    const value = saved[paramKey(param, i)];
+    if (typeof value !== 'number' || !Number.isFinite(value)) return param;
+    const clamped = Math.min(param.max, Math.max(param.min, value));
+    if (clamped === param.default) return param;
+    changed = true;
+    return { ...param, default: clamped };
+  });
+  return changed ? { ...scene, params } : scene;
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+/** Known keys only, and only values of the type the default has. */
+function loadSettings(raw: unknown): AppSettings {
+  const out: Record<string, unknown> = { ...DEFAULT_SETTINGS };
+  if (isRecord(raw)) {
+    for (const [key, fallback] of Object.entries(DEFAULT_SETTINGS)) {
+      const value = raw[key];
+      if (typeof value !== typeof fallback) continue;
+      if (typeof value === 'number' && !Number.isFinite(value)) continue;
+      out[key] = value;
+    }
+  }
+  const settings = out as unknown as AppSettings;
+  if (![0.5, 1, 2].includes(settings.cutRate)) settings.cutRate = DEFAULT_SETTINGS.cutRate;
+  settings.visualOffsetMs = Math.min(400, Math.max(-150, settings.visualOffsetMs));
+  settings.intensity = Math.min(1, Math.max(0, settings.intensity));
+  settings.renderScale = Math.min(1, Math.max(0.25, settings.renderScale));
+  return settings;
+}
+
+function loadScenes(raw: unknown): SceneSpec[] {
+  if (!Array.isArray(raw)) return [];
+  const out: SceneSpec[] = [];
+  for (const item of raw) {
+    if (!isRecord(item) || typeof item.id !== 'string' || typeof item.source !== 'string') continue;
+    const tags = Array.isArray(item.tags) ? DIRECTOR_STATES.filter((s) => (item.tags as unknown[]).includes(s)) : [];
+    const params: SceneParam[] = [];
+    for (const p of Array.isArray(item.params) ? item.params : []) {
+      if (!isRecord(p) || typeof p.label !== 'string') continue;
+      const n = (v: unknown, d: number) => (typeof v === 'number' && Number.isFinite(v) ? v : d);
+      const param: SceneParam = { label: p.label, min: n(p.min, 0), max: n(p.max, 1), step: n(p.step, 0.01), default: n(p.default, 0.5) };
+      if (typeof p.index === 'number' && p.index >= 0 && p.index < 8) param.index = Math.floor(p.index);
+      params.push(param);
+    }
+    out.push({
+      id: item.id,
+      name: typeof item.name === 'string' ? item.name : 'Custom scene',
+      tags: tags.length > 0 ? tags : ['GROOVE'],
+      feedback: item.feedback === true,
+      enabled: item.enabled !== false,
+      params: params.slice(0, 8),
+      source: item.source,
+    });
+  }
+  return out;
+}
+
+function loadSceneParams(raw: unknown): SceneParamValues {
+  const out: SceneParamValues = {};
+  if (!isRecord(raw)) return out;
+  for (const [id, values] of Object.entries(raw)) {
+    if (!isRecord(values)) continue;
+    const scene: Record<string, number> = {};
+    for (const [key, value] of Object.entries(values)) {
+      if (typeof value === 'number' && Number.isFinite(value)) scene[key] = value;
+    }
+    out[id] = scene;
+  }
+  return out;
+}
+
+/**
+ * The live sting list: every built-in (with the saved settings laid over it)
+ * followed by the saved imports, whose SVG goes through the sanitiser again.
+ */
+export function loadStings(raw: unknown): StingDef[] {
+  const saved = Array.isArray(raw) ? raw : [];
+  const byId = new Map<string, unknown>();
+  for (const item of saved) if (isRecord(item) && typeof item.id === 'string') byId.set(item.id, item);
+  const out: StingDef[] = BUILT_IN_STINGS.map((sting) => {
+    const stored = byId.get(sting.id);
+    const merged = stored ? normalizeSting({ ...(stored as object), id: sting.id }, sting) : null;
+    return merged ? { ...merged, name: sting.name, svg: sting.svg, builtin: true } : { ...sting };
+  });
+  let bytes = 0;
+  for (const item of saved) {
+    if (out.length >= STING_LIMITS.count) break;
+    const def = normalizeSting(item);
+    if (!def || out.some((s) => s.id === def.id)) continue;
+    const clean = sanitizeSvg(def.svg);
+    if (!clean.ok) continue;
+    bytes += clean.svg.length;
+    if (bytes > STING_LIMITS.totalBytes) break;
+    out.push({ ...def, svg: clean.svg, builtin: false });
+  }
+  return out;
+}
+
+/** What is written for a sting: built-ins without their SVG. */
+export function storedStings(stings: readonly StingDef[]): StingDef[] {
+  return stings.map((s) => (s.builtin ? { ...s, svg: '' } : s));
+}
+
+export function loadPersisted(): Persisted {
+  try {
+    const raw = localStorage.getItem(KEY) ?? localStorage.getItem(KEY_V1);
+    if (!raw) return DEFAULT_PERSISTED;
+    const parsed: unknown = JSON.parse(raw);
+    if (!isRecord(parsed)) return DEFAULT_PERSISTED;
+    const str = (v: unknown): string | null => (typeof v === 'string' && v ? v : null);
+    const sceneEnabled: Record<string, boolean> = {};
+    if (isRecord(parsed.sceneEnabled)) {
+      for (const [id, on] of Object.entries(parsed.sceneEnabled)) if (typeof on === 'boolean') sceneEnabled[id] = on;
+    }
+    return {
+      v: 2,
+      settings: loadSettings(parsed.settings),
+      monitorAudio: typeof parsed.monitorAudio === 'boolean' ? parsed.monitorAudio : true,
+      midiInDeviceId: str(parsed.midiInDeviceId),
+      midiOutDeviceId: str(parsed.midiOutDeviceId),
+      bridgeUrl: str(parsed.bridgeUrl) ?? DEFAULT_PERSISTED.bridgeUrl,
+      customScenes: loadScenes(parsed.customScenes),
+      sceneEnabled,
+      // v1 never stored slider values or stings.
+      sceneParams: loadSceneParams(parsed.sceneParams),
+      stings: Array.isArray(parsed.stings) ? (parsed.stings as StingDef[]) : [],
+    };
+  } catch {
+    return DEFAULT_PERSISTED;
+  }
+}
+
+/** False when the browser refused the write (storage full or unavailable). */
+export function savePersisted(value: Persisted): boolean {
+  try {
+    localStorage.setItem(KEY, JSON.stringify(value));
+    return true;
+  } catch {
+    return false;
+  }
+}

@@ -1,0 +1,693 @@
+/**
+ * Output-side show state: consumes the worker's grid/env/mod/cue messages,
+ * applies cues and envelopes on time, and produces the per-frame uniform values
+ * a Renderer draws. Pure: no DOM, no GL, driven by an injected clock.
+ */
+
+import type { Cue, CueMsg, DirectorState, EnvMsg, GridMsg, ModMsg, Palette, StingTrigger } from '@autovj/core';
+import { DIRECTOR_STATES } from '@autovj/core';
+
+export interface SceneParam {
+  label: string;
+  min: number;
+  max: number;
+  step: number;
+  default: number;
+  /** `uParams` element this slider drives; defaults to its position in `params`. */
+  index?: number;
+}
+
+export interface SceneSpec {
+  id: string;
+  name: string;
+  tags: DirectorState[];
+  feedback: boolean;
+  enabled: boolean;
+  params: SceneParam[];
+  source?: string;
+}
+
+export interface VisualSettings {
+  renderScale: number;
+  calibrationFlash: boolean;
+  visualOffsetMs: number;
+}
+
+export interface VisualRestore {
+  sceneId: string;
+  blackout: boolean;
+  strobe: { on: boolean; subdivision: number; maxHz: number } | null;
+}
+
+export interface SlotState {
+  id: string;
+  /** Seconds since the scene started in this slot (uSceneTime). */
+  time: number;
+  params: number[];
+  /** Integral of energy dt since the scene started (uFlow). */
+  flow: number;
+  /** Integral of tension dt since the scene started (uRise). */
+  rise: number;
+  /** Per-cut random seed (uCam). */
+  cam: [number, number, number];
+  /**
+   * Unique per scene start. It stays with the scene when a finished crossfade
+   * moves it from slot B to slot A, so a renderer can keep its targets.
+   */
+  serial: number;
+}
+
+/** A section event for overlay layers, delivered when it is due. */
+export interface StingEvent {
+  trigger: StingTrigger;
+  /** Show-clock seconds the event belongs to (visual offset included). */
+  at: number;
+  /** Beat period in seconds and beats per bar at the event. */
+  period: number;
+  meter: number;
+}
+
+export interface FrameState {
+  now: number;
+  dt: number;
+  frame: number;
+  slotA: SlotState;
+  slotB: SlotState | null;
+  mix: number;
+  beatPhase: number;
+  barPhase: number;
+  beat: number;
+  downbeat: number;
+  kick: number;
+  snare: number;
+  mid: number;
+  air: number;
+  energy: number;
+  tension: number;
+  state: number;
+  bpm: number;
+  bar: number;
+  palette: Palette[];
+  /** Seed of slot A; each slot carries its own in `SlotState.cam`. */
+  cam: [number, number, number];
+  flash: number;
+  flashBorder: boolean;
+  blackout: number;
+  /** 1 lit, 0 dark half of a strobe cycle; 1 when no strobe runs. */
+  strobe: number;
+  zoom: number;
+  contrast: number;
+  saturation: number;
+  bloom: number;
+  /** Continuous beat count (index + phase); never decreases. */
+  beatTime: number;
+  /** Continuous bar count (index + phase); never decreases. */
+  barTime: number;
+  /** 0..1 over the current phrase. */
+  phrasePhase: number;
+  /** Seconds since the director last entered DROP; 1e4 when it has not. */
+  sinceDrop: number;
+  /** Seconds since the director state last changed. */
+  section: number;
+  /** Peak-held kick envelope: instant attack, ~0.2 s release. */
+  kickPulse: number;
+  /** Beat period in seconds and beats per bar (0.5 / 4 without a grid). */
+  period: number;
+  meter: number;
+  /** Strobe cycles per second actually running (0 when off); never above maxHz. */
+  strobeHz: number;
+  /** The most recent sting that came due, or null. */
+  lastSting: StingEvent | null;
+}
+
+const ENV_EASE = 0.008;
+const ENERGY_EASE = 0.2;
+const KICK_PULSE_RELEASE = 0.2;
+const MOD_EASE = 0.15;
+const FLASH_DECAY = 0.12;
+const FLASH_FLOOR = 0.02;
+const BLACKOUT_RAMP = 0.15;
+const BEAT_DECAY = 0.12;
+const DOWNBEAT_DECAY = 0.2;
+const ENV_QUEUE_MAX = 256;
+const ENV_MAX_LEAD = 1.5;
+const COUNT_SLEW = 0.08;
+const NEVER = 1e4;
+const DROP_STATE = DIRECTOR_STATES.indexOf('DROP');
+
+function neutral(): Palette[] {
+  return [
+    [0.5, 0.5, 0.5],
+    [0.5, 0.5, 0.5],
+    [0.5, 0.5, 0.5],
+    [0.5, 0.5, 0.5],
+  ];
+}
+
+function frac(x: number): number {
+  return x - Math.floor(x);
+}
+
+function ease(current: number, target: number, dt: number, tau: number): number {
+  if (dt <= 0) return current;
+  return current + (target - current) * (1 - Math.exp(-dt / tau));
+}
+
+function copyPalette(from: Palette[], into: Palette[]): void {
+  for (let i = 0; i < 4; i++) {
+    const c = from[i];
+    const o = into[i];
+    o[0] = c ? c[0] : 0.5;
+    o[1] = c ? c[1] : 0.5;
+    o[2] = c ? c[2] : 0.5;
+  }
+}
+
+/**
+ * A count (beats, bars) that follows `index + phase` from the grid but never
+ * runs backwards: small corrections (a grid message that lands a little early,
+ * a tempo nudge) are slewed in, a renumbered index is absorbed as an offset.
+ */
+class MonotonicCount {
+  value = 0;
+  private offset = 0;
+  private started = false;
+
+  update(raw: number, advance: number, dt: number): number {
+    if (!this.started) {
+      this.started = true;
+      this.value = raw;
+      return this.value;
+    }
+    const predicted = this.value + advance;
+    let target = raw + this.offset;
+    if (Math.abs(target - predicted) > 2) {
+      this.offset += Math.round(predicted - target);
+      target = raw + this.offset;
+    }
+    const next = predicted + (target - predicted) * (1 - Math.exp(-dt / COUNT_SLEW));
+    if (next > this.value) this.value = next;
+    return this.value;
+  }
+}
+
+interface Flash {
+  amp: number;
+  at: number;
+}
+
+function flashValue(flash: Flash, now: number): number {
+  const age = now - flash.at;
+  return age >= 0 && age < 1 ? flash.amp * Math.exp(-age / FLASH_DECAY) : 0;
+}
+
+export class ShowState {
+  private grid: GridMsg | null = null;
+  private envQueue: EnvMsg[] = [];
+  private envTarget = { kick: 0, snare: 0, mid: 0, air: 0, energy: 0 };
+  private env = { kick: 0, snare: 0, mid: 0, air: 0, energy: 0 };
+  private kickPulse = 0;
+  private modTarget = { state: 1, tension: 0, zoom: 1, contrast: 1, saturation: 1, bloom: 0.7 };
+  private mod = { state: 1, tension: 0, zoom: 1, contrast: 1, saturation: 1, bloom: 0.7 };
+  private paletteFrom: Palette[] = neutral();
+  private paletteTo: Palette[] = neutral();
+  private paletteStart = 0;
+  private paletteDur = 1;
+  private readonly palette: Palette[] = neutral();
+  private cues: CueMsg[] = [];
+  private cuesSorted = true;
+  private scenes: SceneSpec[] = [];
+  private sceneMap = new Map<string, SceneSpec>();
+  private settings: VisualSettings = { renderScale: 1, calibrationFlash: false, visualOffsetMs: 0 };
+  private serial = 0;
+  /** Serials of slots started by this frame's cues; they already hold their age. */
+  private readonly fresh = new Set<number>();
+  private slotA: SlotState = this.makeSlot('nebula');
+  private slotB: SlotState | null = null;
+  private xfadeStart = 0;
+  private xfadeDur = 0;
+  private readonly fullFlash: Flash = { amp: 0, at: Number.NEGATIVE_INFINITY };
+  private readonly borderFlash: Flash = { amp: 0, at: Number.NEGATIVE_INFINITY };
+  private strobe: { on: boolean; subdivision: number; maxHz: number } | null = null;
+  private strobeLit = false;
+  private strobeLitAt = Number.NEGATIVE_INFINITY;
+  private blackoutTarget = 0;
+  private blackoutValue = 0;
+  private readonly beatCount = new MonotonicCount();
+  private readonly barCount = new MonotonicCount();
+  private sectionTime = 0;
+  private sinceDrop = NEVER;
+  private lastSting: StingEvent | null = null;
+  private readonly stingListeners = new Set<(event: StingEvent) => void>();
+  private lastFrameAt: number | null = null;
+  private frameCount = 0;
+  private readonly out: FrameState;
+
+  constructor(private readonly getNow: () => number) {
+    this.out = {
+      now: 0,
+      dt: 0,
+      frame: 0,
+      slotA: this.slotA,
+      slotB: null,
+      mix: 1,
+      beatPhase: 0,
+      barPhase: 0,
+      beat: 0,
+      downbeat: 0,
+      kick: 0,
+      snare: 0,
+      mid: 0,
+      air: 0,
+      energy: 0,
+      tension: 0,
+      state: 1,
+      bpm: 0,
+      bar: 0,
+      palette: this.palette,
+      cam: this.slotA.cam,
+      flash: 0,
+      flashBorder: false,
+      blackout: 0,
+      strobe: 1,
+      zoom: 1,
+      contrast: 1,
+      saturation: 1,
+      bloom: 0.7,
+      beatTime: 0,
+      barTime: 0,
+      phrasePhase: 0,
+      sinceDrop: NEVER,
+      section: 0,
+      kickPulse: 0,
+      period: 0.5,
+      meter: 4,
+      strobeHz: 0,
+      lastSting: null,
+    };
+  }
+
+  onGrid(m: GridMsg): void {
+    this.grid = m;
+  }
+
+  /**
+   * Envelopes describe the audio at `wallTime` (the clock of `GridMsg.beatWall`
+   * and `CueMsg.at`), so they are held until `wallTime + visualOffsetMs`, like
+   * beats and cues. A missing or implausible time applies immediately.
+   */
+  onEnv(m: EnvMsg): void {
+    const lead = m.wallTime + this.settings.visualOffsetMs / 1000 - this.getNow();
+    if (!Number.isFinite(lead) || lead <= 0 || lead > ENV_MAX_LEAD) {
+      this.envQueue.length = 0;
+      this.setEnvTarget(m);
+      return;
+    }
+    if (this.envQueue.length >= ENV_QUEUE_MAX) this.envQueue.shift();
+    this.envQueue.push(m);
+  }
+
+  onMod(m: ModMsg): void {
+    const index = DIRECTOR_STATES.indexOf(m.state);
+    const state = index >= 0 ? index : 1;
+    if (state !== this.modTarget.state) {
+      this.sectionTime = 0;
+      if (state === DROP_STATE) this.sinceDrop = 0;
+    }
+    this.modTarget.state = state;
+    this.modTarget.tension = m.tension;
+    this.modTarget.zoom = m.zoom;
+    this.modTarget.contrast = m.contrast;
+    this.modTarget.saturation = m.saturation;
+    this.modTarget.bloom = m.bloom;
+    const paletteChanged =
+      Array.isArray(m.palette) &&
+      m.palette.length >= 4 &&
+      this.paletteTo.some((to, i) => to.some((v, k) => Math.abs(v - m.palette[i][k]) > 1e-3));
+    if (paletteChanged) {
+      copyPalette(this.palette, this.paletteFrom);
+      copyPalette(m.palette, this.paletteTo);
+      this.paletteStart = this.getNow();
+      this.paletteDur = this.grid ? this.grid.period * this.grid.meter : 0.5;
+    }
+  }
+
+  onCue(m: CueMsg): void {
+    const last = this.cues[this.cues.length - 1];
+    if (last && m.at < last.at) this.cuesSorted = false;
+    this.cues.push(m);
+  }
+
+  /**
+   * Subscribe to sting cues. The listener runs inside `frame()` on the frame
+   * the sting comes due (late ones are still delivered; compare `at` with the
+   * show clock). Returns an unsubscribe function.
+   */
+  onSting(listener: (event: StingEvent) => void): () => void {
+    this.stingListeners.add(listener);
+    return () => {
+      this.stingListeners.delete(listener);
+    };
+  }
+
+  /**
+   * Replace the scene list. A slider default that differs from the previous
+   * list is applied to the slots showing that scene, so the output follows the
+   * control window's sliders; untouched sliders keep their live value.
+   */
+  onScenes(scenes: SceneSpec[]): void {
+    const previous = this.sceneMap;
+    this.scenes = scenes;
+    this.sceneMap = new Map(scenes.map((s) => [s.id, s]));
+    this.syncParams(this.slotA, previous);
+    if (this.slotB) this.syncParams(this.slotB, previous);
+  }
+
+  onSettings(s: VisualSettings): void {
+    this.settings = { ...s };
+  }
+
+  restore(visual: VisualRestore): void {
+    this.slotA = this.makeSlot(visual.sceneId);
+    this.slotB = null;
+    this.xfadeDur = 0;
+    this.blackoutTarget = visual.blackout ? 1 : 0;
+    this.blackoutValue = this.blackoutTarget;
+    this.strobe = visual.strobe ? { ...visual.strobe } : null;
+  }
+
+  /** The visual state the output window restores from a snapshot. */
+  get visual(): VisualRestore {
+    return {
+      sceneId: this.slotB ? this.slotB.id : this.slotA.id,
+      blackout: this.blackoutTarget > 0.5,
+      strobe: this.strobe ? { ...this.strobe } : null,
+    };
+  }
+
+  /** Set slider `index` (position in the scene's `params`) on the live slots. */
+  setSceneParam(id: string, index: number, value: number): void {
+    const target = this.sceneMap.get(id)?.params[index]?.index ?? index;
+    if (target < 0 || target >= 8 || !Number.isFinite(value)) return;
+    if (this.slotA.id === id) this.slotA.params[target] = value;
+    if (this.slotB?.id === id) this.slotB.params[target] = value;
+  }
+
+  frame(): FrameState {
+    const now = this.getNow();
+    // `dt` drives animation and is capped so a stalled tab does not lurch;
+    // `elapsed` is the true time for clocks that must stay in step.
+    const elapsed = this.lastFrameAt === null ? 0 : Math.max(0, now - this.lastFrameAt);
+    const dt = Math.min(0.25, elapsed);
+    this.lastFrameAt = now;
+    this.frameCount++;
+    this.applyCues(now);
+    this.applyEnvelopes(now);
+
+    const env = this.env;
+    env.kick = ease(env.kick, this.envTarget.kick, dt, ENV_EASE);
+    env.snare = ease(env.snare, this.envTarget.snare, dt, ENV_EASE);
+    env.mid = ease(env.mid, this.envTarget.mid, dt, ENV_EASE);
+    env.air = ease(env.air, this.envTarget.air, dt, ENV_EASE);
+    env.energy = ease(env.energy, this.envTarget.energy, dt, ENERGY_EASE);
+    this.kickPulse = Math.max(env.kick, this.kickPulse * Math.exp(-dt / KICK_PULSE_RELEASE));
+
+    const mod = this.mod;
+    mod.tension = ease(mod.tension, this.modTarget.tension, dt, MOD_EASE);
+    mod.zoom = ease(mod.zoom, this.modTarget.zoom, dt, MOD_EASE);
+    mod.contrast = ease(mod.contrast, this.modTarget.contrast, dt, MOD_EASE);
+    mod.saturation = ease(mod.saturation, this.modTarget.saturation, dt, MOD_EASE);
+    mod.bloom = ease(mod.bloom, this.modTarget.bloom, dt, MOD_EASE);
+    mod.state = this.modTarget.state;
+    this.sectionTime += elapsed;
+    this.sinceDrop = Math.min(NEVER, this.sinceDrop + elapsed);
+
+    const grid = this.grid;
+    const t = now - this.settings.visualOffsetMs / 1000;
+    let beatPhase = 0;
+    let barPhase = 0;
+    let period = 0.5;
+    let meter = 4;
+    let rawBeat = 0;
+    let rawBar = 0;
+    if (grid) {
+      period = grid.period > 0 ? grid.period : 0.5;
+      meter = grid.meter > 0 ? grid.meter : 4;
+      const beats = (t - grid.beatWall) / period;
+      const bars = (t - grid.barAnchorWall) / (period * meter);
+      beatPhase = frac(beats);
+      barPhase = frac(bars);
+      rawBeat = grid.beatIndex + beats;
+      rawBar = grid.barIndex + bars;
+      this.beatCount.update(rawBeat, elapsed / period, elapsed);
+      this.barCount.update(rawBar, elapsed / (period * meter), elapsed);
+    }
+    const beat = grid ? Math.exp(-((beatPhase * period) / BEAT_DECAY)) : 0;
+    const downbeat = grid ? Math.exp(-((barPhase * period * meter) / DOWNBEAT_DECAY)) : 0;
+
+    let phrasePhase = frac(this.barCount.value / 8);
+    if (grid && grid.phraseLen !== undefined && grid.phraseLen > 0 && Number.isFinite(grid.phraseBar)) {
+      const bars = (t - grid.barAnchorWall) / (period * meter);
+      phrasePhase = frac(((grid.phraseBar ?? 0) + bars) / grid.phraseLen);
+    }
+
+    const strobeHz = this.updateStrobe(now, period, beatPhase, Math.floor(rawBeat));
+
+    const full = flashValue(this.fullFlash, now);
+    const border = this.settings.calibrationFlash ? flashValue(this.borderFlash, now) : 0;
+    const flashBorder = full <= 0.001 && border > 0;
+
+    const ramp = dt / BLACKOUT_RAMP;
+    this.blackoutValue += Math.min(ramp, Math.max(-ramp, this.blackoutTarget - this.blackoutValue));
+
+    this.advanceSlot(this.slotA, dt);
+    if (this.slotB) {
+      this.advanceSlot(this.slotB, dt);
+      const kn = this.xfadeDur > 0 ? (now - this.xfadeStart) / this.xfadeDur : 1;
+      if (kn >= 1) {
+        this.slotA = this.slotB;
+        this.slotB = null;
+        this.xfadeDur = 0;
+      }
+    }
+
+    const mix =
+      this.slotB !== null && this.xfadeDur > 0
+        ? Math.min(1, Math.max(0, (now - this.xfadeStart) / this.xfadeDur))
+        : 1;
+
+    const paletteT =
+      this.paletteDur > 0 ? Math.min(1, Math.max(0, (now - this.paletteStart) / this.paletteDur)) : 1;
+    for (let i = 0; i < 4; i++) {
+      const a = this.paletteFrom[i];
+      const b = this.paletteTo[i];
+      const c = this.palette[i];
+      c[0] = a[0] + (b[0] - a[0]) * paletteT;
+      c[1] = a[1] + (b[1] - a[1]) * paletteT;
+      c[2] = a[2] + (b[2] - a[2]) * paletteT;
+    }
+
+    const o = this.out;
+    o.now = now;
+    o.dt = dt;
+    o.frame = this.frameCount;
+    o.slotA = this.slotA;
+    o.slotB = this.slotB;
+    o.mix = mix;
+    o.beatPhase = beatPhase;
+    o.barPhase = barPhase;
+    o.beat = beat;
+    o.downbeat = downbeat;
+    o.kick = env.kick;
+    o.snare = env.snare;
+    o.mid = env.mid;
+    o.air = env.air;
+    o.energy = env.energy;
+    o.tension = mod.tension;
+    o.state = mod.state;
+    o.bpm = grid ? grid.bpm : 0;
+    o.bar = Math.floor(rawBar);
+    o.palette = this.palette;
+    o.cam = this.slotA.cam;
+    o.flash = flashBorder ? border : full;
+    o.flashBorder = flashBorder;
+    o.blackout = Math.min(1, Math.max(0, this.blackoutValue));
+    o.strobe = this.strobeLit || strobeHz === 0 ? 1 : 0;
+    o.zoom = mod.zoom;
+    o.contrast = mod.contrast;
+    o.saturation = mod.saturation;
+    o.bloom = mod.bloom;
+    o.beatTime = this.beatCount.value;
+    o.barTime = this.barCount.value;
+    o.phrasePhase = phrasePhase;
+    o.sinceDrop = this.sinceDrop;
+    o.section = this.sectionTime;
+    o.kickPulse = this.kickPulse;
+    o.period = period;
+    o.meter = meter;
+    o.strobeHz = strobeHz;
+    o.lastSting = this.lastSting;
+    return o;
+  }
+
+  /**
+   * Beat-locked strobe at the largest power-of-two subdivision of the beat
+   * (down to one flash every eight beats) whose rate stays at or below maxHz,
+   * so the pattern is continuous across beat wraps. Returns that rate, 0 when
+   * no strobe runs.
+   */
+  private updateStrobe(now: number, period: number, beatPhase: number, beatIndex: number): number {
+    const s = this.strobe;
+    if (!s || !s.on || !this.grid || !(s.maxHz > 0)) {
+      this.strobeLit = false;
+      return 0;
+    }
+    let cycles = Math.max(0.125, s.subdivision);
+    while (cycles > 0.125 && cycles / period > s.maxHz) cycles /= 2;
+    const hz = cycles / period;
+    if (hz > s.maxHz) {
+      this.strobeLit = false;
+      return 0;
+    }
+    let lit: boolean;
+    if (cycles >= 1) {
+      lit = frac(beatPhase * cycles) < 0.5;
+    } else {
+      const every = Math.round(1 / cycles);
+      lit = ((beatIndex % every) + every) % every === 0 && beatPhase < 0.5;
+    }
+    if (lit && !this.strobeLit) {
+      // A tempo or grid correction must not squeeze two flashes together.
+      if (now - this.strobeLitAt < 0.9 / s.maxHz) return hz;
+      this.strobeLitAt = now;
+    }
+    this.strobeLit = lit;
+    return hz;
+  }
+
+  private advanceSlot(slot: SlotState, dt: number): void {
+    if (this.fresh.delete(slot.serial)) return;
+    slot.time += dt;
+    slot.flow += dt * this.env.energy;
+    slot.rise += dt * this.mod.tension;
+  }
+
+  private setEnvTarget(m: EnvMsg): void {
+    this.envTarget.kick = m.kick;
+    this.envTarget.snare = m.snare;
+    this.envTarget.mid = m.mid;
+    this.envTarget.air = m.air;
+    this.envTarget.energy = m.energy;
+  }
+
+  private applyEnvelopes(now: number): void {
+    const queue = this.envQueue;
+    if (queue.length === 0) return;
+    const horizon = now - this.settings.visualOffsetMs / 1000;
+    let due = 0;
+    while (due < queue.length && queue[due].wallTime <= horizon) due++;
+    if (due === 0) return;
+    this.setEnvTarget(queue[due - 1]);
+    queue.splice(0, due);
+  }
+
+  private applyCues(now: number): void {
+    if (this.cues.length === 0) return;
+    if (!this.cuesSorted) {
+      this.cues.sort((a, b) => a.at - b.at);
+      this.cuesSorted = true;
+    }
+    let due = 0;
+    while (due < this.cues.length && this.cues[due].at <= now) due++;
+    if (due === 0) return;
+    const ready = this.cues.splice(0, due);
+    for (const msg of ready) this.applyCue(msg.cue, msg.at, now);
+  }
+
+  private applyCue(cue: Cue, at: number, now: number): void {
+    switch (cue.kind) {
+      case 'cut':
+        this.startScene(cue.sceneId, cue.transition, cue.xfadeMs, at, now);
+        break;
+      case 'flash': {
+        // A late flash starts with its decay already advanced; it is dropped
+        // only once nothing would be left of it, or a brighter one is showing.
+        const flash = cue.border === true ? this.borderFlash : this.fullFlash;
+        const value = cue.amp * Math.exp(-Math.max(0, now - at) / FLASH_DECAY);
+        if (value < FLASH_FLOOR || value < flashValue(flash, now)) break;
+        flash.amp = cue.amp;
+        flash.at = at;
+        break;
+      }
+      case 'strobe':
+        this.strobe = { on: cue.on, subdivision: cue.subdivision, maxHz: cue.maxHz };
+        break;
+      case 'blackout':
+        this.blackoutTarget = cue.on ? 1 : 0;
+        break;
+      case 'sting': {
+        const event: StingEvent = { trigger: cue.trigger, at, period: cue.period, meter: cue.meter };
+        this.lastSting = event;
+        for (const listener of this.stingListeners) listener(event);
+        break;
+      }
+    }
+  }
+
+  private startScene(id: string, transition: 'hard' | 'xfade', xfadeMs: number, at: number, now: number): void {
+    const slot = this.makeSlot(id);
+    slot.time = Math.min(0.25, Math.max(0, now - at));
+    this.fresh.clear();
+    this.fresh.add(slot.serial);
+    if (transition === 'hard' || xfadeMs <= 0 || this.slotB) {
+      this.slotA = slot;
+      this.slotB = null;
+      this.xfadeDur = 0;
+    } else {
+      this.slotB = slot;
+      this.xfadeStart = at;
+      this.xfadeDur = xfadeMs / 1000;
+    }
+  }
+
+  private makeSlot(id: string): SlotState {
+    return {
+      id,
+      time: 0,
+      params: this.defaultParams(this.sceneMap.get(id)),
+      flow: 0,
+      rise: 0,
+      cam: [Math.random(), Math.random(), Math.random()],
+      serial: ++this.serial,
+    };
+  }
+
+  private defaultParams(spec: SceneSpec | undefined): number[] {
+    const out = new Array<number>(8).fill(0.5);
+    if (spec) {
+      spec.params.forEach((p, i) => {
+        const target = p.index ?? i;
+        if (target >= 0 && target < 8 && Number.isFinite(p.default)) out[target] = p.default;
+      });
+    }
+    return out;
+  }
+
+  private syncParams(slot: SlotState, previous: Map<string, SceneSpec>): void {
+    const spec = this.sceneMap.get(slot.id);
+    if (!spec) return;
+    const next = this.defaultParams(spec);
+    const before = previous.get(slot.id);
+    if (!before) {
+      slot.params = next;
+      return;
+    }
+    const old = this.defaultParams(before);
+    for (let i = 0; i < 8; i++) if (next[i] !== old[i]) slot.params[i] = next[i];
+  }
+}
+
+/** State name for a numeric uState, for HUD/debug use. */
+export function stateName(state: number): DirectorState {
+  return DIRECTOR_STATES[state] ?? 'GROOVE';
+}

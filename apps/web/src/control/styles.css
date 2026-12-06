@@ -1,0 +1,382 @@
+:root {
+  color-scheme: dark;
+  --bg: #0b0b0e;
+  --panel: #14141a;
+  --line: #26262f;
+  --fg: #e7e7ec;
+  --muted: #8a8a96;
+  --accent: #7be0c0;
+  --warn: #e0a35c;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--fg);
+  font-size: 13px;
+}
+
+.app {
+  padding: 16px;
+  max-width: 1180px;
+  margin: 0 auto;
+}
+
+.app.hud-hidden header,
+.app.hud-hidden .grid {
+  display: none;
+}
+
+header {
+  display: grid;
+  grid-template-columns: 1fr 480px 1fr;
+  gap: 16px;
+  align-items: center;
+  margin-bottom: 16px;
+}
+
+h1 {
+  font-size: 20px;
+  letter-spacing: 0.2em;
+  margin: 0;
+  color: var(--accent);
+}
+
+h2 {
+  font-size: 12px;
+  text-transform: uppercase;
+  letter-spacing: 0.12em;
+  color: var(--muted);
+  margin: 0 0 10px;
+}
+
+.preview {
+  width: 100%;
+  aspect-ratio: 16 / 9;
+  border: 1px solid var(--line);
+  background: #000;
+  border-radius: 6px;
+}
+
+.readout {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  color: var(--muted);
+}
+
+.readout strong {
+  color: var(--fg);
+  font-size: 16px;
+}
+
+.readout span {
+  margin-left: 6px;
+}
+
+.tension .bar,
+.nextup .bar,
+.progress .bar {
+  height: 6px;
+  background: var(--line);
+  border-radius: 3px;
+  overflow: hidden;
+  margin-top: 4px;
+}
+
+.tension .bar i,
+.nextup .bar i,
+.progress .bar i {
+  display: block;
+  height: 100%;
+  background: var(--accent);
+  transition: width 0.12s linear;
+}
+
+.nextup strong {
+  font-variant-numeric: tabular-nums;
+}
+
+.nextup.drop strong {
+  color: var(--accent);
+  font-size: 1.6em;
+}
+
+.grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 12px;
+}
+
+.card {
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: 12px;
+}
+
+.card.wide {
+  grid-column: span 2;
+}
+
+.card.start {
+  border-color: var(--accent);
+  margin-bottom: 16px;
+}
+
+.card.start.dragging {
+  background: #1a2320;
+}
+
+.buttons {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+}
+
+button,
+label.button {
+  background: #1d1d26;
+  color: var(--fg);
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  padding: 6px 10px;
+  font: inherit;
+  cursor: pointer;
+}
+
+button:hover,
+label.button:hover {
+  border-color: var(--accent);
+}
+
+button:disabled,
+label.button.disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+label.button input[type='file'] {
+  display: none;
+}
+
+.row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 6px 0;
+}
+
+.row > span:first-child {
+  color: var(--muted);
+  min-width: 96px;
+}
+
+.row.slider input[type='range'] {
+  flex: 1;
+  accent-color: var(--accent);
+}
+
+.row output {
+  min-width: 56px;
+  text-align: right;
+  color: var(--muted);
+}
+
+.row input[type='text'],
+.row input:not([type]),
+.row select,
+.import input {
+  flex: 1;
+  background: #0f0f14;
+  color: var(--fg);
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  padding: 5px 8px;
+  font: inherit;
+}
+
+.row.toggle input {
+  accent-color: var(--accent);
+}
+
+.chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.chip {
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  padding: 2px 9px;
+  color: var(--muted);
+  background: transparent;
+  font: inherit;
+}
+
+.chip.active {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+.chip.small {
+  font-size: 11px;
+  padding: 1px 7px;
+}
+
+.scenes {
+  list-style: none;
+  padding: 0;
+  margin: 0 0 10px;
+  display: grid;
+  gap: 8px;
+}
+
+.scenes li {
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  padding: 8px;
+}
+
+.scene-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.scene-head label {
+  margin-left: auto;
+  color: var(--muted);
+}
+
+.import textarea {
+  width: 100%;
+  background: #0f0f14;
+  color: var(--fg);
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  font: inherit;
+  padding: 8px;
+}
+
+.tags {
+  display: flex;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin: 8px 0;
+  color: var(--muted);
+}
+
+.hint {
+  color: var(--muted);
+  white-space: pre-wrap;
+}
+
+.error {
+  border: 1px solid var(--warn);
+  color: var(--warn);
+  padding: 8px 10px;
+  border-radius: 6px;
+  white-space: pre-wrap;
+}
+
+p {
+  margin: 6px 0;
+}
+
+@media (max-width: 900px) {
+  .grid {
+    grid-template-columns: 1fr;
+  }
+  .card.wide {
+    grid-column: span 1;
+  }
+  header {
+    grid-template-columns: 1fr;
+  }
+}
+
+/* Preview with the sting overlay stacked on it. No opacity/transform on the
+   wrapper or the overlay: stings blend with the canvas beneath. */
+.preview-wrap {
+  position: relative;
+}
+
+.preview-wrap .preview {
+  display: block;
+}
+
+.preview-stings {
+  position: absolute;
+  inset: 1px;
+  overflow: hidden;
+  border-radius: 5px;
+  pointer-events: none;
+}
+
+.chip.warn {
+  border-color: var(--warn);
+  color: var(--warn);
+}
+
+button.chip {
+  cursor: pointer;
+}
+
+.stings li.selected {
+  border-color: var(--accent);
+}
+
+.sting-thumb {
+  width: 34px;
+  height: 34px;
+  flex: none;
+  display: grid;
+  place-items: center;
+  color: var(--fg);
+  background: #0f0f14;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  font-weight: 700;
+}
+
+.sting-thumb svg {
+  width: 26px;
+  height: 26px;
+  display: block;
+}
+
+.sting-body {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0 16px;
+  margin-top: 6px;
+}
+
+.sting-body .span {
+  grid-column: 1 / -1;
+}
+
+.row input[type='number'] {
+  width: 72px;
+  background: #0f0f14;
+  color: var(--fg);
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  padding: 5px 8px;
+  font: inherit;
+}
+
+@media (max-width: 900px) {
+  .sting-body {
+    grid-template-columns: 1fr;
+  }
+}

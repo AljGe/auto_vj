@@ -1,0 +1,23 @@
+[project]
+name = "autovj-model-tools"
+version = "0.1.0"
+description = "Synthetic fixtures and ONNX export for the auto-vj beat model step"
+requires-python = ">=3.12,<3.13"
+dependencies = [
+    "torch==2.7.0",
+    "torchaudio==2.7.0",
+    "numpy==2.2.6",
+    "einops==0.8.0",
+    "rotary-embedding-torch==0.6.4",
+    "onnx==1.19.0",
+    "onnxruntime==1.31.1",
+]
+
+[[tool.uv.index]]
+name = "pytorch-cpu"
+url = "https://download.pytorch.org/whl/cpu"
+explicit = true
+
+[tool.uv.sources]
+torch = { index = "pytorch-cpu" }
+torchaudio = { index = "pytorch-cpu" }

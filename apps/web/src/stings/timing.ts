@@ -1,0 +1,132 @@
+/**
+ * Sting timing and selection maths. Pure (no DOM, no clock of its own) so the
+ * same code drives the output window and the control preview and can be tested
+ * in Node.
+ */
+
+import type { StingTrigger } from '@autovj/core';
+import type { StingDef } from './types';
+
+/** Beat length used while no tempo is known: a sting then runs in seconds. */
+export const FALLBACK_PERIOD = 0.5;
+
+function validPeriod(period: number): number {
+  return Number.isFinite(period) && period > 0.05 && period < 5 ? period : FALLBACK_PERIOD;
+}
+
+/**
+ * Beats since a sting's `at`. With a grid it follows the show's continuous
+ * beat count (so a tempo change stretches the sting with the music and a beat
+ * of the animation always lands on a beat of the track); without one it runs
+ * on the show clock at the period the event carried.
+ */
+export class StingClock {
+  private beats = 0;
+  private lastNow = 0;
+  private lastBeatTime = 0;
+  private readonly period: number;
+
+  /**
+   * @param now show-clock seconds of the frame the sting starts on
+   * @param at show-clock seconds the sting belongs to (may be a little in the past)
+   * @param period beat period the event carried (seconds)
+   * @param beatTime the frame's continuous beat count
+   */
+  constructor(now: number, at: number, period: number, beatTime: number) {
+    this.period = validPeriod(period);
+    // A sting delivered late starts with its age already on the clock; one
+    // that is absurdly late (a stalled tab) is clamped by the caller's length.
+    this.beats = Math.max(0, (now - at) / this.period);
+    this.lastNow = now;
+    this.lastBeatTime = beatTime;
+  }
+
+  /** Advance to a frame and return beats since `at`. Never runs backwards. */
+  advance(now: number, beatTime: number, hasGrid: boolean): number {
+    const seconds = Math.max(0, now - this.lastNow);
+    const counted = beatTime - this.lastBeatTime;
+    // The beat count only moves while a grid exists; a jump (renumbered grid,
+    // a stall) is not musical time, so fall back to the clock for that frame.
+    const plausible = hasGrid && counted >= 0 && counted <= seconds / 0.05 + 0.5;
+    this.beats += plausible ? counted : seconds / this.period;
+    this.lastNow = now;
+    this.lastBeatTime = beatTime;
+    return this.beats;
+  }
+
+  get value(): number {
+    return this.beats;
+  }
+}
+
+export interface BeatGrid {
+  /** Control-wall seconds of a beat. */
+  beatWall: number;
+  period: number;
+  meter: number;
+}
+
+/**
+ * Show-clock time of the next beat for a manual sting: the first grid beat at
+ * least `margin` seconds away (so the message reaches the output window before
+ * it is due), plus the visual offset every cue carries. Without a usable grid
+ * it is simply now.
+ */
+export function nextBeatTime(
+  now: number,
+  grid: BeatGrid | null,
+  visualOffsetMs: number,
+  margin = 0.03,
+): { at: number; period: number; meter: number } {
+  if (!grid || !(grid.period > 0.05) || !Number.isFinite(grid.beatWall) || now - grid.beatWall > 30) {
+    return { at: now, period: FALLBACK_PERIOD, meter: 4 };
+  }
+  const offset = visualOffsetMs / 1000;
+  // Beats as the audience sees them sit at beatWall + offset + n * period.
+  const n = Math.ceil((now + margin - offset - grid.beatWall) / grid.period - 1e-9);
+  return {
+    at: grid.beatWall + n * grid.period + offset,
+    period: grid.period,
+    meter: grid.meter > 0 ? grid.meter : 4,
+  };
+}
+
+/** Deterministic 0..1 from an event time and a sting id (FNV-1a over both). */
+export function hashUnit(at: number, id: string): number {
+  let h = 0x811c9dc5;
+  const text = `${Math.round(at * 1000)}|${id}`;
+  for (let i = 0; i < text.length; i++) {
+    h ^= text.charCodeAt(i);
+    h = Math.imul(h, 0x01000193);
+  }
+  h ^= h >>> 15;
+  h = Math.imul(h, 0x2c1b3c6d);
+  h ^= h >>> 12;
+  return (h >>> 0) / 0x100000000;
+}
+
+export type StingCounts = Partial<Record<StingTrigger, number>>;
+
+/**
+ * Maps a section event to one sting. Every enabled sting bound to the trigger
+ * is a candidate; `every` thins it to each Nth event, `probability` rolls a
+ * dice seeded by the event time (so the preview and the output agree), and
+ * several survivors take turns.
+ */
+export class StingPicker {
+  counts: StingCounts = {};
+
+  pick(stings: readonly StingDef[], trigger: StingTrigger, at: number): StingDef | null {
+    const n = this.counts[trigger] ?? 0;
+    this.counts[trigger] = n + 1;
+    const eligible = stings.filter(
+      (s) =>
+        s.enabled &&
+        s.triggers.includes(trigger) &&
+        n % Math.max(1, s.every) === 0 &&
+        (s.probability >= 1 || hashUnit(at, s.id) < s.probability),
+    );
+    if (eligible.length === 0) return null;
+    return eligible[n % eligible.length];
+  }
+}

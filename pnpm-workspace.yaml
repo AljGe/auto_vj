@@ -1,0 +1,7 @@
+packages:
+  - 'packages/*'
+  - 'apps/*'
+allowBuilds:
+  onnxruntime-node: true
+  protobufjs: true
+  '@serialport/bindings-cpp': false

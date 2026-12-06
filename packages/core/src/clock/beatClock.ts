@@ -1,0 +1,361 @@
+/**
+ * Tempo/bar clock. Locks on two detected beats, follows tempo with a small EMA,
+ * ignores isolated off-grid beats, votes on the meter from detected downbeats,
+ * and coasts on synthetic beats for a few bars before unlocking.
+ *
+ * The bar phase has hysteresis: the first downbeat after a lock anchors the bar;
+ * after that a downbeat on the current phase only confirms it, and a downbeat on
+ * another phase re-anchors only when one of the two downbeats before it sits a
+ * whole number of bars away (two of the last three agree).
+ */
+
+export interface BeatEvent {
+  wallTime: number;
+  downbeat: boolean;
+  detected: boolean;
+}
+
+export interface BeatAdvance {
+  advanced: number;
+  barStart: boolean;
+  locked: boolean;
+}
+
+export interface ClockOptions {
+  minPeriod?: number;
+  maxPeriod?: number;
+  maxSlew?: number;
+  tempoEma?: number;
+  freeRunBars?: number;
+}
+
+export interface ClockSnapshot {
+  bpm: number;
+  period: number;
+  beatPhase: number;
+  barPhase: number;
+  beatInBar: number;
+  meter: number;
+  beatIndex: number;
+  barIndex: number;
+  locked: boolean;
+  freeRunning: boolean;
+}
+
+const VOTES = 16;
+const DOWNBEAT_MEMORY = 3;
+const AGREE_MAX_BARS = 8;
+
+export class BeatClock {
+  private readonly minPeriod: number;
+  private readonly maxPeriod: number;
+  private readonly maxSlew: number;
+  private readonly tempoEma: number;
+  private readonly freeRunBars: number;
+
+  private locked = false;
+  private periodSec = 0.5;
+  private lastBeatAt = 0;
+  private prevDetectedWall = 0;
+  private pendingFirst: number | null = null;
+  private beatIndex = 0;
+  private barIndex = 0;
+  private beatInBar = 0;
+  private meterBeats = 4;
+  private barAnchorAt = 0;
+  private pendingDownbeat = false;
+  private phaseSet = false;
+  private offGrid = 0;
+  private syntheticBeats = 0;
+  private readonly votes: number[] = [];
+  /** Beat indices of the most recent flagged downbeats. */
+  private readonly downs: number[] = [];
+  private readonly history: { wall: number; index: number }[] = [];
+
+  constructor(opts: ClockOptions = {}) {
+    this.minPeriod = opts.minPeriod ?? 60 / 215;
+    this.maxPeriod = opts.maxPeriod ?? 60 / 55;
+    this.maxSlew = opts.maxSlew ?? 0.1;
+    this.tempoEma = opts.tempoEma ?? 0.25;
+    this.freeRunBars = opts.freeRunBars ?? 4;
+  }
+
+  get lastBeatWall(): number {
+    return this.lastBeatAt;
+  }
+
+  get period(): number {
+    return this.periodSec;
+  }
+
+  get meter(): number {
+    return this.meterBeats;
+  }
+
+  get barAnchorWall(): number {
+    return this.barAnchorAt;
+  }
+
+  onBeat(evt: BeatEvent): BeatAdvance {
+    if (!evt.detected) return this.synthetic(evt.wallTime);
+    if (!this.locked) return this.lock(evt);
+    return this.follow(evt);
+  }
+
+  /**
+   * Report a downbeat seen by something other than the beat source (the model
+   * while MIDI clock in drives the beats). It only votes on the bar phase and
+   * the meter of the grid beat nearest to `wallTime`; it never counts a beat.
+   */
+  markDownbeat(wallTime: number): void {
+    if (!this.locked || this.periodSec <= 0) return;
+    const offset = Math.round((wallTime - this.lastBeatAt) / this.periodSec);
+    if (Math.abs(offset) > 2) return;
+    // A re-anchor onto a beat that was already counted starts a bar there.
+    if (this.observeDownbeat(offset) && offset <= 0) this.barIndex += 1;
+  }
+
+  snapshot(now: number): ClockSnapshot {
+    const beatPhase = this.periodSec > 0 ? frac((now - this.lastBeatAt) / this.periodSec) : 0;
+    const barPhase = this.periodSec > 0 ? frac((now - this.barAnchorAt) / (this.periodSec * this.meterBeats)) : 0;
+    return {
+      bpm: this.periodSec > 0 ? 60 / this.periodSec : 0,
+      period: this.periodSec,
+      beatPhase,
+      barPhase,
+      beatInBar: this.beatInBar,
+      meter: this.meterBeats,
+      beatIndex: this.beatIndex,
+      barIndex: this.barIndex,
+      locked: this.locked,
+      freeRunning: this.locked && this.syntheticBeats > 0,
+    };
+  }
+
+  reset(): void {
+    this.locked = false;
+    this.periodSec = 0.5;
+    this.lastBeatAt = 0;
+    this.prevDetectedWall = 0;
+    this.pendingFirst = null;
+    this.beatIndex = 0;
+    this.barIndex = 0;
+    this.beatInBar = 0;
+    this.meterBeats = 4;
+    this.barAnchorAt = 0;
+    this.pendingDownbeat = false;
+    this.phaseSet = false;
+    this.offGrid = 0;
+    this.syntheticBeats = 0;
+    this.votes.length = 0;
+    this.downs.length = 0;
+    this.history.length = 0;
+  }
+
+  private lock(evt: BeatEvent): BeatAdvance {
+    if (this.pendingFirst === null) {
+      this.pendingFirst = evt.wallTime;
+      this.lastBeatAt = evt.wallTime;
+      this.prevDetectedWall = evt.wallTime;
+      this.beatIndex = 0;
+      this.barAnchorAt = evt.wallTime;
+      this.pendingDownbeat = evt.downbeat;
+      return { advanced: 0, barStart: false, locked: false };
+    }
+    const interval = evt.wallTime - this.pendingFirst;
+    if (interval < this.minPeriod * 0.98 || interval > this.maxPeriod * 1.02) {
+      // Implausible first spacing: keep waiting instead of latching a tempo
+      // that the later, correct beats would have to fight.
+      this.pendingFirst = evt.wallTime;
+      this.lastBeatAt = evt.wallTime;
+      this.prevDetectedWall = evt.wallTime;
+      this.pendingDownbeat = evt.downbeat;
+      return { advanced: 0, barStart: false, locked: false };
+    }
+    this.periodSec = interval;
+    this.lastBeatAt = evt.wallTime;
+    this.prevDetectedWall = evt.wallTime;
+    this.beatIndex = 1;
+    this.history.length = 0;
+    this.history.push({ wall: this.pendingFirst, index: 0 }, { wall: evt.wallTime, index: 1 });
+    this.beatInBar = 1;
+    this.barAnchorAt = this.pendingFirst;
+    this.meterBeats = 4;
+    this.barIndex = 0;
+    this.offGrid = 0;
+    this.syntheticBeats = 0;
+    this.pendingFirst = null;
+    this.locked = true;
+    this.votes.length = 0;
+    this.downs.length = 0;
+    // The first beat is assumed to start a bar; a downbeat flag on it makes
+    // that an established phase rather than a guess.
+    this.phaseSet = this.pendingDownbeat;
+    if (this.pendingDownbeat) this.downs.push(0);
+    this.pendingDownbeat = false;
+    let barStart = false;
+    if (evt.downbeat && this.observeDownbeat(0)) {
+      this.barIndex += 1;
+      barStart = true;
+    }
+    return { advanced: 1, barStart, locked: true };
+  }
+
+  private follow(evt: BeatEvent): BeatAdvance {
+    const w = evt.wallTime;
+    const n = Math.round((w - this.lastBeatAt) / this.periodSec);
+    if (n === 0) {
+      const err = w - this.lastBeatAt;
+      const bound = this.maxSlew * this.periodSec;
+      if (Math.abs(err) <= bound) {
+        this.lastBeatAt += err;
+        // The beat was already counted (usually by a synthetic beat that the
+        // late detection now corrects), so a downbeat flag may move the bar
+        // phase but must not count the bar a second time.
+        if (evt.downbeat && this.observeDownbeat(0)) {
+          this.barIndex += 1;
+          return { advanced: 0, barStart: true, locked: true };
+        }
+        this.barAnchorAt = this.lastBeatAt - this.beatInBar * this.periodSec;
+        return { advanced: 0, barStart: false, locked: true };
+      }
+      // A beat this far from the grid (but closer than half a period) cannot be
+      // absorbed as jitter; count it towards the off-grid unlock.
+      this.offGrid += 1;
+      if (this.offGrid >= 3) {
+        this.locked = false;
+        this.pendingFirst = null;
+        this.offGrid = 0;
+      }
+      return { advanced: 0, barStart: false, locked: this.locked };
+    }
+    const predicted = this.lastBeatAt + n * this.periodSec;
+    if (n >= 1 && Math.abs(w - predicted) <= 0.125 * this.periodSec) {
+      const previous = this.prevDetectedWall;
+      this.lastBeatAt = w;
+      this.prevDetectedWall = w;
+      this.beatIndex += n;
+      this.history.push({ wall: w, index: this.beatIndex });
+      if (this.history.length > 33) this.history.shift();
+      const longSpan = this.history.length > 0 ? this.history[this.history.length - 1].index - this.history[0].index : 0;
+      const measured =
+        longSpan >= 8
+          ? (w - this.history[0].wall) / longSpan
+          : (w - previous) / n;
+      this.periodSec = clamp(
+        this.periodSec + this.tempoEma * (measured - this.periodSec),
+        this.minPeriod,
+        this.maxPeriod,
+      );
+      this.offGrid = 0;
+      this.syntheticBeats = 0;
+      const total = this.beatInBar + n;
+      const crossed = Math.floor(total / this.meterBeats);
+      this.beatInBar = total % this.meterBeats;
+      let barStart = crossed > 0;
+      if (crossed > 0) this.barIndex += crossed;
+      this.barAnchorAt = this.lastBeatAt - this.beatInBar * this.periodSec;
+      if (evt.downbeat && this.observeDownbeat(0)) {
+        // Re-anchored onto this beat: it starts a bar the grid had not counted
+        // (unless a skipped beat already crossed one on the way here).
+        if (crossed === 0) this.barIndex += 1;
+        barStart = true;
+      }
+      return { advanced: n, barStart, locked: true };
+    }
+    this.offGrid += 1;
+    if (this.offGrid >= 3) {
+      this.locked = false;
+      this.pendingFirst = null;
+      this.offGrid = 0;
+    }
+    return { advanced: 0, barStart: false, locked: this.locked };
+  }
+
+  private synthetic(wallTime: number): BeatAdvance {
+    if (!this.locked) return { advanced: 0, barStart: false, locked: false };
+    this.syntheticBeats += 1;
+    this.lastBeatAt = wallTime;
+    this.beatIndex += 1;
+    const total = this.beatInBar + 1;
+    const crossed = Math.floor(total / this.meterBeats);
+    this.beatInBar = total % this.meterBeats;
+    if (crossed > 0) {
+      this.barIndex += crossed;
+      this.barAnchorAt = this.lastBeatAt - this.beatInBar * this.periodSec;
+    }
+    if (this.syntheticBeats >= this.freeRunBars * this.meterBeats) {
+      this.locked = false;
+      this.pendingFirst = null;
+      this.syntheticBeats = 0;
+      return { advanced: 0, barStart: crossed > 0, locked: false };
+    }
+    return { advanced: 1, barStart: crossed > 0, locked: true };
+  }
+
+  /**
+   * Take a flagged downbeat on the grid beat `offset` beats from the last one.
+   * Returns true when the bar phase moved, i.e. that beat became a bar start it
+   * was not before; the caller owns the bar count.
+   */
+  private observeDownbeat(offset: number): boolean {
+    const d = this.beatIndex + offset;
+    const last = this.downs.length > 0 ? this.downs[this.downs.length - 1] : null;
+    if (last !== null) {
+      if (d <= last) return false;
+      const spacing = d - last;
+      if (spacing >= 2 && spacing <= 12) {
+        this.votes.push(spacing);
+        if (this.votes.length > VOTES) this.votes.shift();
+        // A new meter makes the old phase meaningless: anchor afresh.
+        if (this.voteMeter()) this.phaseSet = false;
+      }
+    }
+    const meter = this.meterBeats;
+    let agree = false;
+    for (const prev of this.downs.slice(1 - DOWNBEAT_MEMORY)) {
+      const gap = d - prev;
+      if (gap % meter === 0 && gap <= AGREE_MAX_BARS * meter) agree = true;
+    }
+    this.downs.push(d);
+    if (this.downs.length > DOWNBEAT_MEMORY) this.downs.shift();
+
+    const onPhase = mod(this.beatInBar + offset, meter) === 0;
+    if (!onPhase && this.phaseSet && !agree) return false;
+    this.phaseSet = true;
+    this.beatInBar = mod(-offset, meter);
+    this.barAnchorAt = this.lastBeatAt + offset * this.periodSec;
+    return !onPhase;
+  }
+
+  /** Returns true when the vote changed the meter. */
+  private voteMeter(): boolean {
+    const counts = new Map<number, number>();
+    for (const v of this.votes) counts.set(v, (counts.get(v) ?? 0) + 1);
+    let best = this.meterBeats;
+    let bestCount = counts.get(this.meterBeats) ?? 0;
+    for (const [spacing, count] of counts) {
+      if (count > bestCount || (count === bestCount && spacing !== this.meterBeats)) {
+        best = spacing;
+        bestCount = count;
+      }
+    }
+    if (best !== this.meterBeats && bestCount >= (counts.get(this.meterBeats) ?? 0) + 2) {
+      this.meterBeats = best;
+      return true;
+    }
+    return false;
+  }
+}
+
+function frac(x: number): number {
+  return x - Math.floor(x);
+}
+
+function mod(x: number, m: number): number {
+  return ((x % m) + m) % m;
+}
+
+function clamp(x: number, lo: number, hi: number): number {
+  return Math.min(hi, Math.max(lo, x));
+}

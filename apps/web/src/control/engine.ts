@@ -1,0 +1,773 @@
+/**
+ * ControlEngine: wires the analysis worker, the audio capture, the preview, the
+ * output-window channel, the bridge socket and MIDI into one object the HUD reads.
+ */
+
+import type { CueMsg, EnvMsg, GridMsg, ModMsg } from '@autovj/core';
+import { BUILT_IN_SCENES, Renderer, ShowState } from '@autovj/visuals';
+import type { SceneSpec } from '@autovj/visuals';
+import type { WorkerToControl } from '../analysis/protocol';
+import { AudioCapture, UnsupportedBrowserError, isSuperseded } from '../audio/source';
+import { StingLayer } from '../stings/layer';
+import { sanitizeSvg } from '../stings/sanitize';
+import type { SanitizeResult } from '../stings/sanitize';
+import { nextBeatTime } from '../stings/timing';
+import { DEFAULT_STING, STING_LIMITS, normalizeSting } from '../stings/types';
+import type { StingDef } from '../stings/types';
+import { ChannelBus, LocalBus } from './bus';
+import type { ChannelMessage, OutputSettings } from './bus';
+import { MidiPorts } from './midi';
+import { loadPersisted, loadStings, paramKey, savePersisted, storedStings, withSavedParams } from './settings';
+import type { SceneParamValues } from './settings';
+import { EngineStore } from './store';
+import type { AppSettings, AppState } from './store';
+
+/** The output window counts as gone when it has been silent this long (it reports every second). */
+const OUTPUT_SILENCE_MS = 4000;
+const PERSIST_DELAY_MS = 300;
+
+export type StingPatch = Partial<Omit<StingDef, 'id' | 'svg' | 'builtin'>>;
+
+const OUTPUT_SETTINGS = (settings: AppSettings): OutputSettings => ({
+  renderScale: settings.renderScale,
+  calibrationFlash: settings.calibrationFlash,
+  visualOffsetMs: settings.visualOffsetMs,
+});
+
+const NEUTRAL_PALETTE: [number, number, number][] = [
+  [0.5, 0.5, 0.5],
+  [0.5, 0.5, 0.5],
+  [0.5, 0.5, 0.5],
+  [0.5, 0.5, 0.5],
+];
+
+export class ControlEngine {
+  readonly store = new EngineStore();
+  private readonly capture = new AudioCapture();
+  private readonly channel = new ChannelBus();
+  private readonly local = new LocalBus();
+  private readonly preview = new ShowState(() => performance.now() / 1000);
+  private readonly midi = new MidiPorts();
+  private worker: Worker | null = null;
+  private previewRenderer: Renderer | null = null;
+  private previewTimer: number | null = null;
+  private bridge: WebSocket | null = null;
+  private bridgeUrl = '';
+  private lastGrid: GridMsg | null = null;
+  private lastMod: ModMsg | null = null;
+  private lastEnv: EnvMsg | null = null;
+  private lastBridgeEnv = 0;
+  private pending: Partial<AppState> = {};
+  private pendingTimer: number | null = null;
+  private started = false;
+  private outputWindow: Window | null = null;
+  private outputSeenAt = 0;
+  private outputFailed: string[] = [];
+  private previewFailed: string[] = [];
+  private previewLayer: StingLayer | null = null;
+  private previewTicks = 0;
+  private sceneParams: SceneParamValues = {};
+  private persistTimer: number | null = null;
+  /** Bumped by every source change, so a slow start cannot overwrite a newer choice. */
+  private sourceEpoch = 0;
+
+  /** The sanitiser the importer uses (also handy from the console and in tests). */
+  readonly sanitizeSvg: (input: string) => SanitizeResult = sanitizeSvg;
+
+  constructor() {
+    const persisted = loadPersisted();
+    this.bridgeUrl = persisted.bridgeUrl;
+    this.sceneParams = persisted.sceneParams;
+    const stings = loadStings(persisted.stings);
+    this.store.set({
+      settings: persisted.settings,
+      customScenes: persisted.customScenes,
+      sceneEnabled: persisted.sceneEnabled,
+      stings,
+      selectedSting: stings[0]?.id ?? null,
+      monitorAudio: persisted.monitorAudio,
+      bridge: { url: persisted.bridgeUrl, connected: false },
+      midi: {
+        enabled: false,
+        inputs: [],
+        outputs: [],
+        inputId: persisted.midiInDeviceId,
+        outputId: persisted.midiOutDeviceId,
+      },
+    });
+    this.refreshScenes();
+    this.preview.onSettings(OUTPUT_SETTINGS(this.store.get().settings));
+    this.preview.onSting((event) => this.previewLayer?.onEvent(event));
+    this.local.onMessage((msg) => this.applyToPreview(msg));
+    this.channel.onMessage((msg) => this.onChannelMessage(msg));
+    this.capture.onEnded = () => this.sourceEnded();
+    window.addEventListener('pagehide', () => {
+      this.flushPersist();
+      this.channel.post({ t: 'shutdown' });
+    });
+    this.midi.onDevices = (inputs, outputs) => {
+      const midi = this.store.get().midi;
+      this.store.set({ midi: { ...midi, inputs, outputs } });
+    };
+  }
+
+  async start(): Promise<void> {
+    if (this.started) return;
+    this.started = true;
+    let port: MessagePort;
+    try {
+      port = (await this.capture.create()).port;
+    } catch (err) {
+      // Without audio capture the demo source still works: give the worker a
+      // port that never delivers.
+      const reason = err instanceof UnsupportedBrowserError ? err.message : String(err);
+      this.store.set({ error: `Audio capture is unavailable (${reason}). The demo source still works.` });
+      port = new MessageChannel().port1;
+    }
+    try {
+      this.worker = new Worker(new URL('../analysis/worker.ts', import.meta.url), { type: 'module' });
+    } catch (err) {
+      this.store.set({ error: `could not start the analysis worker: ${String(err)}` });
+      return;
+    }
+    this.worker.onmessage = (event: MessageEvent<WorkerToControl>) => this.onWorkerMessage(event.data);
+    this.worker.onerror = (event) => this.store.set({ error: event.message || 'worker error' });
+    this.worker.postMessage(
+      {
+        type: 'init',
+        port,
+        modelUrl: '/models/beat_this_live_zero.onnx',
+        manifestUrl: '/models/beat_this_live_zero.json',
+        melUrl: '/models/mel_fbanks.f32',
+        // Worker times then are control-wall times (its own clock starts later).
+        timeOrigin: performance.timeOrigin,
+      },
+      [port],
+    );
+    // An output window that outlived a reload of this page picks up from here.
+    this.channel.post(this.snapshot());
+    this.pushSettings();
+    this.sendCatalog();
+    this.startPreviewLoop();
+  }
+
+  /** `overlay` is the element stacked on the preview canvas that shows the stings. */
+  attachPreview(canvas: HTMLCanvasElement, overlay?: HTMLElement | null): void {
+    this.previewRenderer = new Renderer(canvas);
+    this.previewRenderer.resize(480, 270, window.devicePixelRatio || 1);
+    this.previewRenderer.prepare(this.store.get().scenes);
+    if (overlay) {
+      this.previewLayer?.destroy();
+      this.previewLayer = new StingLayer(overlay);
+      this.previewLayer.setStings(this.store.get().stings);
+    }
+  }
+
+  get previewOk(): boolean {
+    return this.previewRenderer?.ok ?? false;
+  }
+
+  startMic(): Promise<void> {
+    return this.startCapture('mic', null, () => this.capture.useMic());
+  }
+
+  startSystemAudio(): Promise<void> {
+    return this.startCapture('system', null, () => this.capture.useSystemAudio());
+  }
+
+  startFile(file: File): Promise<void> {
+    return this.startCapture('file', file.name, () => this.capture.useFile(file, this.store.get().monitorAudio));
+  }
+
+  startDemo(): void {
+    if (!this.store.get().ready) return;
+    this.sourceEpoch++;
+    // Release the microphone / stop the file; the worker also ignores live
+    // audio while the demo runs.
+    this.capture.stop();
+    this.worker?.postMessage({ type: 'demo', on: true });
+    this.store.set({ source: 'demo', sourceBusy: false, fileName: null, error: null });
+  }
+
+  stopSource(): void {
+    this.sourceEpoch++;
+    this.leaveSource();
+    this.store.set({ source: 'none', sourceBusy: false, fileName: null });
+  }
+
+  /**
+   * Stop the running source and leave the worker clean: the demo off, the
+   * capture released, the pipeline reset (through its audio queue, so quanta
+   * still in flight are dropped).
+   */
+  private leaveSource(): void {
+    if (this.store.get().source === 'demo') this.worker?.postMessage({ type: 'demo', on: false });
+    this.capture.stop();
+    this.worker?.postMessage({ type: 'reset' });
+  }
+
+  private async startCapture(kind: 'mic' | 'system' | 'file', fileName: string | null, begin: () => Promise<void>): Promise<void> {
+    if (!this.store.get().ready) return;
+    const epoch = ++this.sourceEpoch;
+    this.leaveSource();
+    this.store.set({ source: 'none', sourceBusy: true, fileName: null, error: null });
+    try {
+      await begin();
+    } catch (err) {
+      if (epoch !== this.sourceEpoch || isSuperseded(err)) return;
+      this.capture.stop();
+      this.store.set({ sourceBusy: false, error: err instanceof Error ? err.message : String(err) });
+      return;
+    }
+    if (epoch !== this.sourceEpoch) return;
+    // Anything the worklet posted while the source was being set up is stale.
+    this.worker?.postMessage({ type: 'reset' });
+    this.store.set({ source: kind, sourceBusy: false, fileName, error: null });
+  }
+
+  /** The capture ended by itself: file played out, share stopped, device gone. */
+  private sourceEnded(): void {
+    const source = this.store.get().source;
+    if (source === 'none' || source === 'demo') return;
+    this.sourceEpoch++;
+    this.worker?.postMessage({ type: 'reset' });
+    this.store.set({ source: 'none', sourceBusy: false, fileName: null });
+  }
+
+  setMonitor(on: boolean): void {
+    this.capture.setMonitor(on);
+    this.store.set({ monitorAudio: on });
+    this.persist();
+  }
+
+  applySettings(patch: Partial<AppSettings>): void {
+    const settings = { ...this.store.get().settings, ...patch };
+    this.store.set({ settings });
+    this.pushSettings();
+    this.persist();
+  }
+
+  setCustomScenes(customScenes: SceneSpec[]): void {
+    this.store.set({ customScenes });
+    this.refreshScenes();
+    this.persist();
+  }
+
+  /** Move slider `index` (position in the scene's `params`). The value is kept and persisted. */
+  setSceneParam(id: string, index: number, value: number): void {
+    let key: string | null = null;
+    const scenes = this.store.get().scenes.map((scene) => {
+      if (scene.id !== id || !scene.params[index]) return scene;
+      key = paramKey(scene.params[index], index);
+      return { ...scene, params: scene.params.map((p, i) => (i === index ? { ...p, default: value } : p)) };
+    });
+    if (key === null) return;
+    this.sceneParams = { ...this.sceneParams, [id]: { ...this.sceneParams[id], [key]: value } };
+    this.store.set({ scenes });
+    // One number, not the whole scene list with every shader source.
+    this.channel.post({ t: 'sceneParam', id, index, value });
+    this.preview.onScenes(scenes);
+    this.persist();
+  }
+
+  /** Back to the scene's own slider defaults. */
+  resetSceneParams(id: string): void {
+    if (!this.sceneParams[id]) return;
+    const { [id]: _dropped, ...rest } = this.sceneParams;
+    this.sceneParams = rest;
+    this.refreshScenes();
+    this.persist();
+  }
+
+  setSceneEnabled(id: string, enabled: boolean): void {
+    const sceneEnabled = { ...this.store.get().sceneEnabled, [id]: enabled };
+    this.store.set({ sceneEnabled });
+    this.refreshScenes();
+    this.persist();
+  }
+
+  removeCustomScene(id: string): void {
+    const state = this.store.get();
+    const { [id]: _params, ...sceneParams } = this.sceneParams;
+    const { [id]: _enabled, ...sceneEnabled } = state.sceneEnabled;
+    this.sceneParams = sceneParams;
+    this.store.set({ customScenes: state.customScenes.filter((s) => s.id !== id), sceneEnabled });
+    this.refreshScenes();
+    this.persist();
+  }
+
+  command(cmd: 'nextScene' | 'blackoutOn' | 'blackoutOff'): void {
+    this.worker?.postMessage({ type: 'command', cmd });
+  }
+
+  // --- stings ---------------------------------------------------------------
+
+  selectSting(id: string | null): void {
+    this.store.set({ selectedSting: id });
+  }
+
+  updateSting(id: string, patch: StingPatch): void {
+    const stings = this.store.get().stings;
+    const current = stings.find((s) => s.id === id);
+    if (!current) return;
+    const next = normalizeSting({ ...current, ...patch, id, svg: current.svg, builtin: current.builtin }, current);
+    if (!next) return;
+    this.store.set({ stings: stings.map((s) => (s.id === id ? next : s)) });
+    this.channel.post({ t: 'stingPatch', id, patch });
+    this.previewLayer?.patch(id, patch);
+    this.persist();
+  }
+
+  /**
+   * Add a sting from SVG text. The text is sanitised first; returns an error
+   * message when it is refused, else null (plus what the sanitiser removed).
+   */
+  importSting(name: string, svgText: string): { error: string | null; removed: string[]; id: string | null } {
+    const stings = this.store.get().stings;
+    if (stings.length >= STING_LIMITS.count) {
+      return { error: `the list is full (${STING_LIMITS.count} stings); delete one first`, removed: [], id: null };
+    }
+    const clean = sanitizeSvg(svgText);
+    if (!clean.ok) return { error: clean.error, removed: [], id: null };
+    const stored = stings.reduce((sum, s) => sum + (s.builtin ? 0 : s.svg.length), 0);
+    if (stored + clean.svg.length > STING_LIMITS.totalBytes) {
+      return { error: 'imported stings would exceed the storage budget; delete one first', removed: clean.removed, id: null };
+    }
+    const id = `sting-${Date.now().toString(36)}${Math.floor(Math.random() * 1296).toString(36)}`;
+    const def = normalizeSting({ ...DEFAULT_STING, id, name, svg: clean.svg });
+    if (!def) return { error: 'could not create the sting', removed: [], id: null };
+    this.setStings([...stings, def]);
+    this.store.set({ selectedSting: id });
+    return { error: null, removed: clean.removed, id };
+  }
+
+  deleteSting(id: string): void {
+    const state = this.store.get();
+    const target = state.stings.find((s) => s.id === id);
+    if (!target || target.builtin) return;
+    this.setStings(state.stings.filter((s) => s.id !== id));
+    if (state.selectedSting === id) this.store.set({ selectedSting: this.store.get().stings[0]?.id ?? null });
+  }
+
+  /**
+   * Play a sting by hand in the preview and the output window. Quantised, it
+   * starts on the next beat of the grid (computed here: the last grid message
+   * is all it takes); otherwise, or without a grid, now.
+   */
+  fireSting(id: string | null = this.store.get().selectedSting, quantise = true): void {
+    if (!id || !this.store.get().stings.some((s) => s.id === id)) return;
+    const now = performance.now() / 1000;
+    const offsetMs = this.store.get().settings.visualOffsetMs;
+    const next = nextBeatTime(now, this.lastGrid, offsetMs);
+    const at = quantise ? next.at : now;
+    const msg: ChannelMessage = { t: 'stingFire', id, at, period: next.period, meter: next.meter };
+    this.channel.post(msg);
+    this.local.post(msg);
+    this.sendBridge({ t: 'cue', leadMs: Math.round((at - now) * 1000), name: 'sting', detail: 'manual' });
+  }
+
+  private setStings(stings: StingDef[]): void {
+    this.store.set({ stings });
+    this.channel.post({ t: 'stings', stings });
+    this.previewLayer?.setStings(stings);
+    this.persist();
+  }
+
+  // --- output window --------------------------------------------------------
+
+  openOutput(): void {
+    let opened: Window | null = null;
+    try {
+      opened = window.open('output.html', 'autovj-output', 'width=1280,height=720');
+    } catch {
+      opened = null;
+    }
+    if (!opened) {
+      this.store.set({
+        error: 'The browser blocked the output window. Allow pop-ups for this page, then press "Open output window" again.',
+      });
+      return;
+    }
+    this.outputWindow = opened;
+    try {
+      opened.focus();
+    } catch {
+      /* focus is best effort */
+    }
+    if (this.store.get().error?.startsWith('The browser blocked')) this.store.set({ error: null });
+    this.store.set({ output: { ...this.store.get().output, open: true } });
+  }
+
+  private outputGone(): void {
+    this.outputWindow = null;
+    this.outputSeenAt = 0;
+    this.outputFailed = [];
+    this.store.set({ output: { open: false, connected: false, fps: 0, webgl: true } });
+    this.publishFailed();
+  }
+
+  /** Once a second: notice an output window that was closed or stopped reporting. */
+  private watchOutput(): void {
+    const output = this.store.get().output;
+    if (!output.open && !output.connected) return;
+    let closed = false;
+    try {
+      closed = this.outputWindow !== null && this.outputWindow.closed;
+    } catch {
+      closed = true;
+    }
+    if (closed) {
+      this.outputGone();
+      return;
+    }
+    // A hidden output window does not render, so it does not report either.
+    if (output.connected && performance.now() - this.outputSeenAt > OUTPUT_SILENCE_MS) {
+      this.store.set({ output: { ...output, connected: false, fps: 0 } });
+    }
+  }
+
+  private publishFailed(): void {
+    const failed = [...new Set([...this.previewFailed, ...this.outputFailed])].sort();
+    const current = this.store.get().failedScenes;
+    if (failed.length === current.length && failed.every((id, i) => id === current[i])) return;
+    this.store.set({ failedScenes: failed });
+  }
+
+  toggleHud(): void {
+    this.store.set({ hudHidden: !this.store.get().hudHidden });
+  }
+
+  async enableMidi(): Promise<void> {
+    try {
+      await this.midi.requestAccess();
+      this.midi.onMessage = (status, data) => this.worker?.postMessage({ type: 'midi', status, data });
+      const state = this.store.get();
+      const { inputs, outputs } = this.midi.list();
+      this.store.set({
+        midi: {
+          ...state.midi,
+          enabled: true,
+          inputs: inputs.map((i) => ({ id: i.id, name: i.name ?? i.id })),
+          outputs: outputs.map((o) => ({ id: o.id, name: o.name ?? o.id })),
+        },
+      });
+      this.midi.selectInput(state.midi.inputId);
+      this.midi.selectOutput(state.midi.outputId);
+    } catch (err) {
+      this.store.set({ error: String(err) });
+    }
+  }
+
+  selectMidiInput(id: string | null): void {
+    this.midi.selectInput(id);
+    const midi = this.store.get().midi;
+    this.store.set({ midi: { ...midi, inputId: id } });
+    this.persist();
+  }
+
+  selectMidiOutput(id: string | null): void {
+    this.midi.selectOutput(id);
+    const midi = this.store.get().midi;
+    this.store.set({ midi: { ...midi, outputId: id } });
+    this.persist();
+  }
+
+  setBridgeUrl(url: string): void {
+    this.bridgeUrl = url;
+    const bridge = this.store.get().bridge;
+    this.store.set({ bridge: { ...bridge, url } });
+    this.persist();
+  }
+
+  connectBridge(): void {
+    this.disconnectBridge();
+    try {
+      const ws = new WebSocket(this.bridgeUrl);
+      this.bridge = ws;
+      ws.onopen = () => this.store.set({ bridge: { url: this.bridgeUrl, connected: true } });
+      ws.onclose = () => this.store.set({ bridge: { url: this.bridgeUrl, connected: false } });
+      ws.onerror = () => this.store.set({ bridge: { url: this.bridgeUrl, connected: false } });
+    } catch {
+      this.store.set({ bridge: { url: this.bridgeUrl, connected: false } });
+    }
+  }
+
+  disconnectBridge(): void {
+    if (this.bridge) {
+      this.bridge.close();
+      this.bridge = null;
+    }
+    this.store.set({ bridge: { url: this.bridgeUrl, connected: false } });
+  }
+
+  dispose(): void {
+    this.flushPersist();
+    this.previewLayer?.destroy();
+    void this.capture.destroy();
+    this.worker?.terminate();
+    this.channel.close();
+    this.local.close();
+    if (this.previewTimer !== null) window.clearInterval(this.previewTimer);
+    this.disconnectBridge();
+  }
+
+  private onWorkerMessage(msg: WorkerToControl): void {
+    switch (msg.type) {
+      case 'grid':
+        this.lastGrid = msg;
+        this.channel.post({ ...msg, t: 'grid' });
+        this.local.post({ ...msg, t: 'grid' });
+        this.queueState({ grid: msg });
+        this.sendBridge({
+          t: 'beat',
+          leadMs: Math.round((msg.beatWall - performance.now() / 1000) * 1000),
+          beatIndex: msg.beatIndex,
+          barIndex: msg.barIndex,
+          downbeat: msg.downbeat,
+          bpm: msg.bpm,
+          meter: msg.meter,
+        });
+        break;
+      case 'env':
+        this.lastEnv = msg;
+        this.channel.post({ ...msg, t: 'env' });
+        this.local.post({ ...msg, t: 'env' });
+        this.queueState({ env: msg });
+        if (performance.now() - this.lastBridgeEnv >= 20) {
+          this.lastBridgeEnv = performance.now();
+          this.sendBridge({ t: 'env', kick: msg.kick, snare: msg.snare, mid: msg.mid, air: msg.air });
+        }
+        break;
+      case 'mod':
+        this.lastMod = msg;
+        this.channel.post({ ...msg, t: 'mod' });
+        this.local.post({ ...msg, t: 'mod' });
+        this.queueState({ mod: msg });
+        this.sendBridge({ t: 'mod', state: msg.state, tension: msg.tension });
+        break;
+      case 'cue':
+        if (msg.cue.kind === 'sting' && msg.cue.trigger === 'predrop') {
+          // One bar ahead of the predicted drop.
+          this.store.set({ predictedDropAt: msg.at + msg.cue.period * msg.cue.meter });
+        }
+        this.channel.post({ ...msg, t: 'cue' });
+        this.local.post({ ...msg, t: 'cue' });
+        this.sendBridge(this.cueForBridge(msg));
+        break;
+      case 'midi':
+        // Scheduled by the worker a little ahead: the port sends it on time.
+        this.midi.send(msg.bytes, msg.at !== undefined ? msg.at * 1000 : undefined);
+        break;
+      case 'stat':
+        this.queueState({ stat: msg, ready: msg.ready });
+        break;
+      case 'progress':
+        this.queueState({ progress: msg.value });
+        break;
+      case 'error':
+        this.store.set({ error: msg.message });
+        break;
+      default:
+        break;
+    }
+  }
+
+  private cueForBridge(msg: CueMsg): Record<string, unknown> {
+    const cue = msg.cue;
+    // Not exhaustive on purpose: a cue kind core adds later goes out by name.
+    let detail = '';
+    if (cue.kind === 'cut') detail = cue.sceneId;
+    else if (cue.kind === 'strobe') detail = `${cue.on ? 'on' : 'off'}:${cue.subdivision}:${cue.maxHz.toFixed(2)}`;
+    else if (cue.kind === 'flash') detail = cue.amp.toFixed(2);
+    else if (cue.kind === 'blackout') detail = cue.on ? 'on' : 'off';
+    else if (cue.kind === 'sting') detail = cue.trigger;
+    return {
+      t: 'cue',
+      leadMs: Math.round((msg.at - performance.now() / 1000) * 1000),
+      name: String((cue as { kind: string }).kind).slice(0, 64),
+      detail: detail.slice(0, 256),
+    };
+  }
+
+  private sendBridge(payload: Record<string, unknown>): void {
+    if (this.bridge && this.bridge.readyState === WebSocket.OPEN) {
+      this.bridge.send(JSON.stringify(payload));
+    }
+  }
+
+  private onChannelMessage(msg: ChannelMessage): void {
+    switch (msg.t) {
+      case 'hello':
+        this.channel.post(this.snapshot());
+        break;
+      case 'ready':
+        this.outputSeenAt = performance.now();
+        this.store.set({ output: { ...this.store.get().output, open: true, connected: true } });
+        this.channel.post(this.snapshot());
+        break;
+      case 'ping':
+        this.channel.post({ t: 'pong', t1: msg.t1, t2: performance.now(), timeOrigin: performance.timeOrigin });
+        break;
+      case 'fps': {
+        this.outputSeenAt = performance.now();
+        const output = this.store.get().output;
+        const webgl = msg.ok !== false;
+        if (!output.open || !output.connected || output.fps !== msg.value || output.webgl !== webgl) {
+          this.store.set({ output: { open: true, connected: true, fps: msg.value, webgl } });
+        }
+        this.outputFailed = Array.isArray(msg.failed) ? msg.failed.filter((id) => typeof id === 'string') : [];
+        this.publishFailed();
+        break;
+      }
+      case 'bye':
+        this.outputGone();
+        break;
+      default:
+        break;
+    }
+  }
+
+  private snapshot(): ChannelMessage {
+    const state = this.store.get();
+    const visual = this.preview.visual;
+    const mod: ModMsg =
+      this.lastMod ?? {
+        type: 'mod',
+        state: 'GROOVE',
+        tension: 0,
+        zoom: 1,
+        contrast: 1,
+        saturation: 1,
+        bloom: 0.7,
+        palette: NEUTRAL_PALETTE,
+      };
+    const env: EnvMsg =
+      this.lastEnv ?? { type: 'env', wallTime: 0, kick: 0, snare: 0, mid: 0, air: 0, energy: 0 };
+    return {
+      t: 'snapshot',
+      timeOrigin: performance.timeOrigin,
+      stings: state.stings,
+      stingCounts: this.previewLayer?.counts ?? {},
+      grid: this.lastGrid,
+      mod,
+      env,
+      scenes: state.scenes,
+      settings: OUTPUT_SETTINGS(state.settings),
+      visual,
+    };
+  }
+
+  private applyToPreview(msg: ChannelMessage): void {
+    switch (msg.t) {
+      case 'grid':
+        this.preview.onGrid(msg);
+        break;
+      case 'env':
+        this.preview.onEnv(msg);
+        break;
+      case 'mod':
+        this.preview.onMod(msg);
+        break;
+      case 'cue':
+        this.preview.onCue(msg);
+        break;
+      case 'stingFire':
+        this.previewLayer?.fire(msg.id, msg.at, msg.period, msg.meter);
+        break;
+      default:
+        break;
+    }
+  }
+
+  private startPreviewLoop(): void {
+    if (this.previewTimer !== null) return;
+    this.previewTimer = window.setInterval(() => {
+      if (++this.previewTicks % 30 === 0) {
+        this.watchOutput();
+        this.previewFailed = this.previewRenderer?.failedScenes ?? [];
+        this.publishFailed();
+      }
+      if (document.visibilityState !== 'visible') return;
+      if (!this.previewRenderer) return;
+      // The same frame drives the picture and the stings above it, as in the
+      // output window.
+      const frame = this.preview.frame();
+      this.previewLayer?.update(frame);
+      this.previewRenderer.render(frame, this.store.get().scenes);
+    }, 33);
+  }
+
+  private pushSettings(): void {
+    const settings = this.store.get().settings;
+    this.worker?.postMessage({ type: 'settings', ...settings });
+    this.channel.post({ t: 'settings', ...OUTPUT_SETTINGS(settings) });
+    this.preview.onSettings(OUTPUT_SETTINGS(settings));
+  }
+
+  private sendCatalog(): void {
+    const scenes = this.store.get().scenes.filter((s) => s.enabled);
+    this.worker?.postMessage({
+      type: 'catalog',
+      scenes: scenes.map((s) => ({ id: s.id, tags: s.tags })),
+    });
+  }
+
+  /**
+   * Rebuild the scene list from the built-ins and the imports. Slider values
+   * the user set are laid over the scenes' own defaults, so toggling or adding
+   * a scene never resets a slider.
+   */
+  private refreshScenes(): void {
+    const state = this.store.get();
+    const all = [...BUILT_IN_SCENES, ...state.customScenes];
+    const scenes: SceneSpec[] = all.map((scene) =>
+      withSavedParams({ ...scene, enabled: state.sceneEnabled[scene.id] ?? true }, this.sceneParams[scene.id]),
+    );
+    this.store.set({ scenes });
+    this.preview.onScenes(scenes);
+    this.previewRenderer?.prepare(scenes);
+    this.channel.post({ t: 'scenes', scenes });
+    this.sendCatalog();
+  }
+
+  private queueState(patch: Partial<AppState>): void {
+    this.pending = { ...this.pending, ...patch };
+    if (this.pendingTimer !== null) return;
+    this.pendingTimer = window.setTimeout(() => {
+      this.pendingTimer = null;
+      const next = this.pending;
+      this.pending = {};
+      this.store.set(next);
+    }, 100);
+  }
+
+  /** Save soon: sliders call this many times a second. */
+  private persist(): void {
+    if (this.persistTimer !== null) return;
+    this.persistTimer = window.setTimeout(() => this.flushPersist(), PERSIST_DELAY_MS);
+  }
+
+  private flushPersist(): void {
+    if (this.persistTimer === null) return;
+    window.clearTimeout(this.persistTimer);
+    this.persistTimer = null;
+    const state = this.store.get();
+    const saved = savePersisted({
+      v: 2,
+      settings: state.settings,
+      monitorAudio: state.monitorAudio,
+      midiInDeviceId: state.midi.inputId,
+      midiOutDeviceId: state.midi.outputId,
+      bridgeUrl: this.bridgeUrl,
+      customScenes: state.customScenes,
+      sceneEnabled: state.sceneEnabled,
+      sceneParams: this.sceneParams,
+      stings: storedStings(state.stings),
+    });
+    if (!saved) {
+      this.store.set({
+        error: 'Settings could not be saved (browser storage is full or disabled). They apply until this page is closed.',
+      });
+    }
+  }
+}

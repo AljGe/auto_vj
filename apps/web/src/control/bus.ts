@@ -1,0 +1,100 @@
+import type { CueMsg, EnvMsg, GridMsg, ModMsg } from '@autovj/core';
+import type { SceneSpec, VisualRestore } from '@autovj/visuals';
+import type { StingCounts } from '../stings/timing';
+import type { StingDef } from '../stings/types';
+
+/** Channel protocol between the control window and the output window. */
+
+export interface OutputSettings {
+  renderScale: number;
+  calibrationFlash: boolean;
+  visualOffsetMs: number;
+}
+
+export type ChannelMessage =
+  | (GridMsg & { t: 'grid' })
+  | (EnvMsg & { t: 'env' })
+  | (ModMsg & { t: 'mod' })
+  | (CueMsg & { t: 'cue' })
+  | { t: 'scenes'; scenes: SceneSpec[] }
+  /** One slider moved: `index` is the position in the scene's `params`. */
+  | { t: 'sceneParam'; id: string; index: number; value: number }
+  | (OutputSettings & { t: 'settings' })
+  /** The whole sting list (import, delete, start-up). */
+  | { t: 'stings'; stings: StingDef[] }
+  /** Fields of one sting changed; never carries the SVG. */
+  | { t: 'stingPatch'; id: string; patch: Partial<Omit<StingDef, 'id' | 'svg' | 'builtin'>> }
+  /** Manual trigger: play sting `id` at control-wall time `at` (visual offset included). */
+  | { t: 'stingFire'; id: string; at: number; period: number; meter: number }
+  | {
+      t: 'snapshot';
+      /** The control page's performance.timeOrigin: the shared clock reference. */
+      timeOrigin: number;
+      grid: GridMsg | null;
+      mod: ModMsg;
+      env: EnvMsg;
+      scenes: SceneSpec[];
+      settings: OutputSettings;
+      visual: VisualRestore;
+      stings: StingDef[];
+      stingCounts: StingCounts;
+    }
+  | { t: 'ping'; t1: number }
+  | { t: 'pong'; t1: number; t2: number; timeOrigin: number }
+  | { t: 'hello' }
+  | { t: 'ready' }
+  /** Output status, once a second: frame rate, WebGL health, scenes whose shader failed. */
+  | { t: 'fps'; value: number; ok?: boolean; failed?: string[] }
+  /** The output window is closing. */
+  | { t: 'bye' }
+  | { t: 'shutdown' };
+
+export interface Bus {
+  post(msg: ChannelMessage): void;
+  onMessage(cb: (msg: ChannelMessage) => void): () => void;
+  close(): void;
+}
+
+export class LocalBus implements Bus {
+  private readonly listeners = new Set<(msg: ChannelMessage) => void>();
+
+  post(msg: ChannelMessage): void {
+    for (const listener of this.listeners) listener(msg);
+  }
+
+  onMessage(cb: (msg: ChannelMessage) => void): () => void {
+    this.listeners.add(cb);
+    return () => this.listeners.delete(cb);
+  }
+
+  close(): void {
+    this.listeners.clear();
+  }
+}
+
+export class ChannelBus implements Bus {
+  private readonly channel: BroadcastChannel;
+  private readonly listeners = new Set<(msg: ChannelMessage) => void>();
+  private readonly handle = (event: MessageEvent<ChannelMessage>): void => {
+    for (const listener of this.listeners) listener(event.data);
+  };
+
+  constructor(name = 'autovj') {
+    this.channel = new BroadcastChannel(name);
+    this.channel.onmessage = this.handle;
+  }
+
+  post(msg: ChannelMessage): void {
+    this.channel.postMessage(msg);
+  }
+
+  onMessage(cb: (msg: ChannelMessage) => void): () => void {
+    this.listeners.add(cb);
+    return () => this.listeners.delete(cb);
+  }
+
+  close(): void {
+    this.listeners.clear();
+    this.channel.close();
+  }
+}
