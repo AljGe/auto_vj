@@ -1,0 +1,501 @@
+{
+ "name": "beat_this_live",
+ "file": "beat_this_live.onnx",
+ "sha256": "a620448bcd9e108fa481251e4aca44a9ed9efeb25fa23b94549395f12979a78e",
+ "bytes": 8626883,
+ "fps": 50,
+ "sampleRate": 22050,
+ "nFft": 1024,
+ "hop": 441,
+ "nMels": 128,
+ "labelShift": 1,
+ "lookahead": 1,
+ "cacheFrames": 512,
+ "beatThreshold": 1,
+ "downbeatThreshold": 1,
+ "beatCooldownFrames": 5,
+ "downbeatCooldownFrames": 10,
+ "inputs": [
+  {
+   "name": "spect",
+   "dtype": "float32",
+   "dims": [
+    1,
+    1,
+    128
+   ]
+  },
+  {
+   "name": "frame_idx",
+   "dtype": "int64",
+   "dims": [
+    1
+   ]
+  },
+  {
+   "name": "cache_len",
+   "dtype": "int64",
+   "dims": [
+    1
+   ]
+  },
+  {
+   "name": "slot",
+   "dtype": "int64",
+   "dims": [
+    1
+   ]
+  },
+  {
+   "name": "conv_stem",
+   "dtype": "float32",
+   "dims": [
+    1,
+    1,
+    128,
+    2
+   ]
+  },
+  {
+   "name": "conv_0",
+   "dtype": "float32",
+   "dims": [
+    1,
+    32,
+    32,
+    2
+   ]
+  },
+  {
+   "name": "conv_1",
+   "dtype": "float32",
+   "dims": [
+    1,
+    64,
+    16,
+    2
+   ]
+  },
+  {
+   "name": "conv_2",
+   "dtype": "float32",
+   "dims": [
+    1,
+    128,
+    8,
+    2
+   ]
+  },
+  {
+   "name": "k0",
+   "dtype": "float32",
+   "dims": [
+    32,
+    1,
+    512,
+    32
+   ]
+  },
+  {
+   "name": "v0",
+   "dtype": "float32",
+   "dims": [
+    32,
+    1,
+    512,
+    32
+   ]
+  },
+  {
+   "name": "k1",
+   "dtype": "float32",
+   "dims": [
+    16,
+    2,
+    512,
+    32
+   ]
+  },
+  {
+   "name": "v1",
+   "dtype": "float32",
+   "dims": [
+    16,
+    2,
+    512,
+    32
+   ]
+  },
+  {
+   "name": "k2",
+   "dtype": "float32",
+   "dims": [
+    8,
+    4,
+    512,
+    32
+   ]
+  },
+  {
+   "name": "v2",
+   "dtype": "float32",
+   "dims": [
+    8,
+    4,
+    512,
+    32
+   ]
+  },
+  {
+   "name": "k3",
+   "dtype": "float32",
+   "dims": [
+    1,
+    4,
+    512,
+    32
+   ]
+  },
+  {
+   "name": "v3",
+   "dtype": "float32",
+   "dims": [
+    1,
+    4,
+    512,
+    32
+   ]
+  },
+  {
+   "name": "k4",
+   "dtype": "float32",
+   "dims": [
+    1,
+    4,
+    512,
+    32
+   ]
+  },
+  {
+   "name": "v4",
+   "dtype": "float32",
+   "dims": [
+    1,
+    4,
+    512,
+    32
+   ]
+  },
+  {
+   "name": "k5",
+   "dtype": "float32",
+   "dims": [
+    1,
+    4,
+    512,
+    32
+   ]
+  },
+  {
+   "name": "v5",
+   "dtype": "float32",
+   "dims": [
+    1,
+    4,
+    512,
+    32
+   ]
+  },
+  {
+   "name": "k6",
+   "dtype": "float32",
+   "dims": [
+    1,
+    4,
+    512,
+    32
+   ]
+  },
+  {
+   "name": "v6",
+   "dtype": "float32",
+   "dims": [
+    1,
+    4,
+    512,
+    32
+   ]
+  },
+  {
+   "name": "k7",
+   "dtype": "float32",
+   "dims": [
+    1,
+    4,
+    512,
+    32
+   ]
+  },
+  {
+   "name": "v7",
+   "dtype": "float32",
+   "dims": [
+    1,
+    4,
+    512,
+    32
+   ]
+  },
+  {
+   "name": "k8",
+   "dtype": "float32",
+   "dims": [
+    1,
+    4,
+    512,
+    32
+   ]
+  },
+  {
+   "name": "v8",
+   "dtype": "float32",
+   "dims": [
+    1,
+    4,
+    512,
+    32
+   ]
+  }
+ ],
+ "outputs": [
+  {
+   "name": "logits",
+   "dtype": "float32",
+   "dims": [
+    1,
+    1,
+    2
+   ]
+  },
+  {
+   "name": "cache_conv_stem",
+   "dtype": "float32",
+   "dims": [
+    1,
+    1,
+    128,
+    2
+   ]
+  },
+  {
+   "name": "cache_conv_0",
+   "dtype": "float32",
+   "dims": [
+    1,
+    32,
+    32,
+    2
+   ]
+  },
+  {
+   "name": "cache_conv_1",
+   "dtype": "float32",
+   "dims": [
+    1,
+    64,
+    16,
+    2
+   ]
+  },
+  {
+   "name": "cache_conv_2",
+   "dtype": "float32",
+   "dims": [
+    1,
+    128,
+    8,
+    2
+   ]
+  },
+  {
+   "name": "new_k0",
+   "dtype": "float32",
+   "dims": [
+    32,
+    1,
+    1,
+    32
+   ]
+  },
+  {
+   "name": "new_v0",
+   "dtype": "float32",
+   "dims": [
+    32,
+    1,
+    1,
+    32
+   ]
+  },
+  {
+   "name": "new_k1",
+   "dtype": "float32",
+   "dims": [
+    16,
+    2,
+    1,
+    32
+   ]
+  },
+  {
+   "name": "new_v1",
+   "dtype": "float32",
+   "dims": [
+    16,
+    2,
+    1,
+    32
+   ]
+  },
+  {
+   "name": "new_k2",
+   "dtype": "float32",
+   "dims": [
+    8,
+    4,
+    1,
+    32
+   ]
+  },
+  {
+   "name": "new_v2",
+   "dtype": "float32",
+   "dims": [
+    8,
+    4,
+    1,
+    32
+   ]
+  },
+  {
+   "name": "new_k3",
+   "dtype": "float32",
+   "dims": [
+    1,
+    4,
+    1,
+    32
+   ]
+  },
+  {
+   "name": "new_v3",
+   "dtype": "float32",
+   "dims": [
+    1,
+    4,
+    1,
+    32
+   ]
+  },
+  {
+   "name": "new_k4",
+   "dtype": "float32",
+   "dims": [
+    1,
+    4,
+    1,
+    32
+   ]
+  },
+  {
+   "name": "new_v4",
+   "dtype": "float32",
+   "dims": [
+    1,
+    4,
+    1,
+    32
+   ]
+  },
+  {
+   "name": "new_k5",
+   "dtype": "float32",
+   "dims": [
+    1,
+    4,
+    1,
+    32
+   ]
+  },
+  {
+   "name": "new_v5",
+   "dtype": "float32",
+   "dims": [
+    1,
+    4,
+    1,
+    32
+   ]
+  },
+  {
+   "name": "new_k6",
+   "dtype": "float32",
+   "dims": [
+    1,
+    4,
+    1,
+    32
+   ]
+  },
+  {
+   "name": "new_v6",
+   "dtype": "float32",
+   "dims": [
+    1,
+    4,
+    1,
+    32
+   ]
+  },
+  {
+   "name": "new_k7",
+   "dtype": "float32",
+   "dims": [
+    1,
+    4,
+    1,
+    32
+   ]
+  },
+  {
+   "name": "new_v7",
+   "dtype": "float32",
+   "dims": [
+    1,
+    4,
+    1,
+    32
+   ]
+  },
+  {
+   "name": "new_k8",
+   "dtype": "float32",
+   "dims": [
+    1,
+    4,
+    1,
+    32
+   ]
+  },
+  {
+   "name": "new_v8",
+   "dtype": "float32",
+   "dims": [
+    1,
+    4,
+    1,
+    32
+   ]
+  }
+ ]
+}

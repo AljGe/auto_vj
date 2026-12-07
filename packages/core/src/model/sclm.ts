@@ -16,6 +16,8 @@ export interface SclmEvent {
   /** Seconds from stream start. */
   time: number;
   downbeat: boolean;
+  /** Highest downbeat logit in the peak window: the beat's downbeat evidence. */
+  downbeatLogit: number;
 }
 
 export class ShiftedCausalLocalMax {
@@ -53,7 +55,7 @@ export class ShiftedCausalLocalMax {
       downbeat = true;
       this.lastDown = t;
     }
-    return { labelFrame, time, downbeat };
+    return { labelFrame, time, downbeat, downbeatLogit: maxD };
   }
 
   reset(): void {

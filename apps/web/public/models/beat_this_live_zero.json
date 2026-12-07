@@ -1,8 +1,8 @@
 {
  "name": "beat_this_live_zero",
  "file": "beat_this_live_zero.onnx",
- "sha256": "12e3802cb62992dfaccf15d4151c24df2551d9f4345c6764a8870c023b07b7c4",
- "bytes": 8576597,
+ "sha256": "9d6d78b5592602c7bc226d2b17af6b3c28033ea3f7388b5768eb499d2c796ba9",
+ "bytes": 8622787,
  "fps": 50,
  "sampleRate": 22050,
  "nFft": 1024,
@@ -34,6 +34,13 @@
   },
   {
    "name": "cache_len",
+   "dtype": "int64",
+   "dims": [
+    1
+   ]
+  },
+  {
+   "name": "slot",
    "dtype": "int64",
    "dims": [
     1
@@ -311,182 +318,182 @@
    ]
   },
   {
-   "name": "cache_k0",
+   "name": "new_k0",
    "dtype": "float32",
    "dims": [
     32,
     1,
-    256,
+    1,
     32
    ]
   },
   {
-   "name": "cache_v0",
+   "name": "new_v0",
    "dtype": "float32",
    "dims": [
     32,
     1,
-    256,
+    1,
     32
    ]
   },
   {
-   "name": "cache_k1",
+   "name": "new_k1",
    "dtype": "float32",
    "dims": [
     16,
     2,
-    256,
+    1,
     32
    ]
   },
   {
-   "name": "cache_v1",
+   "name": "new_v1",
    "dtype": "float32",
    "dims": [
     16,
     2,
-    256,
+    1,
     32
    ]
   },
   {
-   "name": "cache_k2",
+   "name": "new_k2",
    "dtype": "float32",
    "dims": [
     8,
     4,
-    256,
+    1,
     32
    ]
   },
   {
-   "name": "cache_v2",
+   "name": "new_v2",
    "dtype": "float32",
    "dims": [
     8,
     4,
-    256,
+    1,
     32
    ]
   },
   {
-   "name": "cache_k3",
+   "name": "new_k3",
    "dtype": "float32",
    "dims": [
     1,
     4,
-    256,
+    1,
     32
    ]
   },
   {
-   "name": "cache_v3",
+   "name": "new_v3",
    "dtype": "float32",
    "dims": [
     1,
     4,
-    256,
+    1,
     32
    ]
   },
   {
-   "name": "cache_k4",
+   "name": "new_k4",
    "dtype": "float32",
    "dims": [
     1,
     4,
-    256,
+    1,
     32
    ]
   },
   {
-   "name": "cache_v4",
+   "name": "new_v4",
    "dtype": "float32",
    "dims": [
     1,
     4,
-    256,
+    1,
     32
    ]
   },
   {
-   "name": "cache_k5",
+   "name": "new_k5",
    "dtype": "float32",
    "dims": [
     1,
     4,
-    256,
+    1,
     32
    ]
   },
   {
-   "name": "cache_v5",
+   "name": "new_v5",
    "dtype": "float32",
    "dims": [
     1,
     4,
-    256,
+    1,
     32
    ]
   },
   {
-   "name": "cache_k6",
+   "name": "new_k6",
    "dtype": "float32",
    "dims": [
     1,
     4,
-    256,
+    1,
     32
    ]
   },
   {
-   "name": "cache_v6",
+   "name": "new_v6",
    "dtype": "float32",
    "dims": [
     1,
     4,
-    256,
+    1,
     32
    ]
   },
   {
-   "name": "cache_k7",
+   "name": "new_k7",
    "dtype": "float32",
    "dims": [
     1,
     4,
-    256,
+    1,
     32
    ]
   },
   {
-   "name": "cache_v7",
+   "name": "new_v7",
    "dtype": "float32",
    "dims": [
     1,
     4,
-    256,
+    1,
     32
    ]
   },
   {
-   "name": "cache_k8",
+   "name": "new_k8",
    "dtype": "float32",
    "dims": [
     1,
     4,
-    256,
+    1,
     32
    ]
   },
   {
-   "name": "cache_v8",
+   "name": "new_v8",
    "dtype": "float32",
    "dims": [
     1,
     4,
-    256,
+    1,
     32
    ]
   }

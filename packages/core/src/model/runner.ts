@@ -1,13 +1,34 @@
-/** Cached-step model runner over a structural ONNX Runtime backend. */
+/**
+ * Cached-step model runner over a structural ONNX Runtime backend. The nine KV
+ * caches are rings the graph only reads: each step returns this frame's rows
+ * and the runner writes them into one slot, in place (host arrays) or through
+ * the backend's `device` hooks (rings left on the GPU). The small convolution
+ * caches are fed back whole.
+ */
 
 export interface OrtTensorLike {
   data: Float32Array;
   dims: readonly number[];
 }
 
+/** KV rings kept on a device (WebGPU): the backend allocates them and writes rows into them. */
+export interface DeviceRings {
+  /** A zeroed float32 tensor of `dims` on the device. */
+  create(dims: number[]): unknown;
+  /**
+   * Copy `rows` ([groups, rowFloats] contiguous) into slot `slot` of `ring`
+   * ([groups, frames, rowFloats]), ordered after the run that produced them.
+   */
+  writeRows(ring: unknown, rows: unknown, slot: number, groups: number, frames: number, rowFloats: number): void;
+}
+
 export interface OrtBackend {
   run(feeds: Record<string, unknown>): Promise<Record<string, OrtTensorLike>>;
   tensor(type: 'float32' | 'int64', data: Float32Array | BigInt64Array, dims: number[]): unknown;
+  /** Keep the caches on the device; returned caches are fed back as they are. */
+  device?: DeviceRings;
+  /** Free a tensor this runner no longer needs (device memory). */
+  release?(tensor: unknown): void;
 }
 
 export interface ModelManifest {
@@ -31,11 +52,8 @@ export interface ModelManifest {
   outputs: { name: string; dtype: string; dims: number[] }[];
 }
 
-export const CACHE_INPUTS = [
-  'conv_stem',
-  'conv_0',
-  'conv_1',
-  'conv_2',
+export const CONV_INPUTS = ['conv_stem', 'conv_0', 'conv_1', 'conv_2'] as const;
+export const KV_INPUTS = [
   'k0',
   'v0',
   'k1',
@@ -55,6 +73,7 @@ export const CACHE_INPUTS = [
   'k8',
   'v8',
 ] as const;
+export const CACHE_INPUTS = [...CONV_INPUTS, ...KV_INPUTS] as const;
 
 /** What the pipeline needs from a streaming beat model. */
 export interface BeatStepper {
@@ -63,55 +82,155 @@ export interface BeatStepper {
   reset(): void;
 }
 
+interface Ring {
+  /** Host copy (null when the ring lives on the device). */
+  data: Float32Array | null;
+  tensor: unknown;
+  /** dims[0] * dims[1]: rows written per step. */
+  groups: number;
+  rowFloats: number;
+}
+
+interface State {
+  conv: Map<string, unknown>;
+  rings: Map<string, Ring>;
+}
+
 export class BeatModelStep implements BeatStepper {
-  private readonly caches = new Map<string, Float32Array>();
+  private state: State;
   private readonly dims = new Map<string, number[]>();
-  private cacheLen = 0;
+  private readonly frames: number;
+  /** Steps since the last reset. */
+  private steps = 0;
   private generation = 0;
+  private inFlight = false;
 
   constructor(
     private readonly backend: OrtBackend,
     private readonly manifest: ModelManifest,
   ) {
     const inputs = new Map(manifest.inputs.map((i) => [i.name, i]));
+    const outputs = new Set(manifest.outputs?.map((o) => o.name) ?? KV_INPUTS.map((n) => `new_${n}`));
+    if (!inputs.has('slot') || !outputs.has('new_k0')) {
+      throw new Error(`BeatModelStep: ${manifest.name ?? 'model'} has sliding-window caches; re-export it with pnpm model:export`);
+    }
     for (const name of CACHE_INPUTS) {
       const spec = inputs.get(name);
       if (!spec) throw new Error(`BeatModelStep: manifest has no input "${name}"`);
-      const count = spec.dims.reduce((a, b) => a * b, 1);
-      this.caches.set(name, new Float32Array(count));
       this.dims.set(name, spec.dims.slice());
     }
+    this.frames = manifest.cacheFrames;
+    this.state = this.freshState();
   }
 
   /** Feed one log-mel frame; returns [beat sum logit, downbeat logit]. */
   async step(frame: Float32Array, frameIdx: number): Promise<[number, number]> {
+    const slot = this.steps % this.frames;
     const feeds: Record<string, unknown> = {
       spect: this.backend.tensor('float32', frame, [1, 1, this.manifest.nMels]),
       frame_idx: this.backend.tensor('int64', BigInt64Array.from([BigInt(frameIdx)]), [1]),
-      cache_len: this.backend.tensor('int64', BigInt64Array.from([BigInt(this.cacheLen)]), [1]),
+      cache_len: this.backend.tensor('int64', BigInt64Array.from([BigInt(Math.min(this.steps, this.frames))]), [1]),
+      slot: this.backend.tensor('int64', BigInt64Array.from([BigInt(slot)]), [1]),
     };
-    for (const name of CACHE_INPUTS) {
-      feeds[name] = this.backend.tensor('float32', this.caches.get(name)!, this.dims.get(name)!);
-    }
+    const used = this.state;
+    for (const name of CONV_INPUTS) feeds[name] = used.conv.get(name);
+    for (const name of KV_INPUTS) feeds[name] = used.rings.get(name)!.tensor;
     const generation = this.generation;
-    const out = await this.backend.run(feeds);
-    const logits = out['logits'].data;
-    // A reset during the run owns the caches now; this result is stale.
-    if (generation !== this.generation) return [logits[0], logits[1]];
-    for (const name of CACHE_INPUTS) {
-      const next = out[`cache_${name}`];
-      if (!next) throw new Error(`BeatModelStep: model returned no "cache_${name}"`);
-      this.caches.set(name, next.data);
+    this.inFlight = true;
+    let out: Record<string, OrtTensorLike>;
+    try {
+      out = await this.backend.run(feeds);
+    } finally {
+      this.inFlight = false;
     }
-    this.cacheLen = Math.min(this.cacheLen + 1, this.manifest.cacheFrames);
-    return [logits[0], logits[1]];
+    const logits = out['logits'].data;
+    const result: [number, number] = [logits[0], logits[1]];
+    // A reset during the run owns fresh caches now; this result is stale.
+    if (generation !== this.generation) {
+      this.releaseState(used);
+      for (const name of CACHE_INPUTS) this.release(out[name.startsWith('conv') ? `cache_${name}` : `new_${name}`]);
+      return result;
+    }
+    const device = this.backend.device;
+    for (const name of KV_INPUTS) {
+      const rows = out[`new_${name}`];
+      if (!rows) throw new Error(`BeatModelStep: model returned no "new_${name}"`);
+      const ring = used.rings.get(name)!;
+      if (device) {
+        device.writeRows(ring.tensor, rows, slot, ring.groups, this.frames, ring.rowFloats);
+        this.release(rows);
+      } else {
+        writeRows(ring.data!, rows.data, slot, ring.groups, this.frames, ring.rowFloats);
+      }
+    }
+    for (const name of CONV_INPUTS) {
+      const t = out[`cache_${name}`];
+      if (!t) throw new Error(`BeatModelStep: model returned no "cache_${name}"`);
+      const old = used.conv.get(name);
+      used.conv.set(name, device ? t : this.backend.tensor('float32', t.data, this.dims.get(name)!));
+      this.release(old);
+    }
+    this.steps++;
+    return result;
   }
 
   /** Safe while a step is in flight: that step no longer touches the caches. */
   reset(): void {
     this.generation++;
-    // Fresh arrays rather than fill(0): a run in flight may still read the old ones.
-    for (const [name, data] of this.caches) this.caches.set(name, new Float32Array(data.length));
-    this.cacheLen = 0;
+    // Fresh state: a run in flight may still read the old one (and frees it when it ends).
+    if (!this.inFlight) this.releaseState(this.state);
+    this.state = this.freshState();
+    this.steps = 0;
   }
+
+  private freshState(): State {
+    const conv = new Map<string, unknown>();
+    for (const name of CONV_INPUTS) {
+      const dims = this.dims.get(name)!;
+      conv.set(name, this.backend.tensor('float32', new Float32Array(size(dims)), dims));
+    }
+    const rings = new Map<string, Ring>();
+    for (const name of KV_INPUTS) {
+      const dims = this.dims.get(name)!;
+      if (dims.length !== 4 || dims[2] !== this.frames) {
+        throw new Error(`BeatModelStep: cache "${name}" has dims [${dims}], expected [groups, heads, ${this.frames}, d]`);
+      }
+      const ring: Ring = { data: null, tensor: null, groups: dims[0] * dims[1], rowFloats: dims[3] };
+      if (this.backend.device) {
+        ring.tensor = this.backend.device.create(dims);
+      } else {
+        ring.data = new Float32Array(size(dims));
+        ring.tensor = this.backend.tensor('float32', ring.data, dims);
+      }
+      rings.set(name, ring);
+    }
+    return { conv, rings };
+  }
+
+  private release(t: unknown): void {
+    if (t !== undefined && t !== null && this.backend.release) this.backend.release(t);
+  }
+
+  private releaseState(state: State): void {
+    for (const t of state.conv.values()) this.release(t);
+    if (this.backend.device) for (const ring of state.rings.values()) this.release(ring.tensor);
+  }
+}
+
+/** Write `rows` ([groups, rowFloats]) into slot `slot` of a [groups, frames, rowFloats] ring. */
+export function writeRows(
+  ring: Float32Array,
+  rows: Float32Array,
+  slot: number,
+  groups: number,
+  frames: number,
+  rowFloats: number,
+): void {
+  for (let g = 0; g < groups; g++) {
+    ring.set(rows.subarray(g * rowFloats, (g + 1) * rowFloats), (g * frames + slot) * rowFloats);
+  }
+}
+
+function size(dims: readonly number[]): number {
+  return dims.reduce((a, b) => a * b, 1);
 }

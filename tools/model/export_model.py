@@ -1,4 +1,11 @@
-"""Export beat_this_live_zero to a cached-step ONNX graph, with parity gates.
+"""Export a Beat This! Live checkpoint to a cached-step ONNX graph, with parity gates.
+
+    export_model.py [--variant zero|live|large]
+
+``zero`` (the default, shipped) predicts three frames ahead with a 256-frame
+window; ``live`` (512-frame window) and ``large`` (512-wide transformer) are
+more accurate offline but predict one frame ahead, so their beats are announced
+about 40 ms later. The reference fixtures are written for ``zero`` only.
 
 Run order, stopping at the first failed assertion:
  1. checkpoint + upstream source at the pinned commit
@@ -36,15 +43,14 @@ ROOT = HERE.parent.parent
 CACHE = HERE / ".cache"
 UPSTREAM = CACHE / "beat_this_live"
 CKPT = CACHE / "beat_this_live_zero.ckpt"
+NAME = "beat_this_live_zero"
 PUBLIC = ROOT / "apps" / "web" / "public" / "models"
 FIXTURES = ROOT / "tools" / "fixtures"
 REFERENCE = FIXTURES / "reference"
 
 COMMIT = "353065f154b50442b1bddfa5c020a40f0e64c564"
-CKPT_URL = (
-    "https://cloud.cp.jku.at/index.php/s/xe57reQoRJzrw9N/download"
-    "?path=%2F&files=beat_this_live_zero.ckpt"
-)
+CKPT_BASE = "https://cloud.cp.jku.at/index.php/s/xe57reQoRJzrw9N/download?path=%2F&files="
+CKPT_URL = CKPT_BASE + "beat_this_live_zero.ckpt"
 CKPT_BYTES = 25_397_957
 CKPT_SHA256 = "f95ddc8ce271dee67b1e14a883326017dbee95ef270ffb944a2af02733ab2ccd"
 
@@ -56,7 +62,17 @@ N_MELS = 128
 LABEL_SHIFT = 3
 LOOKAHEAD = 1
 CACHE_FRAMES = 256
+TRANSFORMER_DIM = 128
+HEADS = 4
 DTYPES = {1: "float32", 7: "int64"}
+UPSTREAM_KV_CAP = 256
+
+# name -> (checkpoint bytes, sha256, label shift, transformer width, attention window)
+VARIANTS = {
+    "zero": (25_397_957, "f95ddc8ce271dee67b1e14a883326017dbee95ef270ffb944a2af02733ab2ccd", 3, 128, 256),
+    "live": (25_397_957, "0aad60ea50d9758c5501029399f096ae22034af2c6a7d7c5e8642d8498e052db", 1, 128, 512),
+    "large": (243_219_653, "40a1bb746e3e23739a6817d43aa19c68e93ddcab5e5a48cd2afb76920fe40b21", 1, 512, 512),
+}
 
 sys.path.insert(0, str(HERE))
 sys.path.insert(0, str(UPSTREAM))
@@ -66,16 +82,32 @@ from beat_this.model.postprocessor import Postprocessor  # noqa: E402
 from beat_this.model.roformer import CausalConvBlock  # noqa: E402
 from beat_this.preprocessing import LogMelSpect  # noqa: E402
 from rotary_embedding_torch import RotaryEmbedding  # noqa: E402
-from step import StreamingStep, rope  # noqa: E402
+from step import StreamingStep, pair_swap, rope, rope_apply, rope_tables  # noqa: E402
 
 KV_SHAPES = [(32, 1), (16, 2), (8, 4), (1, 4), (1, 4), (1, 4), (1, 4), (1, 4), (1, 4)]
+
+
+def select_variant(variant: str) -> None:
+    """Point the module settings at one checkpoint."""
+    global CKPT, NAME, CKPT_URL, CKPT_BYTES, CKPT_SHA256, LABEL_SHIFT, CACHE_FRAMES, TRANSFORMER_DIM, HEADS, KV_SHAPES
+    size, digest, shift, dim, window = VARIANTS[variant]
+    NAME = "beat_this_live" if variant == "live" else f"beat_this_live_{variant}"
+    CKPT = CACHE / f"{NAME}.ckpt"
+    CKPT_URL = CKPT_BASE + f"{NAME}.ckpt"
+    CKPT_BYTES = size
+    CKPT_SHA256 = digest
+    LABEL_SHIFT = shift
+    CACHE_FRAMES = window
+    TRANSFORMER_DIM = dim
+    HEADS = dim // 32
+    KV_SHAPES = [(32, 1), (16, 2), (8, 4)] + [(1, HEADS)] * 6
 CONV_NAMES = ["conv_stem", "conv_0", "conv_1", "conv_2"]
 KV_NAMES = [f"{p}{i}" for i in range(9) for p in ("k", "v")]
-INPUT_NAMES = ["spect", "frame_idx", "cache_len", *CONV_NAMES, *KV_NAMES]
+INPUT_NAMES = ["spect", "frame_idx", "cache_len", "slot", *CONV_NAMES, *KV_NAMES]
 OUTPUT_NAMES = [
     "logits",
     *[f"cache_{n}" for n in CONV_NAMES],
-    *[f"cache_{n}" for n in KV_NAMES],
+    *[f"new_{n}" for n in KV_NAMES],
 ]
 
 
@@ -116,16 +148,35 @@ def zero_state() -> tuple[list[torch.Tensor], list[torch.Tensor]]:
     return convs, kvs
 
 
+def write_rows(rings, rows, t: int):
+    """The host's half of a step: this frame's KV rows go into slot t % N of each ring."""
+    slot = t % CACHE_FRAMES
+    out = []
+    for ring, row in zip(rings, rows):
+        ring = ring.clone() if isinstance(ring, torch.Tensor) else np.array(ring)
+        ring[:, :, slot, :] = row[:, :, 0, :]
+        out.append(ring)
+    return out
+
+
+def ring_window(ring: torch.Tensor, t: int) -> torch.Tensor:
+    """The last min(t, N) keys a ring holds after t writes, oldest first."""
+    n = min(t, CACHE_FRAMES)
+    order = [(t - n + i) % CACHE_FRAMES for i in range(n)]
+    return ring[:, :, order, :]
+
+
 def run_step(step: StreamingStep, frame: torch.Tensor, k: int, convs, kvs):
     args = [
         frame.view(1, 1, 128),
         torch.tensor([k]),
         torch.tensor([min(k, CACHE_FRAMES)]),
+        torch.tensor([k % CACHE_FRAMES]),
         *convs,
         *kvs,
     ]
     out = step(*args)
-    return out[0].reshape(2), list(out[1:5]), list(out[5:])
+    return out[0].reshape(2), list(out[1:5]), write_rows(kvs, out[5:], k)
 
 
 def set_conv_streaming(model: torch.nn.Module, streaming: bool) -> None:
@@ -151,14 +202,22 @@ def gate_rotary(model: torch.nn.Module) -> float:
     for offset in (0, 1, 7):
         expected = embed.rotate_queries_or_keys(t, offset=offset)
         actual = rope(t, embed.freqs, torch.tensor([offset]))
-        worst = max(worst, float((expected - actual).abs().max()))
+        cos, sin = rope_tables(embed.freqs, torch.tensor([offset]), t.shape[-2])
+        tables = rope_apply(t, cos, sin, pair_swap(t.shape[-1]))
+        worst = max(worst, float((expected - actual).abs().max()), float((expected - tables).abs().max()))
     assert worst < 1e-5, f"rotary parity {worst}"
     print(f"rotary parity max |diff| = {worst:.3e}")
     return worst
 
 
 def gate_step(model: torch.nn.Module, frames: torch.Tensor) -> tuple[float, float, float, list[torch.Tensor]]:
-    """Full-sequence ground truth, then the upstream cached path, then our step."""
+    """Full-sequence ground truth, then the upstream cached path, then our step.
+
+    Upstream's cached path trims its KV caches to 256 frames whatever the
+    model's window, so for the 512-window variants it is compared only over the
+    first 256 frames; the full-sequence model (the trained window) is the gate.
+    """
+    limit = len(frames) if CACHE_FRAMES <= UPSTREAM_KV_CAP else UPSTREAM_KV_CAP
     with torch.no_grad():
         out = model(frames.unsqueeze(0))
         full = torch.stack([out["beat"][0], out["downbeat"][0]], dim=-1)
@@ -183,7 +242,7 @@ def gate_step(model: torch.nn.Module, frames: torch.Tensor) -> tuple[float, floa
             cached_caches.append([t for kv in present for t in kv])
     cached = torch.stack(cached_logits)
 
-    step = StreamingStep(model)
+    step = StreamingStep(model, CACHE_FRAMES, HEADS)
     convs, kvs = zero_state()
     logits: list[torch.Tensor] = []
     cache_diff = 0.0
@@ -191,9 +250,9 @@ def gate_step(model: torch.nn.Module, frames: torch.Tensor) -> tuple[float, floa
         for k in range(len(frames)):
             out2, convs, kvs = run_step(step, frames[k], k, convs, kvs)
             logits.append(out2)
-            for idx in range(18):
+            for idx in range(18 if k < limit else 0):
                 upstream_cache = cached_caches[k][idx]
-                trimmed = kvs[idx][..., CACHE_FRAMES - upstream_cache.shape[2] :, :]
+                trimmed = ring_window(kvs[idx], k + 1)[..., -upstream_cache.shape[2] :, :]
                 cache_diff = max(cache_diff, float((trimmed - upstream_cache).abs().max()))
     ours = torch.stack(logits)
 
@@ -202,22 +261,23 @@ def gate_step(model: torch.nn.Module, frames: torch.Tensor) -> tuple[float, floa
     # paths are fully causal over the same keys and must agree exactly.
     warm = min(CACHE_FRAMES, len(frames))
     full_diff = float((ours[:warm] - full[:warm]).abs().max())
-    cached_diff = float((ours - cached).abs().max())
+    cached_diff = float((ours[:limit] - cached[:limit]).abs().max())
     assert full_diff < 1e-3, f"full-sequence parity {full_diff}"
     assert cached_diff < 1e-3, f"cached-path parity {cached_diff}"
     assert cache_diff < 1e-5, f"cache parity {cache_diff}"
     print(
         f"step parity: full-sequence over {warm} warm-up frames {full_diff:.3e}, "
-        f"cached path over {len(frames)} frames {cached_diff:.3e}, caches {cache_diff:.3e}"
+        f"cached path over {limit} frames {cached_diff:.3e}, caches {cache_diff:.3e}"
     )
     return full_diff, cached_diff, cache_diff, logits
 
 
 def export_onnx(model: torch.nn.Module, frames: torch.Tensor, path: Path) -> torch.Tensor:
-    step = StreamingStep(model).eval()
+    step = StreamingStep(model, CACHE_FRAMES, HEADS).eval()
     convs, kvs = zero_state()
     example = (
         frames[0].view(1, 1, 128),
+        torch.tensor([0]),
         torch.tensor([0]),
         torch.tensor([0]),
         *convs,
@@ -247,6 +307,7 @@ def gate_onnxruntime(step: StreamingStep, frames: torch.Tensor, path: Path) -> f
     session = ort.InferenceSession(str(path), providers=["CPUExecutionProvider"])
     t_convs, t_kvs = zero_state()
     n_convs, n_kvs = zero_state()
+    n_kvs = [t.numpy() for t in n_kvs]
     worst = 0.0
     for k in range(len(frames)):
         expected, t_convs, t_kvs = run_step(step, frames[k], k, t_convs, t_kvs)
@@ -254,13 +315,14 @@ def gate_onnxruntime(step: StreamingStep, frames: torch.Tensor, path: Path) -> f
             frames[k].view(1, 1, 128).numpy(),
             np.array([k], dtype=np.int64),
             np.array([min(k, CACHE_FRAMES)], dtype=np.int64),
+            np.array([k % CACHE_FRAMES], dtype=np.int64),
             *[np.asarray(t) for t in n_convs],
             *[np.asarray(t) for t in n_kvs],
         ]
         res = session.run(None, dict(zip(INPUT_NAMES, args)))
         worst = max(worst, float(np.abs(res[0].reshape(2) - expected.numpy()).max()))
         n_convs = list(res[1:5])
-        n_kvs = list(res[5:])
+        n_kvs = write_rows(n_kvs, res[5:], k)
     assert worst < 1e-3, f"onnxruntime parity {worst}"
     print(f"onnxruntime parity max |diff| = {worst:.3e}")
     return worst
@@ -284,7 +346,7 @@ def write_manifest(path: Path, onnx_path: Path) -> None:
     proto = onnx.load(str(onnx_path))
     data = onnx_path.read_bytes()
     manifest = {
-        "name": "beat_this_live_zero",
+        "name": NAME,
         "file": onnx_path.name,
         "sha256": hashlib.sha256(data).hexdigest(),
         "bytes": len(data),
@@ -316,7 +378,7 @@ def write_manifest(path: Path, onnx_path: Path) -> None:
 def write_reference(model: torch.nn.Module, tracks: list[str]) -> None:
     REFERENCE.mkdir(parents=True, exist_ok=True)
     post = Postprocessor("shifted_causal_local_max")
-    step = StreamingStep(model).eval()
+    step = StreamingStep(model, CACHE_FRAMES, HEADS).eval()
     for name in tracks:
         wav_path = FIXTURES / f"{name}.wav"
         samples, sr = load_wav(wav_path)
@@ -369,6 +431,11 @@ def write_reference(model: torch.nn.Module, tracks: list[str]) -> None:
 
 
 def main() -> None:
+    import argparse
+
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--variant", choices=sorted(VARIANTS), default="zero")
+    select_variant(parser.parse_args().variant)
     torch.set_grad_enabled(False)
     PUBLIC.mkdir(parents=True, exist_ok=True)
     ensure_upstream()
@@ -377,31 +444,33 @@ def main() -> None:
     model, hparams = load_model(str(CKPT), return_hparams=True)
     assert hparams["label_shift"] == -LABEL_SHIFT, hparams["label_shift"]
     assert hparams["fps"] == FPS, hparams["fps"]
-    assert hparams["transformer_dim"] == 128, hparams["transformer_dim"]
-    assert hparams["sw_attention_window_size"] == 256, hparams["sw_attention_window_size"]
+    assert hparams["transformer_dim"] == TRANSFORMER_DIM, hparams["transformer_dim"]
+    assert hparams["sw_attention_window_size"] == CACHE_FRAMES, hparams["sw_attention_window_size"]
 
     gate_rotary(model)
 
     samples, sr = load_wav(FIXTURES / "edm128_22050.wav")
     assert sr == SAMPLE_RATE
     mel = LogMelSpect()(torch.from_numpy(samples))
-    frames = mel[:400].contiguous()
+    # Past the window, so the gates also see the caches trimmed.
+    frames = mel[: CACHE_FRAMES + 144].contiguous()
     print(f"parity input: {frames.shape[0]} log-mel frames")
 
     gate_step(model, frames)
 
-    onnx_path = PUBLIC / "beat_this_live_zero.onnx"
+    onnx_path = PUBLIC / f"{NAME}.onnx"
     step = export_onnx(model, frames, onnx_path)
     gate_onnxruntime(step, frames, onnx_path)
 
     write_filterbank()
-    write_manifest(PUBLIC / "beat_this_live_zero.json", onnx_path)
+    write_manifest(PUBLIC / f"{NAME}.json", onnx_path)
     license_src = UPSTREAM / "LICENSE"
     assert license_src.exists()
     (PUBLIC / "LICENSE.beat_this_live.txt").write_text(license_src.read_text())
     print(f"licence: {PUBLIC / 'LICENSE.beat_this_live.txt'}")
 
-    write_reference(model, ["edm128_22050", "dnb174_22050", "waltz90_22050"])
+    if NAME == "beat_this_live_zero":
+        write_reference(model, ["edm128_22050", "dnb174_22050", "waltz90_22050"])
     print(f"onnx size: {onnx_path.stat().st_size} bytes")
 
 
