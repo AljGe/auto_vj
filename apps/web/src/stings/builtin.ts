@@ -4,6 +4,7 @@
  * `tint` gives them a director palette colour.
  */
 
+import { EXTINCT_STINGS } from './extinct';
 import { DEFAULT_STING } from './types';
 import type { StingDef } from './types';
 
@@ -124,4 +125,5 @@ export const BUILT_IN_STINGS: readonly StingDef[] = [
       enabled: false,
     }),
   ),
+  ...EXTINCT_STINGS,
 ];

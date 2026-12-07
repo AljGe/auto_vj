@@ -77,6 +77,27 @@ devices in Chromium.
 
 ## Visuals and stings
 
+- The Extinct additions (December 2026) were judged on stills only: the nine Donk
+  transitions on the 7-step contact sheet, the Extinct sting pack on a static sheet and
+  two scrubbed frames, the Fossil Record scenes (`meteor-season` 8.4 ms, `memphis`
+  3.3 ms, `homepage` 0.9 ms at 640x360 on lavapipe) on six-frame sheets and a live
+  preview frame. None was seen in motion against real audio or on a real GPU.
+- `meteor` and `crt-off` brighten a small area once per transition (impact glow, the
+  collapsed line and dot); `memphis` holds a large near-white field; the
+  `meteor-season` drop glow fades over about 6 s. None was measured against a
+  flash-safety limit.
+- The Extinct pack ships enabled on every section event, so the original marks now take
+  turns with it (Burst plays on one drop in six). Its fonts (Comic Sans, Papyrus,
+  Impact, Jokerman...) are local stacks only and were never seen installed: the test
+  machine rendered the cursive/fantasy/serif fallbacks. `textLength` stretches a
+  fallback to the designed width, which can look squeezed.
+- The nine Donk transitions joined the director's pool, so about a third of cuts
+  can now be novelty effects; there is no per-style weighting (e.g. Donk only in
+  Fossil Record). Use **none** under Donk in the Transitions card to exclude them.
+- `pop-in` animates at most 24 top-level elements of an imported SVG; a top-level
+  element with a `transform` attribute is wrapped in a group so the animation does not
+  replace it.
+
 - `aero` mixes a fixed aqua and lime half-and-half with the director palette, so it
   follows palette changes less than every other scene. `hyperbloom` is written to
   overexpose; at high energy its flowers wash towards white.

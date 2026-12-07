@@ -48,6 +48,18 @@ export const STYLE_SETS: readonly StyleSet[] = [
     weight: 0.4,
   },
   {
+    id: 'fossil-record',
+    name: 'Fossil Record',
+    blurb: 'Dinosaurs, meteors, Memphis confetti and Web 1.0: everything that went extinct',
+    palette: [
+      [1.0, 0.18, 0.55],
+      [0.0, 0.72, 0.7],
+      [1.0, 0.8, 0.1],
+      [0.55, 0.25, 0.95],
+    ],
+    weight: 0.45,
+  },
+  {
     id: 'light-lab',
     name: 'Light Lab',
     blurb: 'Abstract fields, ink and feedback; the director palette untouched',

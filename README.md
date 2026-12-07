@@ -184,13 +184,15 @@ dithers it, so HDR highlights roll off instead of clipping.
 
 Every crossfade runs through a transition effect: modern VJ ones (dissolve, luma fade,
 film burn, ripple, swirl, kaleidoscope, glitch, whip pan, zoom punch, slices, pixelate,
-iris, light wipe) and classic slideware ones (cube, flip, doors, page curl, crumpled
-paper, shatter, blinds, checkerboard). The director picks smooth ones for its bar-long
+iris, light wipe), classic slideware ones (cube, flip, doors, page curl, crumpled
+paper, shatter, blinds, checkerboard) and extinct novelty ones, the **Donk** family (star
+wipe, heart wipe, newspaper spin, tube off, dial-up, goo, meteor, hypno spiral, jelly). The director picks smooth ones for its bar-long
 crossfades (breakdowns, cooldowns, style changes) by state, and avoids repeating the last
 three. With **Beat transitions on phrase cuts** on (the default), groove and peak phrase
 cuts become one-beat punch transitions that start on the bar line; drops always cut
 hard. In the Transitions card, click a name to cut to the next scene through it now,
-over the **Fire length**, and untick it to keep the director from picking it.
+over the **Fire length**, and untick it to keep the director from picking it; **all** and
+**none** under a family name do that for the whole family.
 
 A transition is one fragment program (`packages/visuals/src/transitions.ts`) that mixes
 the outgoing slot (`texA`) into the incoming one (`texB`) at linear progress
@@ -228,6 +230,7 @@ from the current set and pulls the palette towards the set's own colours.
 |---|---|---|
 | Inner Landscape | `portal`, `lumen-stag`, `omen`, `deep` | biospiritual night photography: a radiant opening in the clouds over a suburban treeline, a stag made of light, a forest fire under meteors |
 | Extinct Futures | `aero`, `y2k`, `hyperbloom`, `mercury`, `plasma`, `acid-wave`, `horizon`, `optik` | Frutiger Aero, Y2K chrome, hyperbloom, acid house, outrun, op-art |
+| Fossil Record | `meteor-season`, `memphis`, `homepage` | dinosaurs under a meteor shower, Memphis confetti, a Web 1.0 page with a beat hit counter |
 | Light Lab | `nebula`, `kaleido-feedback`, `ink-flow`, `optik`, `deep`, `ridgeline`, `plasma`, `burst-particles` | abstract; director palette untouched |
 | Warehouse | `tunnel`, `corridor`, `laser-fans`, `fracture`, `starfield-warp`, `riser-rings`, `burst-particles`, `blocks`, `ridgeline` | club geometry in red, amber and UV |
 
@@ -261,6 +264,11 @@ blend, glow, colour, kick pulse, every-Nth and probability.
 | `pulse` | scale and opacity kick on every beat |
 | `spin` | one turn per four beats |
 | `glitch-in` | stepped offsets and clipping on sixteenths, then settles |
+| `wordart` | swoops in out of the screen in fake 3D, sways every two beats, swoops away |
+| `marquee` | crawls across the picture from right to left |
+| `bounce` | hops on every beat, squashed on the beat and stretched on the way up |
+| `pop-in` | each top-level element of the SVG pops in after the last, with an overshoot |
+| `newspaper` | spins in from a dot over up to two beats, holds, then drops away |
 
 Stings are DOM above the canvas, in the output window and the preview. Their animations
 never run by themselves: each frame the show clock sets their position in beats since
@@ -272,6 +280,16 @@ three play at once.
 
 Three mantra stings (`Mantra: door`, `held`, `sky`) ship disabled: enable them for a line
 of text drifting in on breakdowns, taking turns with the other breakdown stings.
+
+The **Extinct pack** (`apps/web/src/stings/extinct.ts`, ids `ext-*`) ships enabled:
+dead slang, lost manners, faded affirmations and Web 1.0 lines (Talk to the hand, As if!,
+Much obliged, Live Laugh Love, Under construction, Best viewed in 800x600, a visitor
+counter...), a sauropod, a meteor and a tombstone, spread over every section event, set
+in Comic Sans, Papyrus, Impact, Courier New, Brush Script, Jokerman and friends. The
+fonts are local font stacks only: where a font is not installed (Comic Sans and Papyrus
+usually are not on Linux) the browser's cursive, fantasy or serif fallback is used, and
+`textLength` keeps every line its designed width. **All on** / **All off** above the list
+switches the whole pack.
 
 Eight original marks are built in: Burst (drop), Countdown (pre-drop), Rings (build-up),
 Prism (breakdown), Bolt (peak), Chevrons (manual), and Wave (groove) and Diamond

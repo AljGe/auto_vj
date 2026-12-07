@@ -3,9 +3,10 @@
  * root vitest config does not include apps/web.
  */
 import { expect, test } from '@playwright/test';
-import { STING_PRESETS, normalizeSting } from '../src/stings/types';
+import { STING_LIMITS, STING_PRESETS, normalizeSting } from '../src/stings/types';
 import type { StingDef } from '../src/stings/types';
 import { BUILT_IN_STINGS } from '../src/stings/builtin';
+import { EXTINCT_STINGS } from '../src/stings/extinct';
 import { MS_PER_BEAT, countdownCount, planSting, toWaapi } from '../src/stings/presets';
 import { StingClock, StingPicker, hashUnit, nextBeatTime } from '../src/stings/timing';
 
@@ -173,11 +174,65 @@ test('normalizeSting clamps and the built-ins are consistent', () => {
     expect(normalizeSting(s)).toEqual(s);
     expect(s.preset === 'countdown' || s.svg.startsWith('<svg')).toBe(true);
   }
-  // default bindings
-  const bound = (trigger: string) => BUILT_IN_STINGS.filter((s) => s.enabled && s.triggers.includes(trigger as never)).map((s) => s.preset);
+  // default bindings of the original marks (the Extinct pack is checked on its own)
+  const bound = (trigger: string) =>
+    BUILT_IN_STINGS.filter((s) => !s.id.startsWith('ext-') && s.enabled && s.triggers.includes(trigger as never)).map((s) => s.preset);
   expect(bound('drop')).toEqual(['stamp']);
   expect(bound('predrop')).toEqual(['countdown']);
   expect(bound('buildup')).toEqual(['draw-on']);
   expect(bound('breakdown')).toEqual(['drift']);
   expect(bound('phrase')).toEqual([]);
+});
+
+test('the Extinct pack is built in, local-only and covers every section event', () => {
+  expect(EXTINCT_STINGS.length).toBeGreaterThanOrEqual(30);
+  expect(BUILT_IN_STINGS.length).toBeLessThan(STING_LIMITS.count - 20);
+  for (const s of EXTINCT_STINGS) {
+    expect(BUILT_IN_STINGS).toContain(s);
+    expect(s.id.startsWith('ext-') && s.name.startsWith('Extinct: ')).toBe(true);
+    // no remote fonts or images: only same-document url(#id) references
+    expect(s.svg.replace(/url\(#\w+\)/g, '').replace('xmlns="http://www.w3.org/2000/svg"', '')).not.toMatch(/url\(|href|@font-face|https?:/);
+    expect(new TextEncoder().encode(s.svg).length).toBeLessThan(STING_LIMITS.svgBytes);
+  }
+  const fonts = EXTINCT_STINGS.map((s) => s.svg).join('');
+  for (const family of ['Comic Sans MS', 'Papyrus', 'Impact', 'Courier New', 'Brush Script MT', 'Times New Roman']) {
+    expect(fonts).toContain(family);
+  }
+  for (const trigger of ['drop', 'buildup', 'breakdown', 'peak', 'groove', 'phrase']) {
+    expect(EXTINCT_STINGS.some((s) => s.enabled && s.triggers.includes(trigger as never)), trigger).toBe(true);
+  }
+  for (const preset of ['wordart', 'marquee', 'bounce', 'pop-in', 'newspaper']) {
+    expect(EXTINCT_STINGS.some((s) => s.preset === preset), preset).toBe(true);
+  }
+  // pop-in marks have one top-level group per word
+  for (const s of EXTINCT_STINGS.filter((d) => d.preset === 'pop-in')) {
+    expect(s.svg.match(/<g>/g)?.length ?? 0).toBeGreaterThanOrEqual(3);
+  }
+});
+
+test('pop-in staggers parts with an overshoot; one part or none is a stamp', () => {
+  const plan = planSting('pop-in', 8, { ...OPTS, parts: 5 });
+  const parts = plan.tracks.filter((t) => t.target === 'part');
+  expect(parts.map((t) => t.index)).toEqual([0, 1, 2, 3, 4]);
+  const starts = parts.map((t) => t.keyframes.find((f) => f.opacity === 1)!.t);
+  for (let i = 1; i < starts.length; i++) expect(starts[i]).toBeGreaterThan(starts[i - 1]);
+  expect(starts[4]).toBeLessThanOrEqual(4);
+  for (const t of parts) expect(t.keyframes.some((f) => f.transform?.startsWith('scale(1.3)'))).toBe(true);
+  expect(planSting('pop-in', 4, { ...OPTS, parts: 1 })).toEqual(planSting('stamp', 4, OPTS));
+  expect(planSting('pop-in', 4, OPTS)).toEqual(planSting('stamp', 4, OPTS));
+});
+
+test('bounce squashes on every beat; marquee crosses the frame; newspaper spins in and lands', () => {
+  const bounce = planSting('bounce', 4, OPTS).tracks[0].keyframes;
+  for (const beat of [0, 1, 2, 3]) expect(bounce.find((f) => f.t === beat)?.transform).toContain('scale(1.18, 0.8)');
+  const marquee = planSting('marquee', 16, OPTS).tracks[0].keyframes;
+  expect(marquee[0].transform).toBe('translateX(175%)');
+  expect(marquee[marquee.length - 1]).toMatchObject({ t: 16, transform: 'translateX(-175%)' });
+  const paper = planSting('newspaper', 8, OPTS).tracks[0].keyframes;
+  expect(paper[0].transform).toContain('rotate(-1080deg)');
+  expect(paper[1]).toMatchObject({ t: 2, transform: 'rotate(0deg) scale(1)' });
+  const art = planSting('wordart', 8, OPTS).tracks[0].keyframes;
+  // every keyframe uses the same transform functions, so the browser interpolates them
+  const shape = (t: string) => t.replace(/-?[\d.]+/g, '#');
+  for (const f of art) expect(shape(f.transform!)).toBe(shape(art[0].transform!));
 });

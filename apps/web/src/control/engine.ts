@@ -201,6 +201,11 @@ export class ControlEngine {
     this.applySettings({ transitionsOff: on ? off : [...off, id] });
   }
 
+  setTransitionsEnabled(ids: readonly string[], on: boolean): void {
+    const off = (this.store.get().settings.transitionsOff ?? []).filter((t) => !ids.includes(t));
+    this.applySettings({ transitionsOff: on ? off : [...off, ...ids] });
+  }
+
   get previewOk(): boolean {
     return this.previewRenderer?.ok ?? false;
   }
@@ -343,6 +348,22 @@ export class ControlEngine {
 
   selectSting(id: string | null): void {
     this.store.set({ selectedSting: id });
+  }
+
+  /** One patch to several stings, persisted once (pack on/off). */
+  updateStings(ids: readonly string[], patch: StingPatch): void {
+    const stings = this.store.get().stings;
+    const next = stings.map((s) => {
+      if (!ids.includes(s.id)) return s;
+      return normalizeSting({ ...s, ...patch, id: s.id, svg: s.svg, builtin: s.builtin }, s) ?? s;
+    });
+    this.store.set({ stings: next });
+    for (const id of ids) {
+      if (!stings.some((s) => s.id === id)) continue;
+      this.channel.post({ t: 'stingPatch', id, patch });
+      this.previewLayer?.patch(id, patch);
+    }
+    this.persist();
   }
 
   updateSting(id: string, patch: StingPatch): void {

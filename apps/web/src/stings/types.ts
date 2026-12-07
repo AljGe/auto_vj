@@ -17,7 +17,20 @@ export const STING_TRIGGERS: readonly StingTrigger[] = [
   'manual',
 ];
 
-export const STING_PRESETS = ['stamp', 'draw-on', 'countdown', 'drift', 'pulse', 'spin', 'glitch-in'] as const;
+export const STING_PRESETS = [
+  'stamp',
+  'draw-on',
+  'countdown',
+  'drift',
+  'pulse',
+  'spin',
+  'glitch-in',
+  'wordart',
+  'marquee',
+  'bounce',
+  'pop-in',
+  'newspaper',
+] as const;
 export type StingPreset = (typeof STING_PRESETS)[number];
 
 export const STING_BLENDS = ['plus-lighter', 'screen', 'normal'] as const;
@@ -64,8 +77,8 @@ export const STING_LIMITS = {
   totalBytes: 1_500_000,
   /** Elements in one SVG after sanitising. */
   nodes: 3000,
-  /** Stings in the list. */
-  count: 40,
+  /** Stings in the list, built-ins included. */
+  count: 96,
   /** Stings on screen at once. */
   active: 3,
   minBeats: 0.5,

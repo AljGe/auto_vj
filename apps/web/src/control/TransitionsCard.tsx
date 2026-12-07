@@ -30,6 +30,7 @@ export function TransitionsCard({ engine, settings, liveFx }: { engine: ControlE
   const families: [string, TransitionDef[]][] = [
     ['Modern', TRANSITIONS.filter((t) => t.family === 'modern')],
     ['Classic', TRANSITIONS.filter((t) => t.family === 'classic')],
+    ['Donk', TRANSITIONS.filter((t) => t.family === 'donk')],
   ];
   return (
     <section className="card transitions">
@@ -41,7 +42,17 @@ export function TransitionsCard({ engine, settings, liveFx }: { engine: ControlE
       </div>
       {families.map(([name, list]) => (
         <div key={name} className="fx-family">
-          <span className="fx-label">{name}</span>
+          <span className="fx-label">
+            {name}
+            <span className="fx-all">
+              <button type="button" title={`Let the director use every ${name.toLowerCase()} transition`} onClick={() => engine.setTransitionsEnabled(list.map((t) => t.id), true)}>
+                all
+              </button>
+              <button type="button" title={`Keep the director from every ${name.toLowerCase()} transition`} onClick={() => engine.setTransitionsEnabled(list.map((t) => t.id), false)}>
+                none
+              </button>
+            </span>
+          </span>
           <span className="fx-list">
             {list.map((t) => (
               <Chip key={t.id} engine={engine} t={t} on={!off.includes(t.id)} live={liveFx === t.id} />

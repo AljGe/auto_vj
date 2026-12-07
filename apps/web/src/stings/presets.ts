@@ -21,9 +21,10 @@ export interface StingKeyframe {
 export interface StingTrack {
   /**
    * `root`: the whole mark. `shape`: geometry element `index` of the SVG.
-   * `numeral`: generated numeral `index` (countdown).
+   * `numeral`: generated numeral `index` (countdown). `part`: top-level
+   * element `index` of the SVG (pop-in).
    */
-  target: 'root' | 'shape' | 'numeral';
+  target: 'root' | 'shape' | 'numeral' | 'part';
   index?: number;
   keyframes: StingKeyframe[];
 }
@@ -43,6 +44,8 @@ export interface PlanOptions {
   shapes: number;
   /** True when the event is a pre-drop: the countdown then spans exactly one bar. */
   barCountdown: boolean;
+  /** Top-level elements of the SVG (pop-in); 0 or absent: the mark as a whole. */
+  parts?: number;
 }
 
 const OUT = 'cubic-bezier(0.16, 0.84, 0.3, 1)';
@@ -224,6 +227,112 @@ function glitchIn(d: number): StingTrack[] {
   return [{ target: 'root', keyframes }];
 }
 
+/** Root opacity: in over `inBeats`, out over the last `outBeats`. */
+function fadeTrack(d: number, inBeats: number, outBeats: number): StingTrack {
+  const fin = Math.min(inBeats, d / 4);
+  const fout = Math.min(outBeats, d / 3);
+  return {
+    target: 'root',
+    keyframes: [
+      { t: 0, opacity: fin > 0 ? 0 : 1, easing: 'ease-out' },
+      { t: fin, opacity: 1, easing: 'linear' },
+      { t: d - fout, opacity: 1, easing: 'ease-in' },
+      { t: d, opacity: 0 },
+    ],
+  };
+}
+
+const WORDART = (y: number, x: number, skew: number, s: number) =>
+  `perspective(500px) rotateY(${y}deg) rotateX(${x}deg) skewX(${skew}deg) scale(${s})`;
+
+/** Swoops in out of the screen in fake 3D, sways on the half-bar, swoops away. */
+function wordart(d: number): StingTrack[] {
+  const land = Math.min(1, d / 4);
+  const leave = Math.min(1, d / 4);
+  const keyframes: StingKeyframe[] = [
+    { t: 0, transform: WORDART(-75, 30, -25, 0.15), easing: OUT },
+    { t: land, transform: WORDART(10, -8, 6, 1.08), easing: 'ease-in-out' },
+  ];
+  let side = -1;
+  for (let t = land + 1; t < d - leave; t += 2, side = -side) {
+    keyframes.push({ t, transform: WORDART(12 * side, 6 * side, -5 * side, 1), easing: 'ease-in-out' });
+  }
+  keyframes.push(
+    { t: d - leave, transform: WORDART(0, 0, 0, 1), easing: 'ease-in' },
+    { t: d, transform: WORDART(85, -20, 20, 0.6) },
+  );
+  return [{ target: 'root', keyframes }, fadeTrack(d, land * 0.5, leave)];
+}
+
+/** Crawls across the picture from right to left, like the tag that went extinct. */
+function marquee(d: number): StingTrack[] {
+  return [
+    {
+      target: 'root',
+      keyframes: [
+        { t: 0, transform: 'translateX(175%)', easing: 'linear' },
+        { t: d, transform: 'translateX(-175%)' },
+      ],
+    },
+    fadeTrack(d, 0, 0.25),
+  ];
+}
+
+/** Hops on every beat: squash on the beat, stretch on the way up. */
+function bounce(d: number): StingTrack[] {
+  const keyframes: StingKeyframe[] = [];
+  const beats = Math.max(1, Math.ceil(d - 1e-6));
+  for (let k = 0; k < beats; k++) {
+    const at = (f: number) => Math.min(d, k + f);
+    keyframes.push(
+      { t: k, transform: 'translateY(0%) scale(1.18, 0.8)', easing: OUT },
+      { t: at(0.15), transform: 'translateY(-4%) scale(0.9, 1.12)', easing: 'ease-out' },
+      { t: at(0.5), transform: 'translateY(-16%) scale(1, 1)', easing: 'ease-in' },
+      { t: at(0.95), transform: 'translateY(0%) scale(0.95, 1.05)', easing: 'linear' },
+    );
+  }
+  keyframes.push({ t: d, transform: 'translateY(0%) scale(1.18, 0.8)' });
+  return [{ target: 'root', keyframes }, fadeTrack(d, 0.1, 0.75)];
+}
+
+/** Top-level parts pop in one after another with an overshoot, then hold. */
+function popIn(d: number, parts: number): StingTrack[] {
+  if (parts <= 1) return stamp(d);
+  const fade = Math.min(1, d / 4);
+  const step = Math.min(0.5, (d * 0.5) / parts);
+  const tracks: StingTrack[] = [fadeTrack(d, 0, fade)];
+  for (let i = 0; i < parts; i++) {
+    const t0 = i * step;
+    const keyframes: StingKeyframe[] = [];
+    if (t0 > 0) keyframes.push({ t: 0, transform: 'scale(0) rotate(-20deg)', opacity: 0, easing: HOLD });
+    keyframes.push(
+      { t: t0, transform: 'scale(0) rotate(-20deg)', opacity: 1, easing: OUT },
+      { t: t0 + Math.min(0.25, step * 1.5), transform: 'scale(1.3) rotate(6deg)', opacity: 1, easing: 'ease-out' },
+      { t: t0 + Math.min(0.5, step * 3), transform: 'scale(1) rotate(0deg)', opacity: 1, easing: 'linear' },
+      { t: d, transform: 'scale(1) rotate(0deg)', opacity: 1 },
+    );
+    tracks.push({ target: 'part', index: i, keyframes });
+  }
+  return tracks;
+}
+
+/** Spins in from a dot like a headline in an old film, holds, then drops away. */
+function newspaper(d: number): StingTrack[] {
+  const land = Math.min(2, d * 0.4);
+  const fade = Math.min(1, d / 4);
+  return [
+    {
+      target: 'root',
+      keyframes: [
+        { t: 0, transform: 'rotate(-1080deg) scale(0.02)', opacity: 1, easing: 'cubic-bezier(0.2, 0.7, 0.3, 1)' },
+        { t: land, transform: 'rotate(0deg) scale(1)', opacity: 1, easing: 'linear' },
+        { t: d - fade, transform: 'rotate(0deg) scale(1)', opacity: 1, easing: 'ease-in' },
+        { t: d, transform: 'rotate(8deg) scale(1.6)', opacity: 0 },
+      ],
+    },
+  ];
+}
+
 /** Numerals and length of a countdown: one bar for a pre-drop, else the sting's own length. */
 export function countdownCount(durBeats: number, opts: PlanOptions): number {
   const wanted = opts.barCountdown && opts.meter >= 1 ? opts.meter : durBeats;
@@ -248,6 +357,16 @@ export function planSting(preset: StingPreset, durBeats: number, opts: PlanOptio
       return { beats: d, tracks: spin(d), numerals: [] };
     case 'glitch-in':
       return { beats: Math.max(d, 0.25), tracks: glitchIn(d), numerals: [] };
+    case 'wordart':
+      return { beats: d, tracks: wordart(d), numerals: [] };
+    case 'marquee':
+      return { beats: d, tracks: marquee(d), numerals: [] };
+    case 'bounce':
+      return { beats: d, tracks: bounce(d), numerals: [] };
+    case 'pop-in':
+      return { beats: d, tracks: popIn(d, opts.parts ?? 0), numerals: [] };
+    case 'newspaper':
+      return { beats: d, tracks: newspaper(d), numerals: [] };
     case 'stamp':
     default:
       return { beats: d, tracks: stamp(d), numerals: [] };

@@ -1,6 +1,7 @@
 import { expect, test } from '@playwright/test';
 import type { Page } from '@playwright/test';
 import { changedRatio, decodePng } from './png';
+import { BUILT_IN_STINGS } from '../src/stings/builtin';
 
 async function startDemo(page: Page): Promise<void> {
   await page.goto('/?demo=1');
@@ -99,6 +100,19 @@ test('the sanitiser keeps artwork and removes everything that can run or load', 
   expect(result.refusals.many).toContain('elements');
   expect(result.refusals.hollow).toContain('nothing drawable');
   expect(await page.evaluate(() => (window as unknown as { __pwned?: number }).__pwned)).toBeUndefined();
+});
+
+test('every built-in sting passes the sanitiser untouched', async ({ page }) => {
+  await page.goto('/');
+  const svgs = BUILT_IN_STINGS.filter((s) => s.svg).map((s) => [s.id, s.svg] as const);
+  const results = await page.evaluate((list) => {
+    const engine = window.autovj!;
+    return list.map(([id, svg]) => {
+      const r = engine.sanitizeSvg(svg);
+      return { id, ok: r.ok, removed: r.ok ? r.removed : [r.error], keepsLength: r.ok && (!svg.includes('textLength') || r.svg.includes('textLength')) };
+    });
+  }, svgs);
+  for (const r of results) expect(r, r.id).toEqual({ id: r.id, ok: true, removed: [], keepsLength: true });
 });
 
 test('a manual sting shows in the output window and the preview, beat-locked and paused-scrubbed', async ({ page, context }) => {

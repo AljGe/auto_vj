@@ -113,6 +113,8 @@ const ATTRIBUTES = new Set([
   'maskUnits',
   'maskContentUnits',
   'pathLength',
+  'textLength',
+  'lengthAdjust',
 ]);
 
 /** Elements whose `href` may point at another element of the same SVG. */

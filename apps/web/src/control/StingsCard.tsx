@@ -248,6 +248,27 @@ function StingRow({
   );
 }
 
+/** Switch a built-in pack (stings whose id starts with `prefix`) on or off together. */
+function PackRow({ engine, stings, prefix, name }: { engine: ControlEngine; stings: StingDef[]; prefix: string; name: string }) {
+  const pack = stings.filter((s) => s.builtin && s.id.startsWith(prefix));
+  if (pack.length === 0) return null;
+  const on = pack.filter((s) => s.enabled).length;
+  const ids = pack.map((s) => s.id);
+  return (
+    <div className="buttons" data-testid={`pack-${prefix}`}>
+      <span className="hint">
+        {name}: {on}/{pack.length} on
+      </span>
+      <button type="button" onClick={() => engine.updateStings(ids, { enabled: true })} disabled={on === pack.length}>
+        All on
+      </button>
+      <button type="button" onClick={() => engine.updateStings(ids, { enabled: false })} disabled={on === 0}>
+        All off
+      </button>
+    </div>
+  );
+}
+
 export function StingsCard({
   engine,
   stings,
@@ -264,6 +285,7 @@ export function StingsCard({
         SVG marks that play over the show on section events, locked to the beat. Test plays now, Fire on the
         next beat; S fires the selected one.
       </p>
+      <PackRow engine={engine} stings={stings} prefix="ext-" name="Extinct pack" />
       <ul className="scenes stings">
         {stings.map((sting) => (
           <StingRow key={sting.id} engine={engine} sting={sting} selected={sting.id === selected} />

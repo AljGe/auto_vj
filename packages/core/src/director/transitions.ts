@@ -5,8 +5,8 @@ import type { DirectorState } from './types';
 export interface TransitionDef {
   id: string;
   name: string;
-  /** `modern`: VJ-style; `classic`: slideware (cube, page curl, crumpled paper...). */
-  family: 'modern' | 'classic';
+  /** `modern`: VJ-style; `classic`: slideware (cube, page curl...); `donk`: extinct novelty (star wipe, meteor, goo...). */
+  family: 'modern' | 'classic' | 'donk';
   /** Reads well over a bar or more. */
   smooth: boolean;
   /** Reads well in a single beat (phrase cuts). */
@@ -40,6 +40,15 @@ export const TRANSITIONS: readonly TransitionDef[] = [
   { id: 'shatter', name: 'Shatter', family: 'classic', smooth: true, punch: true, states: ['GROOVE', 'BUILDUP', 'PEAK'] },
   { id: 'blinds', name: 'Blinds', family: 'classic', smooth: true, punch: true, states: ['GROOVE', 'COOLDOWN'] },
   { id: 'checker', name: 'Checkerboard', family: 'classic', smooth: true, punch: true, states: ['GROOVE', 'COOLDOWN'] },
+  { id: 'star-wipe', name: 'Star wipe', family: 'donk', smooth: true, punch: true, states: ['GROOVE', 'BUILDUP', 'PEAK'] },
+  { id: 'heart-wipe', name: 'Heart wipe', family: 'donk', smooth: true, punch: true, states: ['AMBIENT', 'GROOVE', 'COOLDOWN'] },
+  { id: 'newspaper', name: 'Newspaper spin', family: 'donk', smooth: true, punch: true, states: ['GROOVE', 'BUILDUP', 'PEAK'] },
+  { id: 'crt-off', name: 'Tube off', family: 'donk', smooth: true, punch: true, states: ['GROOVE', 'PEAK', 'COOLDOWN'] },
+  { id: 'dial-up', name: 'Dial-up', family: 'donk', smooth: true, punch: false, states: ['AMBIENT', 'COOLDOWN', 'GROOVE'] },
+  { id: 'goo', name: 'Goo', family: 'donk', smooth: true, punch: false, states: ['AMBIENT', 'COOLDOWN', 'GROOVE', 'BUILDUP'] },
+  { id: 'meteor', name: 'Meteor', family: 'donk', smooth: true, punch: true, states: ['GROOVE', 'BUILDUP', 'PEAK'] },
+  { id: 'hypno', name: 'Hypno spiral', family: 'donk', smooth: true, punch: false, states: ['AMBIENT', 'GROOVE', 'BUILDUP'] },
+  { id: 'jelly', name: 'Jelly', family: 'donk', smooth: false, punch: true, states: ['GROOVE', 'PEAK'] },
 ];
 
 export function transitionById(id: string): TransitionDef | undefined {

@@ -28,6 +28,8 @@ const KILL_BEATS = 0.25;
 const FLASH_WASH = 0.85;
 /** Pending fires further ahead than this are a clock mix-up, not a schedule. */
 const MAX_AHEAD = 30;
+/** Pop-in animates at most this many top-level elements; the rest stay put. */
+const MAX_PARTS = 24;
 
 interface Template {
   svg: string;
@@ -68,6 +70,31 @@ function hasStroke(el: Element, root: Element): boolean {
     if (node === root) break;
   }
   return false;
+}
+
+/**
+ * Top-level drawn elements of a mark, each set to scale about its own centre.
+ * One with a `transform` attribute is wrapped in a group first, because the
+ * animated CSS transform would replace it.
+ */
+function partsOf(svg: SVGSVGElement): SVGElement[] {
+  const parts: SVGElement[] = [];
+  for (const child of Array.from(svg.children)) {
+    const name = child.localName;
+    if (name === 'defs' || name === 'clipPath' || name === 'mask' || name === 'symbol') continue;
+    let part = child as SVGElement;
+    if (part.hasAttribute('transform')) {
+      const group = document.createElementNS(SVG_NS, 'g');
+      svg.insertBefore(group, part);
+      group.appendChild(part);
+      part = group;
+    }
+    part.style.transformBox = 'fill-box';
+    part.style.transformOrigin = '50% 50%';
+    parts.push(part);
+    if (parts.length >= MAX_PARTS) break;
+  }
+  return parts;
 }
 
 /** Palette colour scaled to full brightness (hue kept), as 0..255 channels. */
@@ -259,10 +286,12 @@ export class StingLayer {
         if (!el.closest('defs,clipPath,mask,symbol')) shapes.push(el);
       }
     }
+    const parts = svg && def.preset === 'pop-in' ? partsOf(svg) : [];
     const plan = planSting(def.preset, def.durBeats, {
       meter: p.meter,
       shapes: shapes.length,
       barCountdown: p.trigger === 'predrop',
+      parts: parts.length,
     });
     const clock = new StingClock(f.now, p.at, p.period > 0 ? p.period : f.period, f.beatTime);
     // Delivered so late that it would already be over (a stalled tab).
@@ -341,7 +370,13 @@ export class StingLayer {
     const timing: KeyframeAnimationOptions = { duration: plan.beats * MS_PER_BEAT, fill: 'both', easing: 'linear' };
     for (const track of plan.tracks) {
       const target: Element | undefined =
-        track.target === 'root' ? root : track.target === 'shape' ? shapes[track.index ?? 0] : numerals[track.index ?? 0];
+        track.target === 'root'
+          ? root
+          : track.target === 'shape'
+            ? shapes[track.index ?? 0]
+            : track.target === 'part'
+              ? parts[track.index ?? 0]
+              : numerals[track.index ?? 0];
       if (!target) continue;
       try {
         const anim = target.animate(toWaapi(track, plan.beats) as Keyframe[], timing);

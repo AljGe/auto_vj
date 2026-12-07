@@ -1,5 +1,6 @@
 import type { SceneSpec } from '../engine/showState';
 import { EXTRA_SCENES } from './extra';
+import { FOSSIL_SCENES } from './fossil';
 import { INNER_SCENES } from './inner';
 import { COMMON, param } from './lib';
 import { STYLE_SCENES } from './styles';
@@ -687,5 +688,6 @@ export const BUILT_IN_SCENES: SceneSpec[] = [
   },
   ...EXTRA_SCENES,
   ...STYLE_SCENES,
+  ...FOSSIL_SCENES,
   ...INNER_SCENES,
 ];
