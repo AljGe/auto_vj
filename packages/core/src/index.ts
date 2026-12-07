@@ -7,6 +7,7 @@ export * from './features/structure';
 export * from './clock/wall';
 export * from './clock/timeline';
 export * from './clock/beatClock';
+export * from './clock/meterFilter';
 export * from './director/types';
 export * from './director/defaults';
 export * from './director/palettes';

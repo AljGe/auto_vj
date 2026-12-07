@@ -1,18 +1,25 @@
 /**
  * Tempo/bar clock. Locks on two detected beats, follows tempo with a small EMA,
- * ignores isolated off-grid beats, votes on the meter from detected downbeats,
- * and coasts on synthetic beats for a few bars before unlocking.
+ * ignores isolated off-grid beats and coasts on synthetic beats for a few bars
+ * before unlocking.
  *
- * The bar phase has hysteresis: the first downbeat after a lock anchors the bar;
- * after that a downbeat on the current phase only confirms it, and a downbeat on
- * another phase re-anchors only when one of the two downbeats before it sits a
- * whole number of bars away (two of the last three agree).
+ * Meter and bar phase: beats that carry the model's downbeat activation go
+ * through a `MeterFilter` (a forward HMM over meter and position in the bar);
+ * the clock follows its posterior with hysteresis. Beats with only a downbeat
+ * flag (the demo, a downbeat seen under MIDI clock in) fall back to voting:
+ * the first downbeat after a lock anchors the bar, a downbeat on another phase
+ * re-anchors only when two of the last three agree, and the meter is the
+ * most frequent downbeat spacing.
  */
+
+import { MeterFilter, type MeterFilterOptions } from './meterFilter';
 
 export interface BeatEvent {
   wallTime: number;
   downbeat: boolean;
   detected: boolean;
+  /** The model's downbeat logit for this beat; enables the meter filter. */
+  downbeatLogit?: number;
 }
 
 export interface BeatAdvance {
@@ -27,6 +34,8 @@ export interface ClockOptions {
   maxSlew?: number;
   tempoEma?: number;
   freeRunBars?: number;
+  /** Options of the meter filter; false keeps the voting path for every beat. */
+  meterFilter?: MeterFilterOptions | false;
 }
 
 export interface ClockSnapshot {
@@ -45,6 +54,10 @@ export interface ClockSnapshot {
 const VOTES = 16;
 const DOWNBEAT_MEMORY = 3;
 const AGREE_MAX_BARS = 8;
+/** Posterior a meter needs before the clock switches to it. */
+const METER_SWITCH = 0.9;
+/** Share of its meter's mass a bar position needs before the clock re-anchors on it. */
+const PHASE_SWITCH = 0.8;
 
 export class BeatClock {
   private readonly minPeriod: number;
@@ -71,8 +84,11 @@ export class BeatClock {
   /** Beat indices of the most recent flagged downbeats. */
   private readonly downs: number[] = [];
   private readonly history: { wall: number; index: number }[] = [];
+  private readonly filter: MeterFilter | null;
+  private pendingFirstLogit: number | null = null;
 
   constructor(opts: ClockOptions = {}) {
+    this.filter = opts.meterFilter === false ? null : new MeterFilter(opts.meterFilter ?? {});
     this.minPeriod = opts.minPeriod ?? 60 / 215;
     this.maxPeriod = opts.maxPeriod ?? 60 / 55;
     this.maxSlew = opts.maxSlew ?? 0.1;
@@ -150,6 +166,8 @@ export class BeatClock {
     this.votes.length = 0;
     this.downs.length = 0;
     this.history.length = 0;
+    this.pendingFirstLogit = null;
+    this.filter?.reset();
   }
 
   private lock(evt: BeatEvent): BeatAdvance {
@@ -160,6 +178,7 @@ export class BeatClock {
       this.beatIndex = 0;
       this.barAnchorAt = evt.wallTime;
       this.pendingDownbeat = evt.downbeat;
+      this.pendingFirstLogit = evt.downbeatLogit ?? null;
       return { advanced: 0, barStart: false, locked: false };
     }
     const interval = evt.wallTime - this.pendingFirst;
@@ -170,6 +189,7 @@ export class BeatClock {
       this.lastBeatAt = evt.wallTime;
       this.prevDetectedWall = evt.wallTime;
       this.pendingDownbeat = evt.downbeat;
+      this.pendingFirstLogit = evt.downbeatLogit ?? null;
       return { advanced: 0, barStart: false, locked: false };
     }
     this.periodSec = interval;
@@ -194,10 +214,16 @@ export class BeatClock {
     if (this.pendingDownbeat) this.downs.push(0);
     this.pendingDownbeat = false;
     let barStart = false;
-    if (evt.downbeat && this.observeDownbeat(0)) {
-      this.barIndex += 1;
-      barStart = true;
+    if (this.filter && evt.downbeatLogit !== undefined) {
+      this.filter.reset();
+      if (this.pendingFirstLogit !== null) this.filter.observe(this.pendingFirstLogit);
+      this.filter.step(evt.downbeatLogit);
+      barStart = this.applyFilter();
+    } else if (evt.downbeat) {
+      barStart = this.observeDownbeat(0);
     }
+    this.pendingFirstLogit = null;
+    if (barStart) this.barIndex += 1;
     return { advanced: 1, barStart, locked: true };
   }
 
@@ -212,7 +238,7 @@ export class BeatClock {
         // The beat was already counted (usually by a synthetic beat that the
         // late detection now corrects), so a downbeat flag may move the bar
         // phase but must not count the bar a second time.
-        if (evt.downbeat && this.observeDownbeat(0)) {
+        if (this.phaseEvidence(evt, 0)) {
           this.barIndex += 1;
           return { advanced: 0, barStart: true, locked: true };
         }
@@ -255,11 +281,15 @@ export class BeatClock {
       let barStart = crossed > 0;
       if (crossed > 0) this.barIndex += crossed;
       this.barAnchorAt = this.lastBeatAt - this.beatInBar * this.periodSec;
-      if (evt.downbeat && this.observeDownbeat(0)) {
+      if (this.phaseEvidence(evt, n)) {
         // Re-anchored onto this beat: it starts a bar the grid had not counted
         // (unless a skipped beat already crossed one on the way here).
         if (crossed === 0) this.barIndex += 1;
         barStart = true;
+      } else if (barStart && this.beatInBar !== 0) {
+        // The filter moved the bar line off the beat that had just crossed it.
+        this.barIndex -= 1;
+        barStart = false;
       }
       return { advanced: n, barStart, locked: true };
     }
@@ -275,6 +305,7 @@ export class BeatClock {
   private synthetic(wallTime: number): BeatAdvance {
     if (!this.locked) return { advanced: 0, barStart: false, locked: false };
     this.syntheticBeats += 1;
+    this.filter?.step(null);
     this.lastBeatAt = wallTime;
     this.beatIndex += 1;
     const total = this.beatInBar + 1;
@@ -291,6 +322,45 @@ export class BeatClock {
       return { advanced: 0, barStart: crossed > 0, locked: false };
     }
     return { advanced: 1, barStart: crossed > 0, locked: true };
+  }
+
+  /**
+   * Bar-phase evidence of a detected beat that moved the grid `steps` beats on
+   * (0: a counted beat detected late). Returns true when the beat became a bar
+   * start it was not before; the caller owns the bar count.
+   */
+  private phaseEvidence(evt: BeatEvent, steps: number): boolean {
+    if (this.filter && evt.downbeatLogit !== undefined) {
+      for (let i = 1; i < steps; i++) this.filter.step(null);
+      if (steps > 0) this.filter.step(evt.downbeatLogit);
+      else this.filter.observe(evt.downbeatLogit);
+      return this.applyFilter();
+    }
+    for (let i = 0; i < steps; i++) this.filter?.step(null);
+    return evt.downbeat && this.observeDownbeat(0);
+  }
+
+  /** Follow the filter's posterior with hysteresis; true when this beat became a bar start. */
+  private applyFilter(): boolean {
+    const post = this.filter!.posterior();
+    let meter = this.meterBeats;
+    let best = meter;
+    let bestP = post.meter.get(meter) ?? 0;
+    for (const [m, p] of post.meter) {
+      if (p > bestP) {
+        best = m;
+        bestP = p;
+      }
+    }
+    const switching = best !== meter && bestP >= METER_SWITCH;
+    if (switching) meter = best;
+    const { pos, p } = post.position(meter);
+    if (!switching && (pos === this.beatInBar || p < PHASE_SWITCH)) return false;
+    const before = this.beatInBar;
+    this.meterBeats = meter;
+    this.beatInBar = pos;
+    this.barAnchorAt = this.lastBeatAt - pos * this.periodSec;
+    return pos === 0 && before !== 0;
   }
 
   /**

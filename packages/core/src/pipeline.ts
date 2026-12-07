@@ -396,7 +396,7 @@ export class ShowPipeline {
       return;
     }
 
-    const hit = clock.onBeat({ wallTime, downbeat: evt.downbeat, detected: true });
+    const hit = clock.onBeat({ wallTime, downbeat: evt.downbeat, detected: true, downbeatLogit: evt.downbeatLogit });
     const confidence = 1 / (1 + Math.exp(-(beatLogit - 1)));
     this.announceBeat(wallTime, hit, { detected: true, downbeat: evt.downbeat, confidence, features });
     if (hit.advanced > 0) {
