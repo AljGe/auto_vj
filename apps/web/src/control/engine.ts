@@ -3,7 +3,7 @@
  * output-window channel, the bridge socket and MIDI into one object the HUD reads.
  */
 
-import type { CueMsg, EnvMsg, GridMsg, ModMsg } from '@autovj/core';
+import type { CueMsg, DirectorCommand, EnvMsg, GridMsg, ModMsg } from '@autovj/core';
 import { BUILT_IN_SCENES, Renderer, ShowState } from '@autovj/visuals';
 import type { SceneSpec } from '@autovj/visuals';
 import type { WorkerToControl } from '../analysis/protocol';
@@ -17,19 +17,23 @@ import type { StingDef } from '../stings/types';
 import { ChannelBus, LocalBus } from './bus';
 import type { ChannelMessage, OutputSettings } from './bus';
 import { MidiPorts } from './midi';
+import { ScenePreviews } from './scenePreviews';
 import { loadPersisted, loadStings, paramKey, savePersisted, storedStings, withSavedParams } from './settings';
 import type { SceneParamValues } from './settings';
-import { EngineStore } from './store';
+import { EngineStore, MODEL_FILES } from './store';
 import type { AppSettings, AppState } from './store';
 
 /** The output window counts as gone when it has been silent this long (it reports every second). */
 const OUTPUT_SILENCE_MS = 4000;
 const PERSIST_DELAY_MS = 300;
+/** Forecast confidence from which the HUD counts down to the drop. */
+const DROP_HUD_CONF = 0.5;
 
 export type StingPatch = Partial<Omit<StingDef, 'id' | 'svg' | 'builtin'>>;
 
 const OUTPUT_SETTINGS = (settings: AppSettings): OutputSettings => ({
   renderScale: settings.renderScale,
+  renderAuto: settings.renderAuto,
   calibrationFlash: settings.calibrationFlash,
   visualOffsetMs: settings.visualOffsetMs,
 });
@@ -65,6 +69,7 @@ export class ControlEngine {
   private outputFailed: string[] = [];
   private previewFailed: string[] = [];
   private previewLayer: StingLayer | null = null;
+  private scenePreviews: ScenePreviews | null = null;
   private previewTicks = 0;
   private sceneParams: SceneParamValues = {};
   private persistTimer: number | null = null;
@@ -132,12 +137,20 @@ export class ControlEngine {
     }
     this.worker.onmessage = (event: MessageEvent<WorkerToControl>) => this.onWorkerMessage(event.data);
     this.worker.onerror = (event) => this.store.set({ error: event.message || 'worker error' });
+    // Model and backend are chosen once per page load.
+    const settings = this.store.get().settings;
+    this.store.set({
+      analysis: { requestedModel: MODEL_FILES[settings.beatModel], requestedGpu: settings.gpuMode === 'dedicated' },
+    });
     this.worker.postMessage(
       {
         type: 'init',
         port,
-        modelUrl: '/models/beat_this_live_zero.onnx',
-        manifestUrl: '/models/beat_this_live_zero.json',
+        modelUrl: `/models/${MODEL_FILES[settings.beatModel]}.onnx`,
+        manifestUrl: `/models/${MODEL_FILES[settings.beatModel]}.json`,
+        fallbackModelUrl: `/models/${MODEL_FILES.zero}.onnx`,
+        fallbackManifestUrl: `/models/${MODEL_FILES.zero}.json`,
+        webgpu: settings.gpuMode === 'dedicated',
         melUrl: '/models/mel_fbanks.f32',
         // Worker times then are control-wall times (its own clock starts later).
         timeOrigin: performance.timeOrigin,
@@ -161,6 +174,20 @@ export class ControlEngine {
       this.previewLayer = new StingLayer(overlay);
       this.previewLayer.setStings(this.store.get().stings);
     }
+  }
+
+  /** Scene thumbnails; created on first use, shares the preview loop. */
+  get previews(): ScenePreviews {
+    if (!this.scenePreviews) {
+      this.scenePreviews = new ScenePreviews();
+      this.scenePreviews.setScenes(this.store.get().scenes);
+    }
+    return this.scenePreviews;
+  }
+
+  /** Put one scene on air now, as a hard cut; the director carries on from it. */
+  cutToScene(id: string): void {
+    this.worker?.postMessage({ type: 'cutTo', sceneId: id });
   }
 
   get previewOk(): boolean {
@@ -267,6 +294,7 @@ export class ControlEngine {
     // One number, not the whole scene list with every shader source.
     this.channel.post({ t: 'sceneParam', id, index, value });
     this.preview.onScenes(scenes);
+    this.scenePreviews?.setScenes(scenes);
     this.persist();
   }
 
@@ -296,7 +324,7 @@ export class ControlEngine {
     this.persist();
   }
 
-  command(cmd: 'nextScene' | 'blackoutOn' | 'blackoutOff'): void {
+  command(cmd: DirectorCommand): void {
     this.worker?.postMessage({ type: 'command', cmd });
   }
 
@@ -402,7 +430,7 @@ export class ControlEngine {
     this.outputWindow = null;
     this.outputSeenAt = 0;
     this.outputFailed = [];
-    this.store.set({ output: { open: false, connected: false, fps: 0, webgl: true } });
+    this.store.set({ output: { open: false, connected: false, fps: 0, webgl: true, scale: null, gpuTimed: false } });
     this.publishFailed();
   }
 
@@ -543,7 +571,20 @@ export class ControlEngine {
         this.channel.post({ ...msg, t: 'mod' });
         this.local.post({ ...msg, t: 'mod' });
         this.queueState({ mod: msg });
-        this.sendBridge({ t: 'mod', state: msg.state, tension: msg.tension });
+        if (msg.dropAt !== undefined && (msg.dropConf ?? 0) >= DROP_HUD_CONF) {
+          this.store.set({ predictedDropAt: msg.dropAt });
+        }
+        this.sendBridge({
+          t: 'mod',
+          state: msg.state,
+          tension: msg.tension,
+          style: msg.style ?? '',
+          dropConf: msg.dropConf ?? 0,
+          dropIn:
+            msg.dropAt !== undefined && this.lastGrid && this.lastGrid.period > 0
+              ? (msg.dropAt - performance.now() / 1000) / this.lastGrid.period
+              : 64,
+        });
         break;
       case 'cue':
         if (msg.cue.kind === 'sting' && msg.cue.trigger === 'predrop') {
@@ -563,6 +604,18 @@ export class ControlEngine {
         break;
       case 'progress':
         this.queueState({ progress: msg.value });
+        break;
+      case 'analysis':
+        this.store.set({
+          analysis: {
+            requestedModel: msg.model,
+            requestedGpu: false,
+            ...this.store.get().analysis,
+            backend: msg.backend,
+            model: msg.model,
+            ...(msg.note ? { note: msg.note } : {}),
+          },
+        });
         break;
       case 'error':
         this.store.set({ error: msg.message });
@@ -612,8 +665,17 @@ export class ControlEngine {
         this.outputSeenAt = performance.now();
         const output = this.store.get().output;
         const webgl = msg.ok !== false;
-        if (!output.open || !output.connected || output.fps !== msg.value || output.webgl !== webgl) {
-          this.store.set({ output: { open: true, connected: true, fps: msg.value, webgl } });
+        const scale = typeof msg.scale === 'number' && Number.isFinite(msg.scale) ? msg.scale : null;
+        const gpuTimed = msg.gpuTimed === true;
+        if (
+          !output.open ||
+          !output.connected ||
+          output.fps !== msg.value ||
+          output.webgl !== webgl ||
+          output.scale !== scale ||
+          output.gpuTimed !== gpuTimed
+        ) {
+          this.store.set({ output: { open: true, connected: true, fps: msg.value, webgl, scale, gpuTimed } });
         }
         this.outputFailed = Array.isArray(msg.failed) ? msg.failed.filter((id) => typeof id === 'string') : [];
         this.publishFailed();
@@ -694,6 +756,9 @@ export class ControlEngine {
       const frame = this.preview.frame();
       this.previewLayer?.update(frame);
       this.previewRenderer.render(frame, this.store.get().scenes);
+      const onAir = frame.slotB ? frame.slotB.id : frame.slotA.id;
+      if (onAir !== this.store.get().liveScene) this.store.set({ liveScene: onAir });
+      this.scenePreviews?.tick(frame);
     }, 33);
   }
 
@@ -708,7 +773,8 @@ export class ControlEngine {
     const scenes = this.store.get().scenes.filter((s) => s.enabled);
     this.worker?.postMessage({
       type: 'catalog',
-      scenes: scenes.map((s) => ({ id: s.id, tags: s.tags })),
+      // Imported scenes without a set of their own cycle as one set.
+      scenes: scenes.map((s) => ({ id: s.id, tags: s.tags, styles: s.styles?.length ? s.styles : ['imported'] })),
     });
   }
 
@@ -726,6 +792,7 @@ export class ControlEngine {
     this.store.set({ scenes });
     this.preview.onScenes(scenes);
     this.previewRenderer?.prepare(scenes);
+    this.scenePreviews?.setScenes(scenes);
     this.channel.post({ t: 'scenes', scenes });
     this.sendCatalog();
   }

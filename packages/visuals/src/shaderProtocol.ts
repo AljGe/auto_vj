@@ -25,6 +25,9 @@
  * | `uPhrasePhase` | 0..1 over the current phrase (8/16 bars) |
  * | `uSinceDrop` | seconds since the last entry into DROP (1e4 when none) |
  * | `uSection` | seconds since the director state last changed |
+ * | `uDropIn` | beats until the forecast drop, counting down continuously (64 when none) |
+ * | `uDropConf` | 0..1 confidence in that forecast |
+ * | `uAnticipation` | 0..1 ramp over the last 4 bars before a forecast drop, scaled by its confidence; 0 after it |
  * | `uBpm`, `uBar` | tempo, bar index |
  * | `uPalette[4]` | director palette |
  * | `uParams[8]` | scene sliders 0..1 (`uParam0`..`uParam7` are aliases) |
@@ -72,6 +75,9 @@ uniform float uPhrasePhase;
 uniform float uSinceDrop;
 uniform float uSection;
 uniform float uKickPulse;
+uniform float uDropIn;
+uniform float uDropConf;
+uniform float uAnticipation;
 uniform vec3 uPalette[4];
 uniform float uParams[8];
 uniform vec3 uCam;
@@ -126,6 +132,9 @@ export const SCENE_UNIFORMS = [
   'uSinceDrop',
   'uSection',
   'uKickPulse',
+  'uDropIn',
+  'uDropConf',
+  'uAnticipation',
   'uPalette',
   'uParams',
   'uCam',

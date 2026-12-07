@@ -1,5 +1,6 @@
 import type { SceneSpec } from '../engine/showState';
 import { EXTRA_SCENES } from './extra';
+import { INNER_SCENES } from './inner';
 import { COMMON, param } from './lib';
 import { STYLE_SCENES } from './styles';
 
@@ -588,6 +589,7 @@ export const BUILT_IN_SCENES: SceneSpec[] = [
     id: 'nebula',
     name: 'Nebula',
     tags: ['AMBIENT', 'COOLDOWN'],
+    styles: ['light-lab'],
     feedback: false,
     enabled: true,
     params: [param('Scale', 0.4), param('Drift', 0.4)],
@@ -597,6 +599,7 @@ export const BUILT_IN_SCENES: SceneSpec[] = [
     id: 'kaleido-feedback',
     name: 'Kaleido Feedback',
     tags: ['AMBIENT', 'GROOVE'],
+    styles: ['light-lab'],
     feedback: true,
     enabled: true,
     params: [param('Wedges', 0.5), param('Trail', 0.5)],
@@ -606,6 +609,7 @@ export const BUILT_IN_SCENES: SceneSpec[] = [
     id: 'plasma',
     name: 'Liquid Chrome',
     tags: ['AMBIENT', 'BUILDUP'],
+    styles: ['extinct', 'light-lab'],
     feedback: false,
     enabled: true,
     params: [param('Warp', 0.5), param('Scale', 0.4)],
@@ -615,6 +619,7 @@ export const BUILT_IN_SCENES: SceneSpec[] = [
     id: 'tunnel',
     name: 'Tunnel',
     tags: ['GROOVE', 'BUILDUP', 'PEAK'],
+    styles: ['warehouse'],
     feedback: false,
     enabled: true,
     params: [param('Twist', 0.6), param('Panels', 0.5)],
@@ -624,6 +629,7 @@ export const BUILT_IN_SCENES: SceneSpec[] = [
     id: 'ridgeline',
     name: 'Ridgeline',
     tags: ['GROOVE', 'COOLDOWN'],
+    styles: ['warehouse', 'light-lab'],
     feedback: false,
     enabled: true,
     params: [param('Height', 0.5), param('Detail', 0.4)],
@@ -633,6 +639,7 @@ export const BUILT_IN_SCENES: SceneSpec[] = [
     id: 'blocks',
     name: 'Block City',
     tags: ['GROOVE', 'COOLDOWN', 'PEAK'],
+    styles: ['warehouse'],
     feedback: false,
     enabled: true,
     params: [param('Height', 0.5), param('Spread', 0.5)],
@@ -642,6 +649,7 @@ export const BUILT_IN_SCENES: SceneSpec[] = [
     id: 'riser-rings',
     name: 'Riser Rings',
     tags: ['BUILDUP'],
+    styles: ['warehouse'],
     feedback: false,
     enabled: true,
     params: [param('Rings', 0.5), param('Segments', 0)],
@@ -651,6 +659,7 @@ export const BUILT_IN_SCENES: SceneSpec[] = [
     id: 'starfield-warp',
     name: 'Starfield Warp',
     tags: ['BUILDUP', 'DROP', 'PEAK'],
+    styles: ['warehouse'],
     feedback: false,
     enabled: true,
     params: [param('Density', 0.5), param('Streak', 0.5)],
@@ -660,6 +669,7 @@ export const BUILT_IN_SCENES: SceneSpec[] = [
     id: 'burst-particles',
     name: 'Burst Particles',
     tags: ['DROP', 'PEAK', 'GROOVE'],
+    styles: ['warehouse', 'light-lab'],
     feedback: false,
     enabled: true,
     params: [param('Count', 0.5), param('Spread', 0.5)],
@@ -669,6 +679,7 @@ export const BUILT_IN_SCENES: SceneSpec[] = [
     id: 'fracture',
     name: 'Fracture',
     tags: ['DROP', 'PEAK'],
+    styles: ['warehouse'],
     feedback: false,
     enabled: true,
     params: [param('Shards', 0.4), param('Tumble', 0.6)],
@@ -676,4 +687,5 @@ export const BUILT_IN_SCENES: SceneSpec[] = [
   },
   ...EXTRA_SCENES,
   ...STYLE_SCENES,
+  ...INNER_SCENES,
 ];

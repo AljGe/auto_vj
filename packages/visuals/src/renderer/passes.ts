@@ -93,8 +93,8 @@ void main() {
 }`;
 
 /**
- * Crossfade + zoom + chromatic offset, then in linear light: bloom, vignette,
- * exposure, palette tint, saturation, contrast; filmic tonemap (ACES fit);
+ * Crossfade + zoom + chromatic offset, then in linear light: bloom, vignette
+ * (tightened by the drop anticipation), exposure, palette tint, saturation, contrast; filmic tonemap (ACES fit);
  * sRGB encode; display-space strobe, flash and blackout; triangular dither.
  */
 export const COMPOSITE = `#version 300 es
@@ -116,6 +116,7 @@ uniform float uFlash;
 uniform float uBlackout;
 uniform float uPaletteMix;
 uniform float uSeed;
+uniform float uAnticipation;
 uniform vec3 uPalette[4];
 
 const vec3 LUMA = vec3(0.2126, 0.7152, 0.0722);
@@ -171,7 +172,7 @@ void main() {
   col += texture(texBloom, vUv).rgb * uBloom;
 
   vec2 v = vUv - 0.5;
-  col *= 1.0 - 0.7 * dot(v, v);
+  col *= max(1.0 - (0.7 + 1.5 * uAnticipation) * dot(v, v), 0.0);
   col *= uExposure;
 
   float luma = dot(col, LUMA);
@@ -189,6 +190,16 @@ void main() {
 
   float n = hash12(gl_FragCoord.xy + uSeed) + hash12(gl_FragCoord.xy + uSeed + 61.7) - 1.0;
   fragColor = vec4(col + n / 255.0, 1.0);
+}`;
+
+/** Plain resample: carries a scene's feedback history into targets of a new size. */
+export const COPY = `#version 300 es
+precision highp float;
+in vec2 vUv;
+out vec4 fragColor;
+uniform sampler2D src;
+void main() {
+  fragColor = texture(src, vUv);
 }`;
 
 export const BORDER = `#version 300 es

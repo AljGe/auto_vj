@@ -6,7 +6,10 @@ import type { StingDef } from '../stings/types';
 /** Channel protocol between the control window and the output window. */
 
 export interface OutputSettings {
+  /** Scene resolution, or its ceiling when `renderAuto` is on. */
   renderScale: number;
+  /** Lower the scene resolution when frames would miss the display refresh. */
+  renderAuto: boolean;
   calibrationFlash: boolean;
   visualOffsetMs: number;
 }
@@ -43,8 +46,11 @@ export type ChannelMessage =
   | { t: 'pong'; t1: number; t2: number; timeOrigin: number }
   | { t: 'hello' }
   | { t: 'ready' }
-  /** Output status, once a second: frame rate, WebGL health, scenes whose shader failed. */
-  | { t: 'fps'; value: number; ok?: boolean; failed?: string[] }
+  /**
+   * Output status, once a second: frame rate, WebGL health, scenes whose shader
+   * failed, the scene scale in use and whether the GPU reports its frame time.
+   */
+  | { t: 'fps'; value: number; ok?: boolean; failed?: string[]; scale?: number; gpuTimed?: boolean }
   /** The output window is closing. */
   | { t: 'bye' }
   | { t: 'shutdown' };

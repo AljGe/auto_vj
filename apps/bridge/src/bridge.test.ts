@@ -104,6 +104,19 @@ describe('bridge', () => {
     expect(tension?.args[0].value).toBeCloseTo(0.72, 4);
   });
 
+  it('re-exports the style set when it changes', async () => {
+    ws.send(JSON.stringify({ t: 'mod', state: 'GROOVE', tension: 0.1, style: 'inner-landscape' }));
+    const style = await waitFor('/autovj/style');
+    expect(style?.args[0]).toEqual({ type: 's', value: 'inner-landscape' });
+  });
+
+  it('re-exports the drop forecast', async () => {
+    ws.send(JSON.stringify({ t: 'mod', state: 'BUILDUP', tension: 0.9, dropIn: 7.5, dropConf: 0.8 }));
+    const forecast = await waitFor('/autovj/forecast');
+    expect(forecast?.args[0].value).toBeCloseTo(7.5, 4);
+    expect(forecast?.args[1].value).toBeCloseTo(0.8, 4);
+  });
+
   it('sends the four band envelopes', async () => {
     ws.send(JSON.stringify({ t: 'env', kick: 1, snare: 0.5, mid: 0.25, air: 0.125 }));
     const env = await waitFor('/autovj/env');

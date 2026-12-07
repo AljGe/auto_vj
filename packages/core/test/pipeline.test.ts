@@ -51,6 +51,13 @@ interface BeatRecord {
   state: string;
 }
 
+/** The director's drop forecast as each mod carried it. */
+interface ForecastEntry {
+  now: number;
+  dropAt?: number;
+  conf: number;
+}
+
 /** A state the director entered: `now` is when the pipeline said so (processing time = audio time here). */
 interface StateEntry {
   now: number;
@@ -66,7 +73,14 @@ function ofKind<K extends Cue['kind']>(cues: CueMsg[], kind: K): (CueOf<K> & { a
 async function runTrack(
   name: string,
   opts: { offsetMs?: number; collect?: boolean } = {},
-): Promise<{ beats: BeatRecord[]; cues: CueMsg[]; clock: BeatClock; grids: GridMsg[]; states: StateEntry[] }> {
+): Promise<{
+  beats: BeatRecord[];
+  cues: CueMsg[];
+  clock: BeatClock;
+  grids: GridMsg[];
+  states: StateEntry[];
+  forecasts: ForecastEntry[];
+}> {
   const fbanks = readF32(modelPath('mel_fbanks.f32'));
   const manifest = readJson<ModelManifest>(modelPath('beat_this_live_zero.json'));
   const { samples, sampleRate } = readWav(fixturePath(`${name}.wav`));
@@ -87,6 +101,7 @@ async function runTrack(
   const cues: CueMsg[] = [];
   const grids: GridMsg[] = [];
   const states: StateEntry[] = [];
+  const forecasts: ForecastEntry[] = [];
   let pendingState = 'GROOVE';
   const collect = opts.collect ?? true;
   const pipeline = new ShowPipeline(
@@ -129,6 +144,7 @@ async function runTrack(
       },
       env: () => undefined,
       mod: (m) => {
+        if (collect) forecasts.push({ now: nowSec, dropAt: m.dropAt, conf: m.dropConf ?? 0 });
         if (m.state !== pendingState) states.push({ now: nowSec, state: m.state });
         pendingState = m.state;
       },
@@ -151,7 +167,7 @@ async function runTrack(
     await pipeline.pushQuantum(samples.subarray(pos, end), pos);
   }
   await pipeline.reset();
-  return { beats, cues, clock, grids, states };
+  return { beats, cues, clock, grids, states, forecasts };
 }
 
 function fMeasure(truth: number[], detected: number[], tol = 0.07): { f: number; matched: number[] } {
@@ -204,7 +220,7 @@ describe('ShowPipeline', () => {
     async () => {
       const truth = readJson<Truth>(fixturePath('truth.json')) as unknown as Record<string, Truth>;
       const edm = truth['edm128'];
-      const { beats, cues, grids, states } = await runTrack('edm128_22050', { offsetMs: 120 });
+      const { beats, cues, grids, states, forecasts } = await runTrack('edm128_22050', { offsetMs: 120 });
       const detected = beats.filter((b) => b.detected && b.locked).map((b) => b.beatWall);
       const matched = fMeasure(edm.beats, detected);
       expect(matched.f).toBeGreaterThanOrEqual(0.95);
@@ -308,6 +324,17 @@ describe('ShowPipeline', () => {
         const bar = Math.floor((g.beatWall - dropAt) / barSec + 0.05);
         expect(g.phraseBar).toBe(bar % 8);
       }
+
+      // The forecast points at the drop's downbeat through the last half of the
+      // build, and stays unsure while the breakdown has not built at all.
+      const late = forecasts.filter((m) => m.now > 20 * barSec && m.now < dropAt - 0.05);
+      expect(late.length).toBeGreaterThan(10);
+      for (const m of late) {
+        expect(Math.abs(m.dropAt! - dropAt)).toBeLessThan(0.06);
+        expect(m.conf).toBeGreaterThanOrEqual(0.5);
+      }
+      for (const m of forecasts.filter((e) => e.now < 16 * barSec)) expect(m.conf).toBeLessThanOrEqual(0.3);
+      expect(forecasts.filter((m) => m.now > dropAt + 0.05 && m.now < 34 * barSec).every((m) => m.conf === 0)).toBe(true);
 
       // PEAK cuts on its phrase grid (every 4 bars from the drop).
       const peakCuts = hardCuts.filter((c) => c.at > dropFlash!.at);

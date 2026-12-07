@@ -49,6 +49,14 @@ const DIAMOND = `${HEAD} stroke-width="4">
 <path d="M50 32 68 50 50 68 32 50Z" fill="currentColor" stroke="none"/>
 </svg>`;
 
+/** Short mantras for the Inner Landscape set: a line of spaced serif capitals between two hairlines. */
+function mantra(text: string): string {
+  return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 60" fill="currentColor" stroke="currentColor">
+<path d="M60 10H260M60 50H260" stroke-width="0.6" stroke-opacity="0.6"/>
+<text x="160" y="36" text-anchor="middle" font-family="Georgia, 'Times New Roman', serif" font-size="15" letter-spacing="3" stroke="none">${text}</text>
+</svg>`;
+}
+
 function builtin(id: string, name: string, svg: string, patch: Partial<StingDef>): StingDef {
   return { ...DEFAULT_STING, id, name, svg, builtin: true, ...patch };
 }
@@ -96,4 +104,24 @@ export const BUILT_IN_STINGS: readonly StingDef[] = [
     enabled: false,
     react: 0,
   }),
+  ...(
+    [
+      ['mantra-door', 'Mantra: door', 'EVERY FOREST IS A DOOR'],
+      ['mantra-held', 'Mantra: held', 'I AM HELD BY THE LIGHT'],
+      ['mantra-sky', 'Mantra: sky', 'BREATHE. THE SKY IS OPEN'],
+    ] as const
+  ).map(([id, name, text]) =>
+    builtin(id, name, mantra(text), {
+      triggers: ['breakdown'],
+      preset: 'drift',
+      durBeats: 16,
+      y: 0.8,
+      scale: 0.95,
+      blend: 'screen',
+      glow: 0.4,
+      tintSlot: 3,
+      react: 0,
+      enabled: false,
+    }),
+  ),
 ];

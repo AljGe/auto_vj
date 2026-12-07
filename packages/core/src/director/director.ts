@@ -31,12 +31,24 @@
  * the director's idea of the active scene is not touched. Manual commands
  * (next scene, blackout) and the calibration flash always pass.
  *
+ * Styles. Scenes belong to style sets; the director picks only from the
+ * current set and tints the palette towards it. In auto mode it moves to the
+ * next set at a breakdown once the set has run `styleMinBars`, or at a groove,
+ * cooldown or ambient phrase cut after `styleMaxBars`; never inside a build,
+ * drop or peak, so a build and its drop share one look.
+ *
+ * Forecast. Every mod carries the director's guess of the next drop (`dropAt`,
+ * `dropConf`) so the visuals can build towards it: an armed beat, otherwise the
+ * phrase boundary a running build points at, otherwise the next boundary of a
+ * long breakdown. The confidence grows with the build's tension and stage.
+ *
  * All cue times are beat wall times; the pipeline adds the user's visual offset.
  */
 
 import type { BeatFeatures } from '../features/structure';
 import { DEFAULT_DIRECTOR_CONFIG, type DirectorConfig } from './defaults';
 import { modFor, mulberry32, paletteFor } from './palettes';
+import { STYLE_ALL, STYLE_AUTO, styleOrder, tintPalette } from './styles';
 import type {
   Cue,
   CueMsg,
@@ -54,6 +66,8 @@ import { DEFAULT_SHOW_SETTINGS } from './types';
 export interface CatalogScene {
   id: string;
   tags: DirectorState[];
+  /** Style set ids the scene belongs to; none: only played when sets are ignored. */
+  styles?: string[];
 }
 
 export type ScenePicker = (state: DirectorState, exclude: string[]) => string;
@@ -114,6 +128,10 @@ const SCENE_TAGS: Record<DirectorState, DirectorState[]> = {
   COOLDOWN: ['COOLDOWN', 'GROOVE', 'AMBIENT'],
 };
 
+function clamp01(x: number): number {
+  return Math.min(1, Math.max(0, x));
+}
+
 function mean(values: number[], count: number): number {
   const from = Math.max(0, values.length - count);
   if (values.length === from) return 0;
@@ -133,6 +151,10 @@ export class ShowDirector {
   private activeSceneId = '';
   private activeTags: DirectorState[] = [];
   private recent: string[] = [];
+  /** Style set ids the catalog uses, in cycling order; the auto-mode set and its first beat. */
+  private styles: string[] = [];
+  private styleId = '';
+  private styleSince = 0;
   private tension = 0;
   private lastLevel = -60;
 
@@ -180,6 +202,9 @@ export class ShowDirector {
   private provisional: Provisional | null = null;
   private probe: Probe | null = null;
   private lastKickAt = NEVER;
+  /** Director beat of the forecast drop, or NEVER; and its confidence. */
+  private forecastBeat = NEVER;
+  private forecastConf = 0;
 
   constructor(
     private readonly cfg: DirectorConfig = DEFAULT_DIRECTOR_CONFIG,
@@ -252,21 +277,50 @@ export class ShowDirector {
     this.provisional = null;
     this.probe = null;
     this.lastKickAt = NEVER;
+    this.forecastBeat = NEVER;
+    this.forecastConf = 0;
     this.activeSceneId = '';
     this.activeTags = [];
     this.recent = [];
+    this.styleSince = 0;
   }
 
   setCatalog(scenes: CatalogScene[]): void {
-    this.catalog = scenes.map((s) => ({ id: s.id, tags: s.tags.slice() }));
+    this.catalog = scenes.map((s) => ({ id: s.id, tags: s.tags.slice(), styles: s.styles?.slice() ?? [] }));
     const active = this.catalog.find((s) => s.id === this.activeSceneId);
     this.activeTags = active ? active.tags.slice() : [];
+    this.styles = styleOrder(this.catalog.flatMap((s) => s.styles ?? []));
+    if (!this.styles.includes(this.styleId)) {
+      this.styleId = this.styles[0] ?? '';
+      this.styleSince = this.beat;
+    }
   }
 
   applySettings(s: ShowSettings): void {
+    const before = this.style;
     this.settings = { ...s };
     // A cut queued by the auto director must not fire after it was switched off.
     if (!s.autoDirector) this.pendingCut = null;
+    const pinned = this.settings.styleSet ?? STYLE_AUTO;
+    if (pinned !== STYLE_AUTO && pinned !== STYLE_ALL && this.styles.includes(pinned)) {
+      // Unpinning later carries on from the pinned set.
+      if (this.styleId !== pinned) this.styleSince = this.beat;
+      this.styleId = pinned;
+    }
+    if (this.style !== before) this.restyle();
+  }
+
+  /** The set scenes are picked from now; '' for the whole catalog. */
+  get style(): string {
+    const choice = this.settings.styleSet ?? STYLE_AUTO;
+    if (choice === STYLE_ALL || this.styles.length === 0) return '';
+    if (choice !== STYLE_AUTO && this.styles.includes(choice)) return choice;
+    return this.styleId;
+  }
+
+  /** Style set ids the catalog uses, in cycling order. */
+  get styleSets(): string[] {
+    return this.styles.slice();
   }
 
   /** Tell the director which scene is on screen after a cut it did not make. */
@@ -368,6 +422,7 @@ export class ShowDirector {
     }
 
     this.updateBuild(f, at, cues);
+    this.updateForecast(f);
 
     if (this.pendingCut && input.barStart && this.settings.autoDirector) {
       const { sceneId, xfadeMs } = this.pendingCut;
@@ -424,7 +479,21 @@ export class ShowDirector {
     if (cmd === 'blackoutOff') return [{ type: 'cue', at: now, cue: { kind: 'blackout', on: false } }];
     // A manual cut replaces whatever the director had queued.
     this.pendingCut = null;
+    if (cmd === 'nextStyle') {
+      const choice = this.settings.styleSet ?? STYLE_AUTO;
+      // A pinned or ignored set is the operator's own choice; there is nothing to step.
+      if (choice !== STYLE_AUTO || this.styles.length < 2) return [];
+      this.advanceStyle();
+    }
     const sceneId = this.choose(this.stateValue);
+    return [this.cutMsg(sceneId, 'hard', 0, now)];
+  }
+
+  /** A manual hard cut to one scene; it replaces any queued cut. */
+  cutTo(sceneId: string, now: number): CueMsg[] {
+    this.pendingCut = null;
+    this.recent.push(sceneId);
+    if (this.recent.length > RECENT) this.recent.shift();
     return [this.cutMsg(sceneId, 'hard', 0, now)];
   }
 
@@ -445,13 +514,20 @@ export class ShowDirector {
     // The build's look follows the tension, pushed further as the build escalates.
     const drive = this.stateValue === 'BUILDUP' ? this.tension * (0.5 + 0.25 * this.buildStage) : this.tension;
     const m = modFor(this.stateValue, drive, this.settings.intensity);
-    return {
+    const msg: ModMsg = {
       type: 'mod',
       state: this.stateValue,
       tension: this.tension,
       ...m,
-      palette: paletteFor(this.stateValue, this.hue, this.tension),
+      palette: tintPalette(paletteFor(this.stateValue, this.hue, this.tension), this.style),
+      dropConf: 0,
     };
+    if (this.style !== '') msg.style = this.style;
+    if (this.forecastBeat >= this.beat && this.stateValue !== 'DROP') {
+      msg.dropAt = this.beatWall + (this.forecastBeat - this.beat) * this.period;
+      msg.dropConf = this.forecastConf;
+    }
+    return msg;
   }
 
   private inKickSection(): boolean {
@@ -530,6 +606,7 @@ export class ShowDirector {
         if (prev !== 'BUILDUP') this.setAnchor(this.nearestBarStart(entryBeat - this.kickAbsent));
         this.breakdownLevel = null;
         this.sting('breakdown', at, cues);
+        if (this.styleDue(this.cfg.styleMinBars)) this.advanceStyle();
         this.queueCut('AMBIENT', ['AMBIENT'], 2 * barMs);
         break;
       case 'GROOVE':
@@ -559,7 +636,7 @@ export class ShowDirector {
   /** Queue a crossfade for the next bar line unless the scene on screen already fits. */
   private queueCut(state: DirectorState, fitting: DirectorState[], xfadeMs: number): void {
     if (!this.settings.autoDirector) return;
-    if (this.activeSceneId !== '' && fitting.some((t) => this.activeTags.includes(t))) {
+    if (this.activeSceneId !== '' && this.inStyle(this.activeSceneId) && fitting.some((t) => this.activeTags.includes(t))) {
       this.pendingCut = null;
       return;
     }
@@ -719,6 +796,40 @@ export class ShowDirector {
     }
   }
 
+  /** Where the next drop is expected and how sure the director is. */
+  private updateForecast(f: BeatFeatures | null): void {
+    this.forecastBeat = NEVER;
+    this.forecastConf = 0;
+    const s = this.stateValue;
+    if (s === 'DROP' || s === 'PEAK' || !this.dropAllowed()) return;
+    const unit = this.unit;
+    const beats = this.phraseBeats;
+    const toBoundary = beats - this.mod(this.beat - this.anchor, beats);
+    // A breakdown arms every late bar line; only a build's armed beat is a real forecast.
+    if (this.armed?.from === 'build') {
+      this.forecastBeat = this.armed.beat;
+      this.forecastConf = 0.9;
+      return;
+    }
+    if (s === 'BUILDUP') {
+      const inBuild = this.beat - this.stateSince;
+      const rolling = (f?.rollRate ?? 0) >= this.cfg.predropRoll;
+      // A build that escalated early is heading for the half-phrase line.
+      const half = beats / 2;
+      const to = toBoundary > half && (rolling || this.buildStage >= 2) ? toBoundary - half : toBoundary;
+      this.forecastBeat = this.beat + to;
+      const grown = Math.min(1, inBuild / (2 * unit));
+      const stage = 0.45 + 0.2 * this.buildStage + (rolling ? 0.1 : 0);
+      this.forecastConf = clamp01(this.tension * stage * (0.5 + 0.5 * grown));
+      return;
+    }
+    const longBreak = this.beat - this.stateSince >= this.cfg.breakdownMinBars * unit - 2;
+    if (s === 'AMBIENT' && longBreak && this.kickRef !== null) {
+      this.forecastBeat = this.beat + toBoundary;
+      this.forecastConf = 0.25;
+    }
+  }
+
   /** Phrase boundaries: `phrase` sting and the automatic cut of the state. */
   private onPhrase(barStart: boolean, at: number, cues: CueMsg[]): void {
     const unit = this.unit;
@@ -739,9 +850,11 @@ export class ShowDirector {
     const every = Math.max(1, Math.round(bars / this.settings.cutRate)) * unit;
     if (since <= 0 || since % every !== 0 || this.beat - this.lastCutBeat < 2 * unit) return;
     const barMs = this.period * unit * 1000;
+    const restyle = s !== 'PEAK' && this.styleDue(this.cfg.styleMaxBars);
+    if (restyle) this.advanceStyle();
     const sceneId = this.choose(s);
     if (s === 'AMBIENT') cues.push(this.cutMsg(sceneId, 'xfade', 2 * barMs, at));
-    else if (s === 'COOLDOWN') cues.push(this.cutMsg(sceneId, 'xfade', barMs, at));
+    else if (s === 'COOLDOWN' || restyle) cues.push(this.cutMsg(sceneId, 'xfade', barMs, at));
     else cues.push(this.cutMsg(sceneId, 'hard', 0, at));
     if (s === 'PEAK' && this.settings.intensity >= 0.5) this.flash(0.5, at, cues);
     this.hue = (this.hue + 0.137 + 0.1 * this.rand()) % 1;
@@ -801,18 +914,48 @@ export class ShowDirector {
     cues.push({ type: 'cue', at, cue: { kind: 'sting', trigger, period: this.period, meter: this.meter } });
   }
 
+  /** Auto mode only: the current set has run at least this many bars. */
+  private styleDue(bars: number): boolean {
+    if ((this.settings.styleSet ?? STYLE_AUTO) !== STYLE_AUTO || this.styles.length < 2) return false;
+    return this.beat - this.styleSince >= bars * this.unit;
+  }
+
+  private advanceStyle(): void {
+    const i = this.styles.indexOf(this.styleId);
+    this.styleId = this.styles[(i + 1) % this.styles.length];
+    this.styleSince = this.beat;
+  }
+
+  /**
+   * The set changed outside the musical flow (operator pin, next style): cut
+   * to it on the next bar line, crossfading over a bar.
+   */
+  private restyle(): void {
+    if (!this.settings.autoDirector || this.activeSceneId === '' || this.inStyle(this.activeSceneId)) return;
+    this.pendingCut = { sceneId: this.choose(this.stateValue), xfadeMs: this.period * this.unit * 1000 };
+  }
+
+  private inStyle(sceneId: string): boolean {
+    const style = this.style;
+    if (style === '') return true;
+    return this.catalog.find((s) => s.id === sceneId)?.styles?.includes(style) ?? false;
+  }
+
   private choose(state: DirectorState): string {
     const exclude = this.recent.slice();
     let id: string;
     if (this.picker) {
       id = this.picker(state, exclude);
     } else {
+      const style = this.style;
+      const inSet = style === '' ? [] : this.catalog.filter((s) => s.styles?.includes(style));
+      const base = inSet.length > 0 ? inSet : this.catalog;
       let pool: CatalogScene[] = [];
       for (const tag of SCENE_TAGS[state]) {
-        pool = this.catalog.filter((s) => s.tags.includes(tag));
+        pool = base.filter((s) => s.tags.includes(tag));
         if (pool.length > 0) break;
       }
-      if (pool.length === 0) pool = this.catalog;
+      if (pool.length === 0) pool = base;
       const candidates = pool.filter((s) => !exclude.includes(s.id));
       const list = candidates.length > 0 ? candidates : pool;
       id = list.length === 0 ? 'nebula' : list[Math.floor(this.rand() * list.length)].id;

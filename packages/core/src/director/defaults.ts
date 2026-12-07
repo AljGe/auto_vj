@@ -46,6 +46,10 @@ export interface DirectorConfig {
   dropConfirmMs: number;
   /** Typical delay of the kick onset detector (ms), subtracted from the time it reports. */
   kickLatencyMs: number;
+  /** In auto style mode a breakdown moves to the next style set once the set has run this many bars. */
+  styleMinBars: number;
+  /** ...and a groove, cooldown or ambient phrase cut does once it has run this many. */
+  styleMaxBars: number;
 }
 
 export const DEFAULT_DIRECTOR_CONFIG: DirectorConfig = {
@@ -72,4 +76,6 @@ export const DEFAULT_DIRECTOR_CONFIG: DirectorConfig = {
   predropRoll: 5,
   dropConfirmMs: 100,
   kickLatencyMs: 7,
+  styleMinBars: 32,
+  styleMaxBars: 64,
 };

@@ -1,5 +1,6 @@
 import type {
   CueMsg,
+  DirectorCommand,
   DirectorState,
   EnvMsg,
   ErrorMsg,
@@ -23,12 +24,21 @@ export type ControlToWorker =
        * from the page's by the worker's start delay.
        */
       timeOrigin?: number;
+      /**
+       * Run the model on WebGPU, on the high-performance adapter, with its caches
+       * kept on the GPU. Falls back to wasm when WebGPU is unavailable.
+       */
+      webgpu?: boolean;
+      /** Model to load when its manifest is missing: the shipped default. */
+      fallbackModelUrl?: string;
+      fallbackManifestUrl?: string;
     }
   | { type: 'reset' }
   | (ShowSettings & { type: 'settings' })
-  | { type: 'catalog'; scenes: { id: string; tags: DirectorState[] }[] }
+  | { type: 'catalog'; scenes: { id: string; tags: DirectorState[]; styles?: string[] }[] }
   | { type: 'midi'; status: number; data: number[] }
-  | { type: 'command'; cmd: 'nextScene' | 'blackoutOn' | 'blackoutOff' }
+  | { type: 'command'; cmd: DirectorCommand }
+  | { type: 'cutTo'; sceneId: string }
   | { type: 'demo'; on: boolean };
 
 export type WorkerToControl =
@@ -39,4 +49,6 @@ export type WorkerToControl =
   | MidiMsg
   | StatMsg
   | ErrorMsg
-  | { type: 'progress'; value: number };
+  | { type: 'progress'; value: number }
+  /** What the analysis actually runs on; `note` says why it differs from what was asked. */
+  | { type: 'analysis'; backend: 'wasm' | 'webgpu'; model: string; note?: string };

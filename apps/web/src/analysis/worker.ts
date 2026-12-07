@@ -1,9 +1,11 @@
 /**
  * Analysis worker: owns the ONNX session and the whole @autovj/core pipeline.
- * No ML runs on any render thread; show timing never depends on rAF.
+ * No ML runs on any render thread; show timing never depends on rAF. The model
+ * runs on wasm, or on WebGPU (high-performance adapter, KV rings left on the GPU)
+ * when asked and available.
  */
 
-import * as ort from 'onnxruntime-web/wasm';
+import type * as OrtWeb from 'onnxruntime-web';
 import {
   BandEnvelopes,
   BeatClock,
@@ -19,10 +21,8 @@ import {
   Timeline,
 } from '@autovj/core';
 import type { ModelManifest, OrtBackend, PipelineSink } from '@autovj/core';
+import { gpuRings } from './gpuRings';
 import type { ControlToWorker, WorkerToControl } from './protocol';
-
-ort.env.wasm.wasmPaths = '/ort/';
-ort.env.wasm.numThreads = 1;
 
 const MAX_BACKLOG = 86;
 const scope = self as unknown as { postMessage(msg: unknown): void; onmessage: ((e: MessageEvent) => void) | null };
@@ -78,7 +78,101 @@ async function fetchWithProgress(url: string, track: boolean): Promise<ArrayBuff
   return out.buffer;
 }
 
-async function init(msg: Extract<ControlToWorker, { type: 'init' }>): Promise<void> {
+type Ort = typeof OrtWeb;
+type Init = Extract<ControlToWorker, { type: 'init' }>;
+
+async function loadOrt(webgpu: boolean): Promise<Ort> {
+  const ort = (webgpu ? await import('onnxruntime-web/webgpu') : await import('onnxruntime-web/wasm')) as unknown as Ort;
+  ort.env.wasm.wasmPaths = '/ort/';
+  ort.env.wasm.numThreads = 1;
+  return ort;
+}
+
+async function hasWebGpu(): Promise<boolean> {
+  const gpu = (navigator as Navigator & { gpu?: { requestAdapter(o?: object): Promise<unknown> } }).gpu;
+  if (!gpu) return false;
+  try {
+    return (await gpu.requestAdapter({ powerPreference: 'high-performance' })) !== null;
+  } catch {
+    return false;
+  }
+}
+
+/** A session and the backend the model runner drives it through. */
+async function openSession(
+  msg: Init,
+  manifest: ModelManifest,
+  modelBuffer: ArrayBuffer,
+): Promise<{ backend: OrtBackend; kind: 'wasm' | 'webgpu'; note?: string }> {
+  let note: string | undefined;
+  if (msg.webgpu) {
+    if (await hasWebGpu()) {
+      try {
+        const ort = await loadOrt(true);
+        ort.env.webgpu.powerPreference = 'high-performance';
+        const location = Object.fromEntries(
+          manifest.outputs.map((o) => [o.name, o.name === 'logits' ? 'cpu' : 'gpu-buffer'] as const),
+        );
+        const session = await ort.InferenceSession.create(modelBuffer, {
+          executionProviders: ['webgpu'],
+          preferredOutputLocation: location,
+        });
+        const device = (await ort.env.webgpu.device) as unknown as Parameters<typeof gpuRings>[1];
+        return {
+          kind: 'webgpu',
+          backend: {
+            run: async (feeds) =>
+              (await session.run(feeds as Record<string, OrtWeb.Tensor>)) as unknown as Record<
+                string,
+                { data: Float32Array; dims: readonly number[] }
+              >,
+            tensor: (type, data, dims) => new ort.Tensor(type, data, dims),
+            device: gpuRings(ort as unknown as Parameters<typeof gpuRings>[0], device),
+            release: (t) => (t as OrtWeb.Tensor).dispose(),
+          },
+        };
+      } catch (err) {
+        note = `WebGPU session failed (${err instanceof Error ? err.message : String(err)}); running on wasm`;
+      }
+    } else {
+      note = 'no WebGPU adapter in this browser; running on wasm';
+    }
+  }
+  const ort = await loadOrt(false);
+  const session = await ort.InferenceSession.create(modelBuffer, { executionProviders: ['wasm'] });
+  return {
+    kind: 'wasm',
+    note,
+    backend: {
+      run: async (feeds) =>
+        (await session.run(feeds as Record<string, OrtWeb.Tensor>)) as unknown as Record<
+          string,
+          { data: Float32Array; dims: readonly number[] }
+        >,
+      tensor: (type, data, dims) => new ort.Tensor(type, data, dims),
+    },
+  };
+}
+
+/** The requested model, or the shipped one when the requested one was never exported. */
+async function fetchModel(msg: Init): Promise<{ manifest: ModelManifest; model: ArrayBuffer; note?: string }> {
+  const load = async (manifestUrl: string, modelUrl: string) => {
+    const manifest = JSON.parse(new TextDecoder().decode(await fetchWithProgress(manifestUrl, false))) as ModelManifest;
+    const model = await fetchWithProgress(modelUrl, true);
+    // A dev server answers a missing file with its index page.
+    if (model.byteLength !== manifest.bytes) throw new Error(`${modelUrl}: ${model.byteLength} bytes, expected ${manifest.bytes}`);
+    return { manifest, model };
+  };
+  try {
+    return await load(msg.manifestUrl, msg.modelUrl);
+  } catch (err) {
+    if (!msg.fallbackManifestUrl || !msg.fallbackModelUrl) throw err;
+    const note = `${msg.modelUrl} is not available (run pnpm model:export for it); using the default model`;
+    return { ...(await load(msg.fallbackManifestUrl, msg.fallbackModelUrl)), note };
+  }
+}
+
+async function init(msg: Init): Promise<void> {
   if (initialized) {
     msg.port.close();
     return;
@@ -102,22 +196,13 @@ async function init(msg: Extract<ControlToWorker, { type: 'init' }>): Promise<vo
   audioPort.start();
 
   try {
-    const [manifestBuffer, fbankBuffer, modelBuffer] = await Promise.all([
-      fetchWithProgress(msg.manifestUrl, false),
-      fetchWithProgress(msg.melUrl, false),
-      fetchWithProgress(msg.modelUrl, true),
-    ]);
-    const manifest = JSON.parse(new TextDecoder().decode(manifestBuffer)) as ModelManifest;
+    const [loaded, fbankBuffer] = await Promise.all([fetchModel(msg), fetchWithProgress(msg.melUrl, false)]);
+    const { manifest } = loaded;
     const fbanks = new Float32Array(fbankBuffer);
-    const session = await ort.InferenceSession.create(modelBuffer, { executionProviders: ['wasm'] });
-    const backend: OrtBackend = {
-      run: async (feeds) =>
-        (await session.run(feeds as Record<string, ort.Tensor>)) as unknown as Record<
-          string,
-          { data: Float32Array; dims: readonly number[] }
-        >,
-      tensor: (type, data, dims) => new ort.Tensor(type, data, dims),
-    };
+    const opened = await openSession(msg, manifest, loaded.model);
+    const { backend } = opened;
+    const note = [loaded.note, opened.note].filter(Boolean).join('; ');
+    post({ type: 'analysis', backend: opened.kind, model: manifest.name, ...(note ? { note } : {}) });
     const director = new ShowDirector(undefined, null, Date.now() & 0xffff);
     const sink: PipelineSink = {
       grid: (m) => post(m),
@@ -198,6 +283,9 @@ scope.onmessage = (event: MessageEvent) => {
       break;
     case 'command':
       pipeline?.command(msg.cmd);
+      break;
+    case 'cutTo':
+      if (typeof msg.sceneId === 'string') pipeline?.cutTo(msg.sceneId);
       break;
     case 'demo':
       if (msg.on) pipeline?.startDemo();

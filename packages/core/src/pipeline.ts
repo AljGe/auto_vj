@@ -20,6 +20,7 @@ import type { ContextWallClock } from './clock/wall';
 import { ShowDirector, type CatalogScene } from './director/director';
 import type {
   CueMsg,
+  DirectorCommand,
   EnvMsg,
   GridMsg,
   MidiMsg,
@@ -253,8 +254,12 @@ export class ShowPipeline {
     this.parts.director.setActiveScene(sceneId);
   }
 
-  command(cmd: 'nextScene' | 'blackoutOn' | 'blackoutOff'): void {
+  command(cmd: DirectorCommand): void {
     this.forward({ cues: this.parts.director.command(cmd, this.now()) });
+  }
+
+  cutTo(sceneId: string): void {
+    this.forward({ cues: this.parts.director.cutTo(sceneId, this.now()) });
   }
 
   onMidi(status: number, _data: number[]): void {

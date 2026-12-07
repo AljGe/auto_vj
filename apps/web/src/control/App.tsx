@@ -1,13 +1,15 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useSyncExternalStore } from 'react';
-import { DIRECTOR_STATES } from '@autovj/core';
+import { DIRECTOR_STATES, STYLE_ALL, STYLE_AUTO, styleName, styleOrder, styleSetById } from '@autovj/core';
 import type { DirectorState } from '@autovj/core';
 import { detectParams, wrapScene } from '@autovj/visuals';
 import type { SceneSpec } from '@autovj/visuals';
 import type { ControlEngine } from './engine';
 import { StingsCard } from './StingsCard';
 import type { AppState } from './store';
+import { GpuCard } from './GpuCard';
 import { NextUp } from './NextUp';
+import { ScenesCard } from './ScenesCard';
 import { Row, Slider, Toggle } from './widgets';
 
 function compileCheck(source: string): string | null {
@@ -132,6 +134,10 @@ export function App({ engine }: { engine: ControlEngine }) {
         case 'N':
           engine.command('nextScene');
           break;
+        case 'y':
+        case 'Y':
+          engine.command('nextStyle');
+          break;
         case 'b':
         case 'B':
           setBlackout((prev) => {
@@ -192,377 +198,416 @@ export function App({ engine }: { engine: ControlEngine }) {
   const settings = state.settings;
   const activeState = state.mod?.state ?? null;
   const sourcesDisabled = !state.ready || state.sourceBusy;
-  const sceneList = useMemo(() => state.scenes, [state.scenes]);
+  const styleIds = useMemo(
+    () => styleOrder(state.scenes.filter((s) => s.enabled).flatMap((s) => (s.styles?.length ? s.styles : ['imported']))),
+    [state.scenes],
+  );
+  const styleChoice = settings.styleSet ?? STYLE_AUTO;
+  const activeStyle = state.mod?.style ?? null;
+  const liveScene = state.scenes.find((s) => s.id === state.liveScene) ?? null;
+  const outputStatus = state.output.connected ? 'connected' : state.output.open ? 'open' : 'closed';
+  const toggleBlackout = () =>
+    setBlackout((prev) => {
+      engine.command(prev ? 'blackoutOff' : 'blackoutOn');
+      return !prev;
+    });
 
   return (
     <div className={state.hudHidden ? 'app hud-hidden' : 'app'}>
-      <header>
-        <h1>auto-vj</h1>
-        <div className="preview-wrap">
+      <aside className="monitor" data-testid="monitor">
+        <div className="brand">
+          <h1>auto-vj</h1>
+          <span className={`pill ${state.source === 'none' ? '' : 'on'}`} title="Audio source">
+            {state.source === 'none' ? 'no source' : state.source}
+          </span>
+          <button
+            type="button"
+            className={`pill ${state.output.connected ? 'on' : ''}`}
+            title="O: open or focus the output window"
+            onClick={() => engine.openOutput()}
+          >
+            output {outputStatus}
+          </button>
+        </div>
+        <div className={blackout ? 'preview-wrap blackout' : 'preview-wrap'}>
           <canvas ref={previewRef} className="preview" width={480} height={270} />
           <div ref={overlayRef} className="preview-stings" data-testid="preview-stings" />
+          <div className="preview-label">
+            <span className="dot" /> {liveScene ? liveScene.name : '--'}
+            {activeStyle ? <em>{styleName(activeStyle)}</em> : null}
+          </div>
         </div>
         <div className="readout">
-          <div>
-            <strong data-testid="bpm">{state.grid ? state.grid.bpm.toFixed(1) : '--'} BPM</strong>
-            <span>
+          <div className="metric">
+            <span>tempo</span>
+            <strong data-testid="bpm">{state.grid ? state.grid.bpm.toFixed(1) : '--'}</strong>
+            <small>
               {state.grid ? `${state.grid.meter}/4` : '--'} {state.grid?.locked ? 'locked' : 'free'}
-            </span>
+            </small>
           </div>
-          <div>
-            <span>state</span> <strong>{activeState ?? '--'}</strong>
+          <div className="metric">
+            <span>state</span>
+            <strong className={activeState ? `state-${activeState.toLowerCase()}` : ''}>{activeState ?? '--'}</strong>
+            <small>{settings.autoDirector ? 'auto' : 'manual'}</small>
           </div>
-          <NextUp grid={state.source === 'none' ? null : state.grid} dropAt={state.predictedDropAt} state={activeState} />
-          <div className="tension">
+          <div className="wide">
+            <NextUp grid={state.source === 'none' ? null : state.grid} dropAt={state.predictedDropAt} dropConf={state.mod?.dropConf ?? 0} state={activeState} />
+          </div>
+          <div className="tension wide">
             <span>tension</span>
             <div className="bar">
               <i style={{ width: `${Math.round((state.mod?.tension ?? 0) * 100)}%` }} />
             </div>
           </div>
         </div>
-      </header>
-
-      {state.error ? <p className="error">{state.error}</p> : null}
-
-      {state.source === 'none' ? (
-        <section
-          className={dragging ? 'card start dragging' : 'card start'}
-          onDragOver={(e) => {
-            e.preventDefault();
-            setDragging(true);
-          }}
-          onDragLeave={() => setDragging(false)}
-          onDrop={(e) => {
-            e.preventDefault();
-            setDragging(false);
-            const file = e.dataTransfer.files[0];
-            if (file) void engine.startFile(file);
-          }}
-        >
-          <h2>Pick a source</h2>
-          {!state.ready ? (
-            <div className="progress">
-              <span>Loading model {Math.round(state.progress * 100)}%</span>
-              <div className="bar">
-                <i style={{ width: `${Math.round(state.progress * 100)}%` }} />
-              </div>
-            </div>
-          ) : (
-            <p className="hint">Everything runs locally. No audio leaves this machine.</p>
-          )}
-          <div className="buttons">
-            <button type="button" disabled={sourcesDisabled} onClick={() => void engine.startMic()}>
-              Microphone
-            </button>
-            <button type="button" disabled={sourcesDisabled} onClick={() => void engine.startSystemAudio()}>
-              System audio
-            </button>
-            <label className={sourcesDisabled ? 'button disabled' : 'button'}>
-              Audio file
-              <input
-                type="file"
-                accept="audio/*"
-                disabled={sourcesDisabled}
-                onChange={(e) => {
-                  const file = e.target.files?.[0];
-                  if (file) void engine.startFile(file);
-                }}
-              />
-            </label>
-            <button type="button" disabled={sourcesDisabled} onClick={() => engine.startDemo()}>
-              Demo
-            </button>
-            <button type="button" onClick={() => engine.openOutput()}>
-              Open output window
-            </button>
-          </div>
-          <p className="hint">
-            System audio: in the browser picker choose the tab that plays the music and tick
-            &ldquo;Also share tab audio&rdquo;, or the entire screen and tick &ldquo;Share system
-            audio&rdquo; (Windows only). A shared window carries no audio.
-          </p>
-          <p className="hint">Drag an audio file anywhere on this card to play it.</p>
-        </section>
-      ) : null}
-
-      <div className="grid">
-        <section className="card">
-          <h2>Source</h2>
-          <Row label="Source">
-            <span data-testid="source">{state.source === 'none' ? 'none' : state.source}</span>
-          </Row>
-          {state.source === 'file' ? <Row label="File">{state.fileName ?? ''}</Row> : null}
-          <div className="buttons">
-            <button type="button" onClick={() => engine.stopSource()} disabled={state.source === 'none' && !state.sourceBusy}>
-              Stop
-            </button>
-            {state.source === 'file' ? (
-              <Toggle
-                label="Monitor audio"
-                checked={state.monitorAudio}
-                onChange={(v) => engine.setMonitor(v)}
-              />
-            ) : null}
-          </div>
-        </section>
-
-        <section className="card">
-          <h2>Sync</h2>
-          <Slider
-            label="Visual offset"
-            min={-150}
-            max={400}
-            step={1}
-            value={settings.visualOffsetMs}
-            onChange={(v) => engine.applySettings({ visualOffsetMs: v })}
-            format={(v) => `${v} ms`}
-          />
-          <Row label="Beat source">
-            <span>Audio analysis</span>
-          </Row>
-          <Row label="Step p95">
-            <span data-testid="step">{state.stat ? state.stat.stepMsP95.toFixed(1) : '--'} ms</span>
-          </Row>
-          <Row label="Lead p50">
-            <span>{state.stat ? state.stat.leadMsP50.toFixed(1) : '--'} ms</span>
-          </Row>
-          <Row label="Backlog">
-            <span>{state.stat ? state.stat.backlog : 0}</span>
-          </Row>
-          <Toggle
-            label="Beat border flash"
-            checked={settings.calibrationFlash}
-            onChange={(v) => engine.applySettings({ calibrationFlash: v })}
-          />
-        </section>
-
-        <section className="card">
-          <h2>MIDI</h2>
-          <div className="buttons">
-            <button type="button" onClick={() => void engine.enableMidi()}>
-              Enable MIDI
-            </button>
-            <span className="hint">{state.midi.enabled ? 'enabled' : 'not enabled'}</span>
-          </div>
-          <Row label="Input">
-            <select
-              value={state.midi.inputId ?? ''}
-              onChange={(e) => engine.selectMidiInput(e.target.value || null)}
-              disabled={!state.midi.enabled}
-            >
-              <option value="">None</option>
-              {state.midi.inputs.map((d) => (
-                <option key={d.id} value={d.id}>
-                  {d.name}
-                </option>
-              ))}
-            </select>
-          </Row>
-          <Row label="Output">
-            <select
-              value={state.midi.outputId ?? ''}
-              onChange={(e) => engine.selectMidiOutput(e.target.value || null)}
-              disabled={!state.midi.enabled}
-            >
-              <option value="">None</option>
-              {state.midi.outputs.map((d) => (
-                <option key={d.id} value={d.id}>
-                  {d.name}
-                </option>
-              ))}
-            </select>
-          </Row>
-          <Toggle
-            label="Send MIDI clock"
-            checked={settings.midiClockOut}
-            onChange={(v) => engine.applySettings({ midiClockOut: v })}
-          />
-          <Toggle
-            label="Downbeat note"
-            checked={settings.downbeatNote}
-            onChange={(v) => engine.applySettings({ downbeatNote: v })}
-          />
-        </section>
-
-        <section className="card">
-          <h2>Show</h2>
-          <Toggle
-            label="Auto director"
-            checked={settings.autoDirector}
-            onChange={(v) => engine.applySettings({ autoDirector: v })}
-          />
-          <Row label="Cut rate">
-            <span className="buttons">
-              {[0.5, 1, 2].map((rate) => (
-                <button
-                  key={rate}
-                  type="button"
-                  className={settings.cutRate === rate ? 'chip active' : 'chip'}
-                  onClick={() => engine.applySettings({ cutRate: rate as 0.5 | 1 | 2 })}
-                >
-                  {rate}x
-                </button>
-              ))}
+        <div className="chips states">
+          {DIRECTOR_STATES.map((s) => (
+            <span key={s} className={activeState === s ? 'chip small active' : 'chip small'} data-state={s}>
+              {s}
             </span>
-          </Row>
-          <Slider
-            label="Intensity"
-            min={0}
-            max={1}
-            step={0.01}
-            value={settings.intensity}
-            onChange={(v) => engine.applySettings({ intensity: v })}
-          />
-          <Toggle
-            label="Flash safety"
-            checked={settings.flashSafety}
-            onChange={(v) => engine.applySettings({ flashSafety: v })}
-            title="Off allows strobe rates above 3 Hz"
-          />
-          <p className="hint">Off allows strobe rates above 3 Hz.</p>
-          <div className="chips">
-            {DIRECTOR_STATES.map((s) => (
-              <span key={s} className={activeState === s ? 'chip active' : 'chip'} data-state={s}>
-                {s}
-              </span>
-            ))}
-          </div>
-          <div className="buttons">
-            <button type="button" onClick={() => engine.command('nextScene')}>
-              Next scene
-            </button>
-            <button
-              type="button"
-              className={blackout ? 'chip active' : ''}
-              onClick={() => {
-                setBlackout((prev) => {
-                  engine.command(prev ? 'blackoutOff' : 'blackoutOn');
-                  return !prev;
-                });
-              }}
-            >
-              Blackout
-            </button>
-          </div>
-        </section>
+          ))}
+        </div>
+        <div className="transport">
+          <button type="button" title="N" onClick={() => engine.command('nextScene')}>
+            Next scene <kbd>N</kbd>
+          </button>
+          <button
+            type="button"
+            disabled={styleChoice !== STYLE_AUTO}
+            title="Y: move on to the next style set (Auto only)"
+            onClick={() => engine.command('nextStyle')}
+          >
+            Next style <kbd>Y</kbd>
+          </button>
+          <button type="button" className={blackout ? 'danger active' : ''} onClick={toggleBlackout}>
+            Blackout <kbd>B</kbd>
+          </button>
+          <button
+            type="button"
+            className={settings.autoDirector ? 'active' : ''}
+            aria-pressed={settings.autoDirector}
+            title="Space: let the director cut on its own"
+            onClick={() => engine.applySettings({ autoDirector: !settings.autoDirector })}
+          >
+            Auto director <kbd>␣</kbd>
+          </button>
+        </div>
+        <Slider
+          label="Intensity"
+          min={0}
+          max={1}
+          step={0.01}
+          value={settings.intensity}
+          onChange={(v) => engine.applySettings({ intensity: v })}
+        />
+      </aside>
 
-        <section className="card wide">
-          <h2>Scenes</h2>
-          <ul className="scenes">
-            {sceneList.map((scene) => (
-              <li key={scene.id}>
-                <div className="scene-head">
-                  <strong>{scene.name}</strong>
-                  {state.failedScenes.includes(scene.id) ? (
-                    <span className="chip small warn" title="This scene's shader did not compile; it renders black.">
-                      shader failed
-                    </span>
-                  ) : null}
-                  <span className="chips">
-                    {scene.tags.map((tag) => (
-                      <span key={tag} className="chip small">
-                        {tag}
-                      </span>
-                    ))}
-                  </span>
-                  <label>
-                    <input
-                      type="checkbox"
-                      checked={scene.enabled}
-                      onChange={(e) => engine.setSceneEnabled(scene.id, e.target.checked)}
-                    />
-                    enabled
-                  </label>
-                  {scene.id.startsWith('custom-') ? (
-                    <button type="button" className="chip small" onClick={() => engine.removeCustomScene(scene.id)}>
-                      delete
-                    </button>
-                  ) : null}
+      <main className="panels">
+        {state.error ? <p className="error">{state.error}</p> : null}
+
+        {state.source === 'none' ? (
+          <section
+            className={dragging ? 'card start dragging' : 'card start'}
+            onDragOver={(e) => {
+              e.preventDefault();
+              setDragging(true);
+            }}
+            onDragLeave={() => setDragging(false)}
+            onDrop={(e) => {
+              e.preventDefault();
+              setDragging(false);
+              const file = e.dataTransfer.files[0];
+              if (file) void engine.startFile(file);
+            }}
+          >
+            <h2>Pick a source</h2>
+            {!state.ready ? (
+              <div className="progress">
+                <span>Loading model {Math.round(state.progress * 100)}%</span>
+                <div className="bar">
+                  <i style={{ width: `${Math.round(state.progress * 100)}%` }} />
                 </div>
-                {scene.params.map((param, index) => (
-                  <Slider
-                    key={`${scene.id}-${param.label}`}
-                    label={param.label}
-                    min={param.min}
-                    max={param.max}
-                    step={param.step}
-                    value={param.default}
-                    onChange={(v) => engine.setSceneParam(scene.id, index, v)}
-                  />
-                ))}
-              </li>
-            ))}
-          </ul>
+              </div>
+            ) : (
+              <p className="hint">Everything runs locally. No audio leaves this machine.</p>
+            )}
+            <div className="buttons">
+              <button type="button" disabled={sourcesDisabled} onClick={() => void engine.startMic()}>
+                Microphone
+              </button>
+              <button type="button" disabled={sourcesDisabled} onClick={() => void engine.startSystemAudio()}>
+                System audio
+              </button>
+              <label className={sourcesDisabled ? 'button disabled' : 'button'}>
+                Audio file
+                <input
+                  type="file"
+                  accept="audio/*"
+                  disabled={sourcesDisabled}
+                  onChange={(e) => {
+                    const file = e.target.files?.[0];
+                    if (file) void engine.startFile(file);
+                  }}
+                />
+              </label>
+              <button type="button" disabled={sourcesDisabled} onClick={() => engine.startDemo()}>
+                Demo
+              </button>
+              <button type="button" onClick={() => engine.openOutput()}>
+                Open output window
+              </button>
+            </div>
+            <p className="hint">
+              System audio: in the browser picker choose the tab that plays the music and tick
+              &ldquo;Also share tab audio&rdquo;, or the entire screen and tick &ldquo;Share system
+              audio&rdquo; (Windows only). A shared window carries no audio.
+            </p>
+            <p className="hint">Drag an audio file anywhere on this card to play it.</p>
+          </section>
+        ) : null}
+
+        <section className="card show-card">
+          <div className="card-head">
+            <h2>Show</h2>
+            <span className="hint" data-testid="style-now">
+              Now: {!state.mod ? '--' : activeStyle ? styleName(activeStyle) : 'all scenes'}
+            </span>
+          </div>
+          <div className="show-grid">
+            <div>
+              <Row label="Style">
+                <span className="buttons styles">
+                  {[STYLE_AUTO, STYLE_ALL, ...styleIds].map((id) => (
+                    <button
+                      key={id}
+                      type="button"
+                      data-style={id}
+                      className={[
+                        'chip',
+                        styleChoice === id ? 'active' : '',
+                        id === activeStyle && styleChoice === STYLE_AUTO ? 'playing' : '',
+                      ].join(' ').trim()}
+                      title={id === STYLE_AUTO ? 'Cycle the sets at breakdowns and long phrases' : id === STYLE_ALL ? 'Pick from every enabled scene' : styleSetById(id)?.blurb ?? 'Imported scenes'}
+                      onClick={() => engine.applySettings({ styleSet: id })}
+                    >
+                      {id === STYLE_AUTO ? 'Auto' : id === STYLE_ALL ? 'All' : styleName(id)}
+                    </button>
+                  ))}
+                </span>
+              </Row>
+            </div>
+            <div>
+              <Row label="Cut rate">
+                <span className="buttons">
+                  {[0.5, 1, 2].map((rate) => (
+                    <button
+                      key={rate}
+                      type="button"
+                      className={settings.cutRate === rate ? 'chip active' : 'chip'}
+                      onClick={() => engine.applySettings({ cutRate: rate as 0.5 | 1 | 2 })}
+                    >
+                      {rate}x
+                    </button>
+                  ))}
+                </span>
+              </Row>
+              <Toggle
+                label="Flash safety"
+                checked={settings.flashSafety}
+                onChange={(v) => engine.applySettings({ flashSafety: v })}
+                title="Off allows strobe rates above 3 Hz"
+              />
+              <p className="hint">Off allows strobe rates above 3 Hz.</p>
+            </div>
+          </div>
+        </section>
+
+        <ScenesCard engine={engine} scenes={state.scenes} liveScene={state.liveScene} failedScenes={state.failedScenes}>
           <ImportShader engine={engine} />
-          <Row label="Render scale">
-            <span className="buttons">
-              {[0.5, 0.75, 1].map((scale) => (
-                <button
-                  key={scale}
-                  type="button"
-                  className={settings.renderScale === scale ? 'chip active' : 'chip'}
-                  onClick={() => engine.applySettings({ renderScale: scale })}
-                >
-                  {scale}
-                </button>
-              ))}
-            </span>
-          </Row>
-        </section>
+        </ScenesCard>
 
-        <StingsCard engine={engine} stings={state.stings} selected={state.selectedSting} />
+        <div className="grid">
+          <section className="card">
+            <h2>Source</h2>
+            <Row label="Source">
+              <span data-testid="source">{state.source === 'none' ? 'none' : state.source}</span>
+            </Row>
+            {state.source === 'file' ? <Row label="File">{state.fileName ?? ''}</Row> : null}
+            <div className="buttons">
+              <button type="button" onClick={() => engine.stopSource()} disabled={state.source === 'none' && !state.sourceBusy}>
+                Stop
+              </button>
+              {state.source === 'file' ? (
+                <Toggle
+                  label="Monitor audio"
+                  checked={state.monitorAudio}
+                  onChange={(v) => engine.setMonitor(v)}
+                />
+              ) : null}
+            </div>
+          </section>
 
-        <section className="card">
-          <h2>Bridge</h2>
-          <Row label="URL">
-            <input
-              value={state.bridge.url}
-              onChange={(e) => engine.setBridgeUrl(e.target.value)}
-              spellCheck={false}
+          <section className="card">
+            <h2>Output</h2>
+            <div className="buttons">
+              <button type="button" onClick={() => engine.openOutput()}>
+                Open output window
+              </button>
+              <span className="hint" data-testid="output">
+                {outputStatus}
+              </span>
+            </div>
+            <Row label="Output fps">
+              <span>{state.output.fps.toFixed(0)}</span>
+            </Row>
+            {state.output.connected && state.output.scale !== null ? (
+              <Row label="Scene scale">
+                <span data-testid="scene-scale" title={state.output.gpuTimed ? 'from GPU timings' : 'from frame times'}>
+                  {state.output.scale.toFixed(2)}
+                  {settings.renderAuto ? (state.output.gpuTimed ? ' (GPU timed)' : ' (frame times)') : ''}
+                </span>
+              </Row>
+            ) : null}
+            {state.output.connected && !state.output.webgl ? (
+              <p className="error">WebGL2 is not available in the output window.</p>
+            ) : null}
+            <Toggle
+              label="Adaptive resolution"
+              checked={settings.renderAuto}
+              onChange={(v) => engine.applySettings({ renderAuto: v })}
             />
-          </Row>
-          <div className="buttons">
-            <button
-              type="button"
-              onClick={() => (state.bridge.connected ? engine.disconnectBridge() : engine.connectBridge())}
-            >
-              {state.bridge.connected ? 'Disconnect' : 'Connect'}
-            </button>
-            <span className="hint">{state.bridge.connected ? 'connected' : 'offline'}</span>
-          </div>
-        </section>
+            <Row label={settings.renderAuto ? 'Max render scale' : 'Render scale'}>
+              <span className="buttons">
+                {[0.5, 0.75, 1, ...(settings.gpuMode === 'dedicated' ? [1.5, 2] : [])].map((scale) => (
+                  <button
+                    key={scale}
+                    type="button"
+                    className={settings.renderScale === scale ? 'chip active' : 'chip'}
+                    onClick={() => engine.applySettings({ renderScale: scale })}
+                  >
+                    {scale}
+                  </button>
+                ))}
+              </span>
+            </Row>
+            <p className="hint">Click the output window for fullscreen. Closing it is noticed here.</p>
+          </section>
 
-        <section className="card">
-          <h2>Output</h2>
-          <div className="buttons">
-            <button type="button" onClick={() => engine.openOutput()}>
-              Open output window
-            </button>
-            <span className="hint" data-testid="output">
-              {state.output.connected ? 'connected' : state.output.open ? 'open' : 'closed'}
-            </span>
-          </div>
-          <Row label="Output fps">
-            <span>{state.output.fps.toFixed(0)}</span>
-          </Row>
-          {state.output.connected && !state.output.webgl ? (
-            <p className="error">WebGL2 is not available in the output window.</p>
-          ) : null}
-          <p className="hint">Click the output window for fullscreen. Closing it is noticed here.</p>
-        </section>
+          <section className="card">
+            <h2>Sync</h2>
+            <Slider
+              label="Visual offset"
+              min={-150}
+              max={400}
+              step={1}
+              value={settings.visualOffsetMs}
+              onChange={(v) => engine.applySettings({ visualOffsetMs: v })}
+              format={(v) => `${v} ms`}
+            />
+            <Row label="Beat source">
+              <span>Audio analysis</span>
+            </Row>
+            <Row label="Step p95">
+              <span data-testid="step">{state.stat ? state.stat.stepMsP95.toFixed(1) : '--'} ms</span>
+            </Row>
+            <Row label="Lead p50">
+              <span>{state.stat ? state.stat.leadMsP50.toFixed(1) : '--'} ms</span>
+            </Row>
+            <Row label="Backlog">
+              <span>{state.stat ? state.stat.backlog : 0}</span>
+            </Row>
+            <Toggle
+              label="Beat border flash"
+              checked={settings.calibrationFlash}
+              onChange={(v) => engine.applySettings({ calibrationFlash: v })}
+            />
+          </section>
 
-        <section className="card wide">
-          <h2>About</h2>
-          <p>
-            Beat This! Live (Juhasz, Widmer, Schluter, ISMIR 2026), MIT. Some upstream training files are
-            under restricted licences; the shipped weights are MIT.
-          </p>
-          <p className="hint">
-            Hotkeys: N next scene, B blackout, S fire the selected sting, Space auto director, arrows
-            offset/intensity, O output, F fullscreen, Tab hide HUD.
-          </p>
-        </section>
-      </div>
+          <StingsCard engine={engine} stings={state.stings} selected={state.selectedSting} />
+
+          <GpuCard engine={engine} settings={settings} analysis={state.analysis} />
+
+          <section className="card">
+            <h2>MIDI</h2>
+            <div className="buttons">
+              <button type="button" onClick={() => void engine.enableMidi()}>
+                Enable MIDI
+              </button>
+              <span className="hint">{state.midi.enabled ? 'enabled' : 'not enabled'}</span>
+            </div>
+            <Row label="Input">
+              <select
+                value={state.midi.inputId ?? ''}
+                onChange={(e) => engine.selectMidiInput(e.target.value || null)}
+                disabled={!state.midi.enabled}
+              >
+                <option value="">None</option>
+                {state.midi.inputs.map((d) => (
+                  <option key={d.id} value={d.id}>
+                    {d.name}
+                  </option>
+                ))}
+              </select>
+            </Row>
+            <Row label="Output">
+              <select
+                value={state.midi.outputId ?? ''}
+                onChange={(e) => engine.selectMidiOutput(e.target.value || null)}
+                disabled={!state.midi.enabled}
+              >
+                <option value="">None</option>
+                {state.midi.outputs.map((d) => (
+                  <option key={d.id} value={d.id}>
+                    {d.name}
+                  </option>
+                ))}
+              </select>
+            </Row>
+            <Toggle
+              label="Send MIDI clock"
+              checked={settings.midiClockOut}
+              onChange={(v) => engine.applySettings({ midiClockOut: v })}
+            />
+            <Toggle
+              label="Downbeat note"
+              checked={settings.downbeatNote}
+              onChange={(v) => engine.applySettings({ downbeatNote: v })}
+            />
+          </section>
+
+          <section className="card">
+            <h2>Bridge</h2>
+            <Row label="URL">
+              <input
+                value={state.bridge.url}
+                onChange={(e) => engine.setBridgeUrl(e.target.value)}
+                spellCheck={false}
+              />
+            </Row>
+            <div className="buttons">
+              <button
+                type="button"
+                onClick={() => (state.bridge.connected ? engine.disconnectBridge() : engine.connectBridge())}
+              >
+                {state.bridge.connected ? 'Disconnect' : 'Connect'}
+              </button>
+              <span className="hint">{state.bridge.connected ? 'connected' : 'offline'}</span>
+            </div>
+          </section>
+
+          <section className="card wide">
+            <h2>About</h2>
+            <p>
+              Beat This! Live (Juhasz, Widmer, Schluter, ISMIR 2026), MIT. Some upstream training files are
+              under restricted licences; the shipped weights are MIT.
+            </p>
+            <p className="hint">
+              Hotkeys: N next scene, Y next style, B blackout, S fire the selected sting, Space auto
+              director, arrows offset/intensity, O output, F fullscreen, Tab hide the panels.
+            </p>
+          </section>
+        </div>
+      </main>
     </div>
   );
 }

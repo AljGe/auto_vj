@@ -477,4 +477,37 @@ describe('ShowState', () => {
     expect(b).toBe(a);
     expect(b[0]).toEqual([1, 0, 0]);
   });
+
+  it('counts down to a forecast drop and ramps the anticipation up to it', () => {
+    const r = rig();
+    const MOD = { type: 'mod' as const, state: 'BUILDUP' as const, tension: 0.8, zoom: 1, contrast: 1, saturation: 1, bloom: 0.7, palette: [] };
+    r.frame(10);
+    expect(r.frame(10.01).anticipation).toBe(0);
+    // The drop is forecast 16 beats (4 bars) after t = 10.
+    r.state.onMod({ ...MOD, dropAt: 18, dropConf: 0.9 });
+    let previous = -1;
+    for (let t = 10.05; t < 18; t += 0.05) {
+      const f = r.frame(t);
+      expect(f.dropIn).toBeCloseTo((18 - t) / 0.5, 5);
+      expect(f.anticipation).toBeGreaterThanOrEqual(previous);
+      previous = f.anticipation;
+    }
+    expect(previous).toBeGreaterThan(0.85);
+    const after = r.frame(18.05);
+    expect(after.anticipation).toBe(0);
+    expect(after.dropConf).toBe(0);
+  });
+
+  it('lets go of a withdrawn forecast at once', () => {
+    const r = rig();
+    const MOD = { type: 'mod' as const, state: 'BUILDUP' as const, tension: 0.8, zoom: 1, contrast: 1, saturation: 1, bloom: 0.7, palette: [] };
+    r.frame(10);
+    r.state.onMod({ ...MOD, dropAt: 12, dropConf: 0.9 });
+    for (let t = 10.05; t < 11.5; t += 0.05) r.frame(t);
+    expect(r.frame(11.5).anticipation).toBeGreaterThan(0.3);
+    r.state.onMod({ ...MOD, dropConf: 0 });
+    const f = r.frame(11.55);
+    expect(f.anticipation).toBe(0);
+    expect(f.dropIn).toBe(64);
+  });
 });

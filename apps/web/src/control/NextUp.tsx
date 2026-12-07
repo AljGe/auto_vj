@@ -39,10 +39,13 @@ export function dropCountdown(dropAt: number | null, period: number, now: number
 export function NextUp({
   grid,
   dropAt,
+  dropConf = 0,
   state,
 }: {
   grid: GridMsg | null;
   dropAt: number | null;
+  /** The director's current confidence in its forecast, 0..1. */
+  dropConf?: number;
   state: string | null;
 }) {
   const [now, setNow] = useState(() => performance.now() / 1000);
@@ -59,6 +62,7 @@ export function NextUp({
       <div className="nextup drop" data-testid="nextup" data-kind="drop">
         <span>drop in</span> <strong data-testid="nextup-beats">{drop}</strong>
         <span>{drop === 1 ? 'beat' : 'beats'}</span>
+        {dropConf > 0 && <span data-testid="nextup-conf">{Math.round(dropConf * 100)}%</span>}
       </div>
     );
   }

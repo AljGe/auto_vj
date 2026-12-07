@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { ShowDirector, type CatalogScene } from '../src/director/director';
 import { DEFAULT_DIRECTOR_CONFIG } from '../src/director/defaults';
 import { modFor, paletteFor } from '../src/director/palettes';
+import { STYLE_SETS, styleOrder, tintPalette } from '../src/director/styles';
 import { DEFAULT_SHOW_SETTINGS, DIRECTOR_STATES, type BeatFeatures, type Cue, type CueMsg } from '../src/director/types';
 import type { DirectorState, ShowSettings } from '../src/director/types';
 
@@ -778,6 +779,9 @@ describe('ShowDirector settings', () => {
     expect(rig.director.command('blackoutOn', 1)[0].cue).toEqual({ kind: 'blackout', on: true });
     rig.director.setActiveScene('amb');
     expect(rig.director.activeScene).toBe('amb');
+    const picked = rig.director.cutTo('drp', 2);
+    expect(picked).toEqual([{ type: 'cue', at: 2, cue: { kind: 'cut', sceneId: 'drp', transition: 'hard', xfadeMs: 0 } }]);
+    expect(rig.director.activeScene).toBe('drp');
   });
 
   it('turns a running strobe off and drops a queued cut when the auto director is switched off', () => {
@@ -844,5 +848,112 @@ describe('palettes and mods', () => {
     // Calmer than the groove: a narrower spread of colours.
     const g = paletteFor('GROOVE', 0.1, 0);
     expect(Math.max(...a.map(chroma))).toBeLessThan(Math.max(...g.map(chroma)));
+  });
+});
+
+describe('style sets', () => {
+  const STYLED: CatalogScene[] = [
+    { id: 'a-amb', tags: ['AMBIENT'], styles: ['a'] },
+    { id: 'a-gro', tags: ['GROOVE'], styles: ['a'] },
+    { id: 'a-gro2', tags: ['GROOVE'], styles: ['a'] },
+    { id: 'a-drp', tags: ['DROP'], styles: ['a'] },
+    { id: 'b-amb', tags: ['AMBIENT'], styles: ['b'] },
+    { id: 'b-gro', tags: ['GROOVE'], styles: ['b'] },
+    { id: 'b-gro2', tags: ['GROOVE'], styles: ['b'] },
+    { id: 'loose', tags: ['GROOVE'] },
+  ];
+  const bar = METER * PERIOD;
+  const setOf = (id: string) => id.split('-')[0];
+
+  it('stays in one set through a long groove and moves on at a phrase cut after styleMaxBars', () => {
+    const rig = new Rig({ scenes: STYLED });
+    rig.bars(DEFAULT_DIRECTOR_CONFIG.styleMaxBars + 1);
+    const cuts = ofKind(rig.cues, 'cut');
+    const before = cuts.filter((c) => c.at < DEFAULT_DIRECTOR_CONFIG.styleMaxBars * bar - 1e-6);
+    const after = cuts.filter((c) => c.at >= DEFAULT_DIRECTOR_CONFIG.styleMaxBars * bar - 1e-6);
+    expect(before.length).toBeGreaterThan(4);
+    for (const c of before) expect(setOf(c.sceneId)).toBe('a');
+    expect(after.map((c) => setOf(c.sceneId))).toEqual(['b']);
+    expect(after[0].transition).toBe('xfade');
+    expect(rig.director.style).toBe('b');
+    expect(rig.beat().mod.style).toBe('b');
+  });
+
+  it('moves on at a breakdown only once the set has run styleMinBars', () => {
+    const early = new Rig({ scenes: STYLED });
+    early.groove(16);
+    early.beats(2, QUIET);
+    early.bars(3, QUIET);
+    expect(early.director.state).toBe('AMBIENT');
+    expect(early.director.style).toBe('a');
+
+    const late = new Rig({ scenes: STYLED });
+    late.groove(DEFAULT_DIRECTOR_CONFIG.styleMinBars);
+    const from = late.cues.length;
+    late.beats(2, QUIET);
+    late.bars(3, QUIET);
+    expect(late.director.state).toBe('AMBIENT');
+    expect(late.director.style).toBe('b');
+    // The groove's own phrase cut on bar 32 comes first; the breakdown's crossfade follows.
+    const cuts = ofKind(late.cues.slice(from), 'cut');
+    expect(cuts.map((c) => setOf(c.sceneId))).toEqual(['a', 'b']);
+    expect(cuts[1].sceneId).toBe('b-amb');
+    expect(cuts[1].transition).toBe('xfade');
+  });
+
+  it('keeps the set from the build through its drop', () => {
+    const rig = new Rig({ scenes: STYLED });
+    rig.groove(DEFAULT_DIRECTOR_CONFIG.styleMaxBars - 6);
+    rig.buildWithGap(8);
+    rig.kick();
+    expect(rig.director.state).toBe('DROP');
+    expect(setOf(rig.director.activeScene)).toBe('a');
+    expect(rig.director.style).toBe('a');
+  });
+
+  it('honours a pinned set and the whole-catalog choice', () => {
+    const pinned = new Rig({ scenes: STYLED, settings: { styleSet: 'b' } });
+    pinned.bars(80);
+    for (const c of ofKind(pinned.cues, 'cut')) expect(setOf(c.sceneId)).toBe('b');
+    expect(pinned.director.command('nextStyle', pinned.wall)).toEqual([]);
+
+    const all = new Rig({ scenes: STYLED, settings: { styleSet: 'all' } });
+    expect(all.director.style).toBe('');
+    expect(all.beat().mod.style).toBeUndefined();
+    all.bars(80);
+    const ids = new Set(ofKind(all.cues, 'cut').map((c) => c.sceneId));
+    expect(ids.has('loose') || [...ids].some((id) => setOf(id) === 'b')).toBe(true);
+  });
+
+  it('cuts to the next set at once on nextStyle, and on a pin at the next bar line', () => {
+    const rig = new Rig({ scenes: STYLED });
+    rig.bars(2);
+    const cut = rig.director.command('nextStyle', rig.wall);
+    expect(cut.length).toBe(1);
+    expect(setOf((cut[0].cue as CueOf<'cut'>).sceneId)).toBe('b');
+
+    rig.director.applySettings({ ...DEFAULT_SHOW_SETTINGS, styleSet: 'a' });
+    const from = rig.cues.length;
+    rig.bars(1);
+    const cuts = ofKind(rig.cues.slice(from), 'cut');
+    expect(cuts.length).toBe(1);
+    expect(setOf(cuts[0].sceneId)).toBe('a');
+    expect(cuts[0].transition).toBe('xfade');
+  });
+
+  it('cycles built-in sets first and tints the palette towards the set', () => {
+    expect(styleOrder(['zz', 'warehouse', 'extinct', 'inner-landscape'])).toEqual(['inner-landscape', 'extinct', 'warehouse', 'zz']);
+    const base = paletteFor('GROOVE', 0.2, 0);
+    expect(tintPalette(base, 'zz')).toEqual(base);
+    const inner = STYLE_SETS.find((s) => s.id === 'inner-landscape')!;
+    const tinted = tintPalette(base, inner.id);
+    for (let i = 0; i < 4; i++) {
+      for (let k = 0; k < 3; k++) {
+        expect(Math.abs(tinted[i][k] - inner.palette[i][k])).toBeLessThanOrEqual(Math.abs(base[i][k] - inner.palette[i][k]) + 1e-9);
+      }
+    }
+    const rig = new Rig({ scenes: [{ id: 'p', tags: ['GROOVE'], styles: ['inner-landscape'] }] });
+    const mod = rig.beat().mod;
+    expect(mod.style).toBe('inner-landscape');
   });
 });

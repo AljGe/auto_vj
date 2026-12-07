@@ -47,6 +47,8 @@ export default defineConfig({
         '--use-fake-device-for-media-stream',
         `--use-file-for-fake-audio-capture=${audioFixture}`,
         '--autoplay-policy=no-user-gesture-required',
+        // Dedicated GPU mode: a (software) WebGPU adapter for the analysis worker.
+        '--enable-unsafe-webgpu',
         ...(icd
           ? ['--use-angle=vulkan', '--ignore-gpu-blocklist', '--enable-unsafe-swiftshader']
           : ['--use-angle=swiftshader', '--enable-unsafe-swiftshader']),

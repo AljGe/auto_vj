@@ -1,14 +1,17 @@
 /**
  * WebGL2 renderer: scene pass per slot into a float target, bloom chain over
  * the crossfaded image, composite with grade, tonemap, strobe, flash, blackout
- * and dither. Scene programs live in one cache shared by both slots and are
- * compiled ahead of time, spread over frames.
+ * and dither. Scenes and bloom run at `sceneScale` times the canvas size (the
+ * composite always at the canvas size); changing it resamples each running
+ * scene's feedback history into the new targets. Scene programs live in one
+ * cache shared by both slots and are compiled ahead of time, spread over frames.
  */
 
 import type { FrameState, SceneSpec, SlotState } from '../engine/showState';
 import { wrapScene } from '../importShaders';
 import { SCENE_UNIFORMS, type SceneUniform } from '../shaderProtocol';
-import { BLOOM_DOWN, BLOOM_PREFILTER, BLOOM_UP, BORDER, COMPOSITE, VERTEX } from './passes';
+import { GpuTimer, type GpuTiming } from './gpuTimer';
+import { BLOOM_DOWN, BLOOM_PREFILTER, BLOOM_UP, BORDER, COMPOSITE, COPY, VERTEX } from './passes';
 
 interface Program {
   program: WebGLProgram;
@@ -74,6 +77,8 @@ export class Renderer {
   private down: Program | null = null;
   private up: Program | null = null;
   private border: Program | null = null;
+  private copy: Program | null = null;
+  private timer: GpuTimer | null = null;
   private blackTex: WebGLTexture | null = null;
   private warmTarget: Target | null = null;
   private floatTargets = false;
@@ -92,6 +97,9 @@ export class Renderer {
   private readonly paramsFlat = new Float32Array(8);
   private width = 1;
   private height = 1;
+  private sceneScale = 1;
+  private sceneW = 0;
+  private sceneH = 0;
 
   constructor(canvas: HTMLCanvasElement) {
     this.canvas = canvas;
@@ -121,6 +129,8 @@ export class Renderer {
     this.down = makeProgram(gl, VERTEX, BLOOM_DOWN);
     this.up = makeProgram(gl, VERTEX, BLOOM_UP);
     this.border = makeProgram(gl, VERTEX, BORDER);
+    this.copy = makeProgram(gl, VERTEX, COPY);
+    this.timer = new GpuTimer(gl);
     this.blackTex = makeBlackTexture(gl);
     this.warmTarget = createTarget(gl, 1, 1, gl.RGBA8);
     this.ok =
@@ -130,9 +140,11 @@ export class Renderer {
       this.down !== null &&
       this.up !== null &&
       this.border !== null &&
+      this.copy !== null &&
       this.blackTex !== null;
   }
 
+  /** Canvas (output) size in device pixels; the composite runs at this size. */
   resize(width: number, height: number, pixelRatio = 1): void {
     const w = Math.max(1, Math.round(width * pixelRatio));
     const h = Math.max(1, Math.round(height * pixelRatio));
@@ -141,18 +153,61 @@ export class Renderer {
     this.height = h;
     this.canvas.width = w;
     this.canvas.height = h;
+    this.layoutScene();
+  }
+
+  /** Scene and bloom resolution as a fraction of the canvas (above 1 supersamples). */
+  setSceneScale(scale: number): void {
+    if (!(scale > 0) || scale === this.sceneScale) return;
+    this.sceneScale = scale;
+    if (this.slots[0].targets) this.layoutScene();
+  }
+
+  /** Scene target size in pixels. */
+  get sceneSize(): [number, number] {
+    return [this.sceneW, this.sceneH];
+  }
+
+  /** The newest GPU timing (scaled passes, composite), once; null without timer queries. */
+  takeGpuTiming(): GpuTiming | null {
+    return this.timer?.take() ?? null;
+  }
+
+  get gpuTimed(): boolean {
+    return this.timer?.available ?? false;
+  }
+
+  private layoutScene(): void {
     const gl = this.gl;
     if (!gl) return;
-    gl.viewport(0, 0, w, h);
+    const w = Math.max(1, Math.round(this.width * this.sceneScale));
+    const h = Math.max(1, Math.round(this.height * this.sceneScale));
+    if (w === this.sceneW && h === this.sceneH && this.slots[0].targets) return;
+    this.sceneW = w;
+    this.sceneH = h;
     const sceneFormat = this.floatTargets ? gl.RGBA16F : gl.RGBA8;
     for (const slot of this.slots) {
+      const next: [Target, Target] = [createTarget(gl, w, h, sceneFormat), createTarget(gl, w, h, sceneFormat)];
+      if (slot.targets && slot.serial >= 0) {
+        // Keep the running scene's picture and feedback history: resample it.
+        const from = slot.targets[slot.last];
+        for (const t of next) this.resample(gl, from, t);
+        slot.write = 0;
+        slot.last = 0;
+      } else {
+        gl.clearColor(0, 0, 0, 0);
+        for (const t of next) {
+          gl.bindFramebuffer(gl.FRAMEBUFFER, t.fbo);
+          gl.clear(gl.COLOR_BUFFER_BIT);
+        }
+        slot.serial = -1;
+        slot.write = 0;
+        slot.last = 0;
+      }
       if (slot.targets) for (const t of slot.targets) deleteTarget(gl, t);
-      slot.targets = [createTarget(gl, w, h, sceneFormat), createTarget(gl, w, h, sceneFormat)];
-      slot.serial = -1;
-      slot.write = 0;
-      slot.last = 0;
+      slot.targets = next;
     }
-    this.shownA = null;
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
 
     // Half resolution down to roughly 8 px on the short side: the widest level
     // spans the same fraction of the picture at any output size.
@@ -174,6 +229,16 @@ export class Renderer {
       bh = Math.max(1, bh >> 1);
       this.bloom.push(createTarget(gl, bw, bh, bloomFormat));
     }
+  }
+
+  private resample(gl: WebGL2RenderingContext, from: Target, to: Target): void {
+    const p = this.copy!;
+    gl.bindFramebuffer(gl.FRAMEBUFFER, to.fbo);
+    gl.viewport(0, 0, to.w, to.h);
+    gl.disable(gl.BLEND);
+    gl.useProgram(p.program);
+    bindTexture(gl, p, 'src', 0, from.tex);
+    gl.drawArrays(gl.TRIANGLES, 0, 3);
   }
 
   /**
@@ -199,6 +264,11 @@ export class Renderer {
     return this.compileQueue.length === 0 && this.compiling === 0;
   }
 
+  /** Where a scene's program stands: not started, compiling, ready or failed. */
+  sceneStatus(id: string): 'none' | SceneProgram['status'] {
+    return this.programs.get(id)?.status ?? 'none';
+  }
+
   /** Ids of scenes whose shader failed to compile or link. */
   get failedScenes(): string[] {
     const out: string[] = [];
@@ -212,17 +282,26 @@ export class Renderer {
     if (!this.slots[0].targets) this.resize(this.canvas.clientWidth || 640, this.canvas.clientHeight || 360, 1);
     if (scenes !== this.sceneList) this.prepare(scenes);
 
+    const timer = this.timer!;
+    timer.begin(this.sceneScale);
     const a = this.renderSlot(gl, f, f.slotA, true, f.slotB ? f.slotB.serial : -1, null);
     const b = f.slotB ? this.renderSlot(gl, f, f.slotB, false, f.slotA.serial, a) : null;
     this.shownA = a;
     this.pumpCompiles(gl);
 
     const targetA = a?.targets?.[a.last];
-    if (!targetA) return;
+    if (!targetA) {
+      timer.end(false);
+      return;
+    }
     const targetB = b?.targets?.[b.last] ?? null;
     const mix = targetB ? f.mix * f.mix * (3 - 2 * f.mix) : 0;
 
-    this.renderBloom(gl, targetA, targetB, mix, f.zoom);
+    // A forecast drop pulls the frame in: closer, tighter, a little drained of colour.
+    const ant = f.anticipation;
+    const zoom = (f.zoom > 0.01 ? f.zoom : 1) * (1 + 0.05 * ant);
+    this.renderBloom(gl, targetA, targetB, mix, zoom);
+    timer.split();
 
     gl.bindFramebuffer(gl.FRAMEBUFFER, null);
     gl.viewport(0, 0, this.width, this.height);
@@ -233,11 +312,12 @@ export class Renderer {
     bindTexture(gl, p, 'texB', 1, (targetB ?? targetA).tex);
     bindTexture(gl, p, 'texBloom', 2, this.bloom[0]?.tex ?? this.blackTex);
     setUniform1f(gl, p, 'uMix', mix);
-    setUniform1f(gl, p, 'uZoom', f.zoom > 0.01 ? f.zoom : 1);
-    setUniform1f(gl, p, 'uChroma', 0.004 * f.kick);
+    setUniform1f(gl, p, 'uZoom', zoom);
+    setUniform1f(gl, p, 'uChroma', 0.004 * f.kick + 0.006 * ant);
+    setUniform1f(gl, p, 'uAnticipation', ant);
     setUniform1f(gl, p, 'uBloom', f.bloom);
     setUniform1f(gl, p, 'uExposure', this.exposure * EXPOSURE_BIAS);
-    setUniform1f(gl, p, 'uSaturation', f.saturation);
+    setUniform1f(gl, p, 'uSaturation', f.saturation * (1 - 0.3 * ant));
     setUniform1f(gl, p, 'uContrast', f.contrast);
     setUniform1f(gl, p, 'uStrobe', f.strobe);
     setUniform1f(gl, p, 'uFlash', f.flashBorder ? 0 : f.flash);
@@ -258,6 +338,7 @@ export class Renderer {
       gl.drawArrays(gl.TRIANGLES, 0, 3);
       gl.disable(gl.BLEND);
     }
+    timer.end();
   }
 
   /**
@@ -336,6 +417,9 @@ export class Renderer {
     gl.uniform1f(u.uSinceDrop, f.sinceDrop);
     gl.uniform1f(u.uSection, f.section);
     gl.uniform1f(u.uKickPulse, f.kickPulse);
+    gl.uniform1f(u.uDropIn, f.dropIn);
+    gl.uniform1f(u.uDropConf, f.dropConf);
+    gl.uniform1f(u.uAnticipation, f.anticipation);
     if (u.uPalette) gl.uniform3fv(u.uPalette, this.flattenPalette(f.palette));
     if (u.uParams) {
       const flat = this.paramsFlat;

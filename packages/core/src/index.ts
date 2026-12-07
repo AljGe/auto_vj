@@ -12,4 +12,5 @@ export * from './director/types';
 export * from './director/defaults';
 export * from './director/palettes';
 export * from './director/director';
+export * from './director/styles';
 export * from './pipeline';

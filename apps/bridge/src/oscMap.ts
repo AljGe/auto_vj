@@ -30,6 +30,7 @@ const lead = (value: unknown): number =>
 
 export class OscMap {
   private lastBpm = 0;
+  private lastStyle: string | null = null;
   private lastBeatMs = 0;
   private period = 0.5;
   private beatSeen = false;
@@ -84,6 +85,15 @@ export class OscMap {
       case 'mod':
         this.sink.send('/autovj/state', [s(msg.state, MAX_NAME_LENGTH)]);
         this.sink.send('/autovj/tension', [f(msg.tension)]);
+        // Only on a change: the style set lasts for minutes.
+        if (typeof msg.style === 'string' && msg.style !== this.lastStyle) {
+          this.lastStyle = msg.style;
+          this.sink.send('/autovj/style', [s(msg.style, MAX_NAME_LENGTH)]);
+        }
+        // Beats to the forecast drop (as of sending) and its confidence; 0 confidence: none.
+        if (typeof msg.dropConf === 'number') {
+          this.sink.send('/autovj/forecast', [f(Math.max(0, num(msg.dropIn, 64))), f(msg.dropConf)]);
+        }
         break;
       case 'cue': {
         // Any cue kind passes through: the name and detail are opaque here.

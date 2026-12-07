@@ -61,6 +61,12 @@ export interface ModMsg {
   saturation: number;
   bloom: number;
   palette: Palette[];
+  /** Wall time of the beat the director expects the next drop on; absent when it expects none. */
+  dropAt?: number;
+  /** 0..1 confidence in `dropAt`; 0 when there is no forecast. */
+  dropConf?: number;
+  /** Style set the director picks scenes from; absent when it uses the whole catalog. */
+  style?: string;
 }
 
 /**
@@ -124,6 +130,8 @@ export interface ShowSettings {
   calibrationFlash: boolean;
   midiClockOut: boolean;
   downbeatNote: boolean;
+  /** `auto` cycles the style sets, `all` ignores them, any other value pins that set. */
+  styleSet?: string;
 }
 
 export const DEFAULT_SHOW_SETTINGS: ShowSettings = {
@@ -135,6 +143,7 @@ export const DEFAULT_SHOW_SETTINGS: ShowSettings = {
   calibrationFlash: false,
   midiClockOut: true,
   downbeatNote: true,
+  styleSet: 'auto',
 };
 
 export interface DirectorBeatInput {
@@ -154,4 +163,4 @@ export interface DirectorOutput {
   mod: ModMsg;
 }
 
-export type DirectorCommand = 'nextScene' | 'blackoutOn' | 'blackoutOff';
+export type DirectorCommand = 'nextScene' | 'nextStyle' | 'blackoutOn' | 'blackoutOff';

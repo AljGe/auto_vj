@@ -37,9 +37,48 @@ The director moves between six states:
 | `PEAK` | the sustained high-energy section after a drop |
 | `COOLDOWN` | wind-down once the energy falls |
 
-The HUD header counts down the bars and beats to the next phrase boundary, where
-sections usually change, and switches to "drop in N beats" once the director predicts a
-drop. Both are estimates.
+The control window keeps a monitor column on the left that stays in view while the
+panels scroll: the preview with the scene on air, tempo, state, the countdown, tension,
+and the transport buttons (next scene, next style, blackout, auto director, intensity).
+Below 900 px it becomes a bar pinned to the top.
+
+The monitor counts down the bars and beats to the next phrase boundary, where
+sections usually change, and switches to "drop in N beats" (with the director's
+confidence) once it forecasts a drop at 50 % or more. Both are estimates. The same
+forecast drives `uDropIn`, `uDropConf` and `uAnticipation` in the scenes and
+`/autovj/forecast` over OSC; the composite pulls the frame in (closer, tighter vignette,
+less colour) over the last four bars before a confident drop.
+
+Meter and bar phase come from a forward filter over the model's downbeat activation on
+every beat (`packages/core/src/clock/meterFilter.ts`), restricted to 3/4 and 4/4.
+
+## Dedicated GPU mode
+
+The GPU card in the HUD switches the beat model to WebGPU on the high-performance
+adapter, with its streaming caches kept on the GPU (only the two logits are read back
+per frame), and offers supersampled render scales (1.5, 2). It also picks the
+checkpoint:
+
+| Model | Notes |
+|---|---|
+| Zero (default) | 128-wide, 5 s context, predicts ~40 ms ahead; the director is tuned to it |
+| Live | 128-wide, 10 s context, predicts one frame ahead |
+| Large | 512-wide, 10 s context; best downbeats on the fixtures, borderline on the CPU (~18 ms of a 20 ms frame) |
+
+Render scale sets the resolution of the scenes and bloom; the final composite always
+runs at the display's native size. With Adaptive resolution on (the default) the scale
+is a ceiling: the output window lowers the scene resolution, down to 0.5, when frames
+would miss the display refresh (from GPU timer queries where the browser has them, else
+from frame times), and raises it again between transitions. The HUD shows the scale in
+use under Output.
+
+Both settings apply on reload ("Reload to apply"). Without a WebGPU adapter, or when a
+model was never exported, the worker falls back to wasm / the Zero model and the card
+says why. The Large model (81 MB) is not in the repository:
+
+```sh
+pnpm model:export --variant large   # also: --variant live
+```
 
 The model artefacts (`apps/web/public/models/`) are generated once:
 
@@ -88,6 +127,8 @@ OSC messages, sent to the target UDP port:
 | bands | `/autovj/env` | `float kick, snare, mid, air` |
 | state | `/autovj/state` | `string AMBIENT \| GROOVE \| BUILDUP \| DROP \| COOLDOWN \| PEAK` |
 | tension | `/autovj/tension` | `float 0..1` |
+| style | `/autovj/style` | `string` style set id, on change (empty: all scenes) |
+| forecast | `/autovj/forecast` | `float beatsToDrop, float confidence` (64 and 0 when no drop is forecast) |
 | cue | `/autovj/cue` | `string name, string detail` (name up to 64 chars, detail up to 256) |
 | phase | `/autovj/phase` | `float 0..1` at 50 Hz |
 
@@ -126,6 +167,9 @@ auto-vj uniforms:
 | `uPhrasePhase` | 0..1 over the current phrase (8 or 16 bars) |
 | `uSinceDrop` | seconds since the last DROP (1e4 when there was none) |
 | `uSection` | seconds since the director state last changed |
+| `uDropIn` | beats until the forecast drop, counting down continuously (64 when none) |
+| `uDropConf` | 0..1 confidence in that forecast |
+| `uAnticipation` | 0..1 ramp over the last 4 bars before a forecast drop, scaled by its confidence; 0 after it |
 | `uPalette[4]` | director palette |
 | `uParams[8]` | scene sliders 0..1; `uParam0`..`uParam7` are aliases |
 | `uCam` | per-cut random seed |
@@ -136,6 +180,12 @@ the rate moves); add an integral instead: `uSceneTime + 3.0 * uFlow`.
 Scene output is display-referred and may exceed 1.0: the composite blooms, tonemaps and
 dithers it, so HDR highlights roll off instead of clipping.
 
+The Scenes card shows a rendered thumbnail of every scene, filterable by style set.
+Hover a thumbnail to see that scene live, driven by the current music; click it to cut
+to it at once (the auto director carries on from there, so switch it off to
+hold a scene). **edit** opens the scene's sliders under its row; the checkbox decides
+whether the director may pick the scene.
+
 Use **Import shader** in the Scenes card: paste a Shadertoy body, run **Compile check**
 (the first three log lines are shown), pick tags, add. Write `uniform float uParam3;`
 (or just use `uParam3`): the declaration is removed, the name maps to `uParams[3]`, and
@@ -143,11 +193,31 @@ each declared `uParamN` becomes a slider bound to exactly that element. A scene 
 shader fails to compile in the preview or the output window is flagged **shader failed**
 in the list instead of silently rendering black.
 
-Twenty-one built-in scenes cover ambient drift, grooves, builds, drops and peaks, from 2D
+Twenty-four built-in scenes cover ambient drift, grooves, builds, drops and peaks, from 2D
 feedback and flow fields to raymarched tunnels, column fields and mirror surfaces, plus
-five style pieces (`mercury`, `hyperbloom`, `acid-wave`, `y2k`, `aero`). Feedback
-scenes read their own previous frame through `iChannel0`. Slider values persist per
-scene; a slider that was renamed or moved by an update starts from its new default.
+five style pieces (`mercury`, `hyperbloom`, `acid-wave`, `y2k`, `aero`) and three night
+landscapes (`portal`, `lumen-stag`, `omen`). Feedback scenes read their own previous
+frame through `iChannel0`. Slider values persist per scene; a slider that was renamed or
+moved by an update starts from its new default.
+
+### Style sets
+
+Every built-in scene belongs to one or more style sets (`styles` on the scene,
+`STYLE_SETS` in `packages/core/src/director/styles.ts`). The director picks scenes only
+from the current set and pulls the palette towards the set's own colours.
+
+| Set | Scenes | Look |
+|---|---|---|
+| Inner Landscape | `portal`, `lumen-stag`, `omen`, `deep` | biospiritual night photography: a radiant opening in the clouds over a suburban treeline, a stag made of light, a forest fire under meteors |
+| Extinct Futures | `aero`, `y2k`, `hyperbloom`, `mercury`, `plasma`, `acid-wave`, `horizon`, `optik` | Frutiger Aero, Y2K chrome, hyperbloom, acid house, outrun, op-art |
+| Light Lab | `nebula`, `kaleido-feedback`, `ink-flow`, `optik`, `deep`, `ridgeline`, `plasma`, `burst-particles` | abstract; director palette untouched |
+| Warehouse | `tunnel`, `corridor`, `laser-fans`, `fracture`, `starfield-warp`, `riser-rings`, `burst-particles`, `blocks`, `ridgeline` | club geometry in red, amber and UV |
+
+**Style** in the Show card: **Auto** moves to the next set at a breakdown once the set has
+run 32 bars, or at a groove, cooldown or ambient phrase cut after 64 bars; never inside a
+build, drop or peak, so a build and its drop share one look. **All** ignores the sets;
+a set's name pins it. **Next style** (`Y`) steps on at once in Auto. Imported scenes
+form their own set, `imported`. Sets with no enabled scene are skipped.
 
 ## Stings
 
@@ -182,6 +252,9 @@ the event, so they follow tempo changes and land on the beat; with no tempo a be
 (**tint** recolours the whole mark). Several stings on one trigger take turns; at most
 three play at once.
 
+Three mantra stings (`Mantra: door`, `held`, `sky`) ship disabled: enable them for a line
+of text drifting in on breakdowns, taking turns with the other breakdown stings.
+
 Eight original marks are built in: Burst (drop), Countdown (pre-drop), Rings (build-up),
 Prism (breakdown), Bolt (peak), Chevrons (manual), and Wave (groove) and Diamond
 (phrase), which start disabled.
@@ -200,6 +273,7 @@ before the sheet is dropped. The card reports what was removed. Imports persist 
 | Key | Action |
 |---|---|
 | `N` | next scene |
+| `Y` | next style set (Auto only) |
 | `B` | blackout |
 | `S` | fire the selected sting on the next beat |
 | `Space` | auto director on/off |
@@ -207,7 +281,7 @@ before the sheet is dropped. The card reports what was removed. Imports persist 
 | `Up` / `Down` | intensity +/- 0.05 |
 | `O` | open the output window |
 | `F` | fullscreen the control window |
-| `Tab` | hide/show the HUD |
+| `Tab` | hide/show the panels (the monitor column stays) |
 
 ## Sync calibration
 
@@ -230,8 +304,9 @@ Flash safety caps strobe rates at 3 Hz (off allows up to 8 Hz).
 ## Model and licence
 
 Beat tracking and downbeat detection use **Beat This! Live** (Juhasz, Widmer, Schluter,
-ISMIR 2026), MIT code and weights. The ONNX graph is a cached streaming step exported
-from `beat_this_live_zero.ckpt`; `tools/model/export_model.py` asserts rotary, step and
+ISMIR 2026), MIT code and weights. The ONNX graphs are cached streaming steps exported
+from `beat_this_live_zero.ckpt` (and, with `--variant`, `beat_this_live.ckpt` and
+`beat_this_live_large.ckpt`); `tools/model/export_model.py` asserts rotary, step and
 ONNX Runtime parity before writing `apps/web/public/models/`. Some upstream *training*
 files are under restricted licences; the shipped weights are MIT. `LICENSE.beat_this_live.txt`
 ships next to the model.

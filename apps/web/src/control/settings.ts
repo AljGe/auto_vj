@@ -4,7 +4,7 @@ import { BUILT_IN_STINGS } from '../stings/builtin';
 import { sanitizeSvg } from '../stings/sanitize';
 import { STING_LIMITS, normalizeSting } from '../stings/types';
 import type { StingDef } from '../stings/types';
-import { DEFAULT_SETTINGS } from './store';
+import { DEFAULT_SETTINGS, MODEL_FILES } from './store';
 import type { AppSettings } from './store';
 
 /**
@@ -87,9 +87,14 @@ function loadSettings(raw: unknown): AppSettings {
   }
   const settings = out as unknown as AppSettings;
   if (![0.5, 1, 2].includes(settings.cutRate)) settings.cutRate = DEFAULT_SETTINGS.cutRate;
+  // A pinned set that no longer exists simply falls back to auto in the director.
+  if (typeof settings.styleSet !== 'string' || settings.styleSet === '') settings.styleSet = DEFAULT_SETTINGS.styleSet;
   settings.visualOffsetMs = Math.min(400, Math.max(-150, settings.visualOffsetMs));
   settings.intensity = Math.min(1, Math.max(0, settings.intensity));
-  settings.renderScale = Math.min(1, Math.max(0.25, settings.renderScale));
+  if (!['off', 'dedicated'].includes(settings.gpuMode)) settings.gpuMode = DEFAULT_SETTINGS.gpuMode;
+  if (!(settings.beatModel in MODEL_FILES)) settings.beatModel = DEFAULT_SETTINGS.beatModel;
+  // Supersampling is for a dedicated GPU only.
+  settings.renderScale = Math.min(settings.gpuMode === 'dedicated' ? 2 : 1, Math.max(0.25, settings.renderScale));
   return settings;
 }
 

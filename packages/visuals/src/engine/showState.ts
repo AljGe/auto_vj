@@ -21,6 +21,8 @@ export interface SceneSpec {
   id: string;
   name: string;
   tags: DirectorState[];
+  /** Style set ids (`STYLE_SETS` in core) the director may pick this scene in. */
+  styles?: string[];
   feedback: boolean;
   enabled: boolean;
   params: SceneParam[];
@@ -118,7 +120,20 @@ export interface FrameState {
   strobeHz: number;
   /** The most recent sting that came due, or null. */
   lastSting: StingEvent | null;
+  /** Beats until the forecast drop, counting down continuously; `NO_DROP_BEATS` without a forecast. */
+  dropIn: number;
+  /** Smoothed 0..1 confidence in the forecast drop. */
+  dropConf: number;
+  /**
+   * 0..1 ramp towards a forecast drop: confidence times closeness over the last
+   * `ANTICIPATION_BARS` bars, 1 on the drop's downbeat, 0 once it has passed.
+   */
+  anticipation: number;
 }
+
+/** `dropIn` when no drop is forecast. */
+export const NO_DROP_BEATS = 64;
+const ANTICIPATION_BARS = 4;
 
 const ENV_EASE = 0.008;
 const ENERGY_EASE = 0.2;
@@ -238,6 +253,9 @@ export class ShowState {
   private sectionTime = 0;
   private sinceDrop = NEVER;
   private lastSting: StingEvent | null = null;
+  private dropAt: number | null = null;
+  private dropConfTarget = 0;
+  private dropConf = 0;
   private readonly stingListeners = new Set<(event: StingEvent) => void>();
   private lastFrameAt: number | null = null;
   private frameCount = 0;
@@ -284,6 +302,9 @@ export class ShowState {
       meter: 4,
       strobeHz: 0,
       lastSting: null,
+      dropIn: NO_DROP_BEATS,
+      dropConf: 0,
+      anticipation: 0,
     };
   }
 
@@ -320,6 +341,9 @@ export class ShowState {
     this.modTarget.contrast = m.contrast;
     this.modTarget.saturation = m.saturation;
     this.modTarget.bloom = m.bloom;
+    const conf = typeof m.dropConf === 'number' && Number.isFinite(m.dropConf) ? Math.min(1, Math.max(0, m.dropConf)) : 0;
+    this.dropAt = typeof m.dropAt === 'number' && Number.isFinite(m.dropAt) && conf > 0 ? m.dropAt : null;
+    this.dropConfTarget = this.dropAt === null ? 0 : conf;
     const paletteChanged =
       Array.isArray(m.palette) &&
       m.palette.length >= 4 &&
@@ -451,6 +475,18 @@ export class ShowState {
       phrasePhase = frac(((grid.phraseBar ?? 0) + bars) / grid.phraseLen);
     }
 
+    let dropIn = NO_DROP_BEATS;
+    let conf = this.dropConfTarget;
+    if (this.dropAt !== null) {
+      const ahead = (this.dropAt - t) / period;
+      if (ahead >= 0) dropIn = Math.min(NO_DROP_BEATS, ahead);
+      else conf = 0;
+    }
+    // Rises smoothly, but lets go at once when the drop passes or the forecast is withdrawn.
+    this.dropConf = conf < this.dropConf ? conf : ease(this.dropConf, conf, dt, MOD_EASE);
+    const near = Math.min(1, Math.max(0, 1 - dropIn / (ANTICIPATION_BARS * meter)));
+    const anticipation = this.dropConf * near * near;
+
     const strobeHz = this.updateStrobe(now, period, beatPhase, Math.floor(rawBeat));
 
     const full = flashValue(this.fullFlash, now);
@@ -527,6 +563,9 @@ export class ShowState {
     o.meter = meter;
     o.strobeHz = strobeHz;
     o.lastSting = this.lastSting;
+    o.dropIn = dropIn;
+    o.dropConf = this.dropConf;
+    o.anticipation = anticipation;
     return o;
   }
 

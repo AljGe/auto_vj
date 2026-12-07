@@ -11,7 +11,13 @@ const require = createRequire(import.meta.url);
  * Vite cannot rewrite inside a worker bundle: serve them from /ort/ in dev and
  * emit them in the build.
  */
-const ORT_FILES = ['ort-wasm-simd-threaded.mjs', 'ort-wasm-simd-threaded.wasm'];
+const ORT_FILES = [
+  'ort-wasm-simd-threaded.mjs',
+  'ort-wasm-simd-threaded.wasm',
+  // The WebGPU build (dedicated GPU mode).
+  'ort-wasm-simd-threaded.asyncify.mjs',
+  'ort-wasm-simd-threaded.asyncify.wasm',
+];
 
 function ortWasm(): Plugin {
   const dist = path.dirname(require.resolve('onnxruntime-web'));

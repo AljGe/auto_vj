@@ -36,3 +36,46 @@ test('output window renders non-black, moving frames', async ({ page, context })
   const image2 = decodePng(second);
   expect(changedRatio(image1, image2)).toBeGreaterThan(0.02);
 });
+
+test('the scene renders at the chosen or adapted scale, the output at native size', async ({ page, context }) => {
+  await page.goto('/?demo=1');
+  await expect
+    .poll(() => page.evaluate(() => document.body.dataset.source), { timeout: 90_000, intervals: [500] })
+    .toBe('demo');
+  const popup = context.waitForEvent('page');
+  await page.getByRole('button', { name: 'Open output window' }).click();
+  const output = await popup;
+  await output.waitForLoadState('domcontentloaded');
+  const sceneScale = page.getByTestId('scene-scale');
+  await expect(sceneScale).toBeVisible({ timeout: 30_000 });
+
+  // Adaptive on (the default): software WebGL is slow, so give it time to settle.
+  await output.waitForTimeout(6000);
+  const adapted = (await sceneScale.textContent()) ?? '';
+  test.info().annotations.push({ type: 'adapted scene scale', description: adapted });
+  console.log(`adapted scene scale: ${adapted}`);
+
+  const canvas = () =>
+    output.evaluate(() => {
+      const c = document.getElementById('show') as HTMLCanvasElement;
+      return { w: c.width, h: c.height, native: Math.round(window.innerWidth * (window.devicePixelRatio || 1)) };
+    });
+  const size = await canvas();
+  expect(size.w).toBe(size.native);
+
+  await page.getByLabel('Adaptive resolution').uncheck();
+  await page.getByRole('button').filter({ hasText: /^0\.5$/ }).click();
+  await expect(sceneScale).toHaveText('0.50', { timeout: 5000 });
+  expect((await canvas()).w).toBe(size.native);
+  await output.waitForTimeout(500);
+  const half = luminanceStats(decodePng(await output.screenshot({ path: 'e2e-artifacts/output-scale-0.5.png' })));
+  expect(half.mean).toBeGreaterThan(10);
+  expect(half.std).toBeGreaterThan(5);
+
+  await page.getByRole('button').filter({ hasText: /^1$/ }).click();
+  await expect(sceneScale).toHaveText('1.00', { timeout: 5000 });
+  // Right after the change: the resampled history, not a cleared (black) frame.
+  const full = luminanceStats(decodePng(await output.screenshot({ path: 'e2e-artifacts/output-scale-1.png' })));
+  expect(full.mean).toBeGreaterThan(10);
+  expect(full.std).toBeGreaterThan(5);
+});

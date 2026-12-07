@@ -15,7 +15,7 @@
 
 import { ChannelBus } from '../control/bus';
 import type { ChannelMessage } from '../control/bus';
-import { Renderer, ShowState } from '@autovj/visuals';
+import { RenderScaleController, Renderer, ShowState } from '@autovj/visuals';
 import type { SceneSpec } from '@autovj/visuals';
 import { StingLayer } from '../stings/layer';
 
@@ -35,6 +35,8 @@ let originOffsetMs: number | null = null;
 let bestSample: { rtt: number; offset: number } | null = null;
 let scenes: SceneSpec[] = [];
 let renderScale = 1;
+let renderAuto = true;
+let lastFrameAt = 0;
 let lastGridAt = Number.NEGATIVE_INFINITY;
 let snapshotSeen = false;
 let fpsFrames = 0;
@@ -45,6 +47,7 @@ const startedAt = performance.now();
 
 const state = new ShowState(() => (performance.now() + offsetMs) / 1000);
 const renderer = new Renderer(canvas);
+const scaler = new RenderScaleController();
 const stings = new StingLayer(overlay);
 state.onSting((event) => stings.onEvent(event));
 
@@ -77,6 +80,7 @@ function setScenes(next: SceneSpec[]): void {
 function applySnapshot(msg: Extract<ChannelMessage, { t: 'snapshot' }>): void {
   controlOrigin(msg.timeOrigin);
   renderScale = msg.settings.renderScale;
+  renderAuto = msg.settings.renderAuto !== false;
   setScenes(msg.scenes);
   state.onSettings(msg.settings);
   if (msg.grid) {
@@ -130,6 +134,7 @@ bus.onMessage((msg) => {
     }
     case 'settings':
       renderScale = msg.renderScale;
+      renderAuto = msg.renderAuto !== false;
       state.onSettings(msg);
       break;
     case 'stings':
@@ -170,8 +175,12 @@ if (!renderer.ok) {
 
 function loop(): void {
   const now = performance.now();
-  renderer.resize(window.innerWidth, window.innerHeight, (window.devicePixelRatio || 1) * renderScale);
+  const dt = lastFrameAt > 0 ? now - lastFrameAt : 0;
+  lastFrameAt = now;
+  renderer.resize(window.innerWidth, window.innerHeight, window.devicePixelRatio || 1);
   const frame = state.frame();
+  scaler.configure(renderScale, renderAuto);
+  renderer.setSceneScale(scaler.update({ dtMs: dt, gpu: renderer.takeGpuTiming(), busy: frame.slotB !== null }, now));
   stings.update(frame);
   renderer.render(frame, scenes);
   if (renderer.ok) idle.classList.toggle('visible', now - lastGridAt > 5000);
@@ -182,6 +191,8 @@ function loop(): void {
       value: Math.round((fpsFrames * 1000) / (now - fpsSince)),
       ok: renderer.ok,
       failed: renderer.failedScenes,
+      scale: scaler.scale,
+      gpuTimed: renderer.gpuTimed,
     });
     fpsFrames = 0;
     fpsSince = now;

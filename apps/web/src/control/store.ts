@@ -10,9 +10,29 @@ export interface MidiDevice {
   name: string;
 }
 
+export type GpuMode = 'off' | 'dedicated';
+export type BeatModelName = 'zero' | 'live' | 'large';
+
 export interface AppSettings extends ShowSettings {
+  /** Scene resolution, or its ceiling when `renderAuto` is on. */
   renderScale: number;
+  /** Lower the scene resolution when the output window would miss frames. */
+  renderAuto: boolean;
+  /**
+   * `dedicated`: run the beat model on WebGPU (high-performance adapter) and
+   * offer supersampled render scales. Takes effect on reload.
+   */
+  gpuMode: GpuMode;
+  /** Beat This! Live checkpoint; `live` and `large` are meant for dedicated GPU mode. Takes effect on reload. */
+  beatModel: BeatModelName;
 }
+
+/** Served name of each model's files under /models/. */
+export const MODEL_FILES: Record<BeatModelName, string> = {
+  zero: 'beat_this_live_zero',
+  live: 'beat_this_live',
+  large: 'beat_this_live_large',
+};
 
 export interface AppState {
   ready: boolean;
@@ -25,7 +45,7 @@ export interface AppState {
   monitorAudio: boolean;
   grid: GridMsg | null;
   mod: ModMsg | null;
-  /** Control-wall time of the drop the director predicts, from its `predrop` sting. */
+  /** Control-wall time of the drop the director predicts, from its forecast or its `predrop` sting. */
   predictedDropAt: number | null;
   env: EnvMsg | null;
   stat: StatMsg | null;
@@ -35,11 +55,14 @@ export interface AppState {
   sceneEnabled: Record<string, boolean>;
   /** Ids of scenes whose shader failed to compile, in the preview or the output window. */
   failedScenes: string[];
+  /** The scene the preview shows (the incoming one during a crossfade). */
+  liveScene: string | null;
   stings: StingDef[];
   /** The sting the `S` hotkey fires. */
   selectedSting: string | null;
   bridge: { url: string; connected: boolean };
-  output: { open: boolean; connected: boolean; fps: number; webgl: boolean };
+  /** `scale`: scene resolution the output window renders at (null before it reports). */
+  output: { open: boolean; connected: boolean; fps: number; webgl: boolean; scale: number | null; gpuTimed: boolean };
   midi: {
     enabled: boolean;
     inputs: MidiDevice[];
@@ -48,12 +71,26 @@ export interface AppState {
     outputId: string | null;
   };
   hudHidden: boolean;
+  /**
+   * What this page load asked the analysis worker for, and (once loaded) what
+   * it actually runs, with the reason when the two differ.
+   */
+  analysis: {
+    requestedModel: string;
+    requestedGpu: boolean;
+    backend?: 'wasm' | 'webgpu';
+    model?: string;
+    note?: string;
+  } | null;
 }
 
 /** Core's defaults plus the web-only settings, so a field core adds is picked up. */
 export const DEFAULT_SETTINGS: AppSettings = {
   ...DEFAULT_SHOW_SETTINGS,
   renderScale: 1,
+  renderAuto: true,
+  gpuMode: 'off',
+  beatModel: 'zero',
 };
 
 export const INITIAL_STATE: AppState = {
@@ -74,12 +111,14 @@ export const INITIAL_STATE: AppState = {
   customScenes: [],
   sceneEnabled: {},
   failedScenes: [],
+  liveScene: null,
   stings: [],
   selectedSting: null,
   bridge: { url: 'ws://127.0.0.1:8787/ws', connected: false },
-  output: { open: false, connected: false, fps: 0, webgl: true },
+  output: { open: false, connected: false, fps: 0, webgl: true, scale: null, gpuTimed: false },
   midi: { enabled: false, inputs: [], outputs: [], inputId: null, outputId: null },
   hudHidden: false,
+  analysis: null,
 };
 
 /** Plain object + subscribe: read from React with useSyncExternalStore. */
