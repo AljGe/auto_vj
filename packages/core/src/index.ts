@@ -13,4 +13,5 @@ export * from './director/defaults';
 export * from './director/palettes';
 export * from './director/director';
 export * from './director/styles';
+export * from './director/transitions';
 export * from './pipeline';

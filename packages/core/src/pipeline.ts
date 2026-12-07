@@ -258,6 +258,11 @@ export class ShowPipeline {
     this.forward({ cues: this.parts.director.command(cmd, this.now()) });
   }
 
+  /** Cut to the next scene through one transition, over `beats` beats from now. */
+  transitionNow(fx: string, beats: number): void {
+    this.forward({ cues: this.parts.director.transitionNow(fx, beats, this.now()) });
+  }
+
   cutTo(sceneId: string): void {
     this.forward({ cues: this.parts.director.cutTo(sceneId, this.now()) });
   }

@@ -287,6 +287,9 @@ scope.onmessage = (event: MessageEvent) => {
     case 'cutTo':
       if (typeof msg.sceneId === 'string') pipeline?.cutTo(msg.sceneId);
       break;
+    case 'transition':
+      if (typeof msg.fx === 'string' && Number.isFinite(msg.beats)) pipeline?.transitionNow(msg.fx, msg.beats);
+      break;
     case 'demo':
       if (msg.on) pipeline?.startDemo();
       else pipeline?.stopDemo();

@@ -93,6 +93,24 @@ devices in Chromium.
   scenes lack a state's tag falls back to any scene of the set (an ambient scene can carry
   a drop). `pipeline.test.ts` runs with an empty catalog, so styles are not exercised
   there. The palette tint is a fixed blend weight per set and was judged on stills only.
+- Transitions (`packages/visuals/src/transitions.ts`, 21 effects) were judged on a
+  contact sheet of two synthetic letter cards at seven progress steps and on one live cube
+  in the demo, not in motion against real audio. Cost on software WebGL at 640x360 is
+  0.2-0.8 ms for most, 2.8 ms for `zoom` (14 taps) and 5.1 ms for `shatter` (50
+  candidate pieces a pixel); real GPUs unmeasured. The pass adds one RGBA16F target at
+  scene size and runs only while a cut is in progress.
+- Phrase-cut punch transitions start on the bar line, so the new scene fully lands up to
+  a beat later; the effects put their switch point at 0.4-0.5 of the way. Starting them
+  ahead of the boundary would need the director to commit to the cut a beat early.
+- `zoom` brightens the frame by up to 1.6x at its switch point and `iris`, `wipe`,
+  `burn` and `slices` draw HDR edge glows. These are once per cut, outside the strobe
+  cap, and were not measured against a flash-safety limit.
+- Transition picks are random within the state's pool; there is no link yet between the
+  effect and the music (e.g. glitch on snare rolls, slower curls at lower energy).
+- OSC `cut` cues still carry only the scene id; the transition id is not sent.
+- `transitionsOff` and `phraseFx` are new `ShowSettings` fields; `pipeline.test.ts`'s
+  PEAK phrase-cut check now selects all post-drop cuts instead of hard ones (same timing
+  assertion, plus a check that each is a one-beat transition).
 - Stings are a DOM overlay: they sit outside bloom, feedback and chromatic aberration.
   Rasterising them into the GL pipeline (and exposing them to scenes as a texture) is
   not implemented.

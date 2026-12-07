@@ -67,6 +67,7 @@ export class ScenePreviews {
 
   constructor() {
     this.renderer = new Renderer(this.canvas);
+    this.renderer.warmTransitions = false;
     this.renderer.resize(THUMB_W, THUMB_H, 1);
     this.frame = this.synthetic(0, 'GROOVE', '', 0.5);
   }
@@ -229,6 +230,7 @@ export class ScenePreviews {
       slotA: { id: '', time: 0, params: [], flow: 0, rise: 0, cam: [0, 0, 0], serial: -1 },
       slotB: null,
       mix: 1,
+      fx: '',
       beatPhase: 0,
       barPhase: 0,
       beat: 0,

@@ -12,7 +12,7 @@ void main() {
 }`;
 
 /**
- * First bloom downsample (full -> half resolution) of the crossfaded, zoomed
+ * First bloom downsample (full -> half resolution) of the (transitioned), zoomed
  * image: four bilinear taps cover a 4x4 texel footprint, weighted by inverse
  * luminance (Karis average) so single hot pixels cannot flicker, then a
  * soft-knee threshold.
@@ -22,17 +22,13 @@ precision highp float;
 in vec2 vUv;
 out vec4 fragColor;
 uniform sampler2D texA;
-uniform sampler2D texB;
 uniform vec2 texel;
-uniform float uMix;
 uniform float uZoom;
 uniform float uThreshold;
 uniform float uKnee;
 
 vec3 fetch(vec2 uv) {
-  vec3 c = texture(texA, uv).rgb;
-  if (uMix > 0.0) c = mix(c, texture(texB, uv).rgb, uMix);
-  c = min(max(c, 0.0), 64.0);
+  vec3 c = min(max(texture(texA, uv).rgb, 0.0), 64.0);
   return c * (c * (c * 0.305306011 + 0.682171111) + 0.012522878);
 }
 
@@ -93,7 +89,7 @@ void main() {
 }`;
 
 /**
- * Crossfade + zoom + chromatic offset, then in linear light: bloom, vignette
+ * Zoom + chromatic offset of the (transitioned) scene image, then in linear light: bloom, vignette
  * (tightened by the drop anticipation), exposure, palette tint, saturation, contrast; filmic tonemap (ACES fit);
  * sRGB encode; display-space strobe, flash and blackout; triangular dither.
  */
@@ -102,9 +98,7 @@ precision highp float;
 in vec2 vUv;
 out vec4 fragColor;
 uniform sampler2D texA;
-uniform sampler2D texB;
 uniform sampler2D texBloom;
-uniform float uMix;
 uniform float uZoom;
 uniform float uChroma;
 uniform float uBloom;
@@ -166,9 +160,7 @@ float hash12(vec2 p) {
 void main() {
   vec2 cuv = (vUv - 0.5) / uZoom + 0.5;
   vec2 dir = (cuv - 0.5) * uChroma;
-  vec3 col = sampleScene(texA, cuv, dir);
-  if (uMix > 0.0) col = mix(col, sampleScene(texB, cuv, dir), uMix);
-  col = toLinear(col);
+  vec3 col = toLinear(sampleScene(texA, cuv, dir));
   col += texture(texBloom, vUv).rgb * uBloom;
 
   vec2 v = vUv - 0.5;

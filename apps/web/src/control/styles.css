@@ -761,3 +761,61 @@ button.chip {
   grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
   gap: 0 20px;
 }
+
+.transitions .fx-family {
+  display: flex;
+  gap: 10px;
+  align-items: baseline;
+  margin: 6px 0;
+}
+
+.transitions .fx-label {
+  flex: 0 0 56px;
+  color: var(--muted);
+  font-size: 11px;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+}
+
+.transitions .fx-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+
+.fx {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  padding: 1px 6px 1px 2px;
+}
+
+.fx .fx-fire {
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  padding: 1px 6px;
+  border-radius: 999px;
+  cursor: pointer;
+}
+
+.fx .fx-fire:hover {
+  color: var(--accent);
+}
+
+.fx input {
+  margin: 0;
+}
+
+.fx.off .fx-fire {
+  color: var(--muted);
+  text-decoration: line-through;
+}
+
+.fx.playing {
+  border-color: var(--accent);
+  color: var(--accent);
+}

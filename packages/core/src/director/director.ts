@@ -49,6 +49,7 @@ import type { BeatFeatures } from '../features/structure';
 import { DEFAULT_DIRECTOR_CONFIG, type DirectorConfig } from './defaults';
 import { modFor, mulberry32, paletteFor } from './palettes';
 import { STYLE_ALL, STYLE_AUTO, styleOrder, tintPalette } from './styles';
+import { TRANSITION_DEFAULT, transitionPool } from './transitions';
 import type {
   Cue,
   CueMsg,
@@ -145,6 +146,9 @@ export class ShowDirector {
   private settings: ShowSettings = { ...DEFAULT_SHOW_SETTINGS };
   private catalog: CatalogScene[] = [];
   private readonly rand: () => number;
+  /** Own stream for transition picks, so they never shift scene choices. */
+  private readonly fxRand: () => number;
+  private recentFx: string[] = [];
   private readonly picker: ScenePicker | null;
   private hue: number;
 
@@ -213,6 +217,7 @@ export class ShowDirector {
   ) {
     this.picker = pickScene;
     this.rand = mulberry32(seed);
+    this.fxRand = mulberry32((seed ^ 0x5bd1e995) >>> 0);
     this.hue = this.rand();
     this.phraseLen = cfg.phraseLen;
   }
@@ -427,7 +432,7 @@ export class ShowDirector {
     if (this.pendingCut && input.barStart && this.settings.autoDirector) {
       const { sceneId, xfadeMs } = this.pendingCut;
       this.pendingCut = null;
-      cues.push(this.cutMsg(sceneId, 'xfade', xfadeMs, at));
+      cues.push(this.cutMsg(sceneId, 'xfade', xfadeMs, at, this.pickFx(this.stateValue, false)));
     }
     if (!changed && this.stateValue === before) this.onPhrase(input.barStart, at, cues);
 
@@ -487,6 +492,16 @@ export class ShowDirector {
     }
     const sceneId = this.choose(this.stateValue);
     return [this.cutMsg(sceneId, 'hard', 0, now)];
+  }
+
+  /**
+   * A manual cut to the next scene through one transition, over `beats` beats
+   * from now; it replaces any queued cut.
+   */
+  transitionNow(fx: string, beats: number, now: number): CueMsg[] {
+    this.pendingCut = null;
+    const ms = Math.max(0.25, beats) * this.period * 1000;
+    return [this.cutMsg(this.choose(this.stateValue), 'xfade', ms, now, fx)];
   }
 
   /** A manual hard cut to one scene; it replaces any queued cut. */
@@ -853,8 +868,10 @@ export class ShowDirector {
     const restyle = s !== 'PEAK' && this.styleDue(this.cfg.styleMaxBars);
     if (restyle) this.advanceStyle();
     const sceneId = this.choose(s);
-    if (s === 'AMBIENT') cues.push(this.cutMsg(sceneId, 'xfade', 2 * barMs, at));
-    else if (s === 'COOLDOWN' || restyle) cues.push(this.cutMsg(sceneId, 'xfade', barMs, at));
+    const punch = this.settings.phraseFx !== false && (s === 'GROOVE' || s === 'PEAK') ? this.pickFx(s, true) : null;
+    if (s === 'AMBIENT') cues.push(this.cutMsg(sceneId, 'xfade', 2 * barMs, at, this.pickFx(s, false)));
+    else if (s === 'COOLDOWN' || restyle) cues.push(this.cutMsg(sceneId, 'xfade', barMs, at, this.pickFx(s, false)));
+    else if (punch) cues.push(this.cutMsg(sceneId, 'xfade', this.period * 1000, at, punch));
     else cues.push(this.cutMsg(sceneId, 'hard', 0, at));
     if (s === 'PEAK' && this.settings.intensity >= 0.5) this.flash(0.5, at, cues);
     this.hue = (this.hue + 0.137 + 0.1 * this.rand()) % 1;
@@ -965,11 +982,28 @@ export class ShowDirector {
     return id;
   }
 
-  private cutMsg(sceneId: string, transition: 'hard' | 'xfade', xfadeMs: number, at: number): CueMsg {
+  /**
+   * A transition for a cut in this state, avoiding the last few. A smooth cut
+   * falls back to the dissolve; a punch cut returns null (a hard cut) when
+   * every punch transition is switched off.
+   */
+  private pickFx(state: DirectorState, punch: boolean): string | null {
+    const pool = transitionPool(state, punch, this.settings.transitionsOff ?? []);
+    if (pool.length === 0) return punch ? null : TRANSITION_DEFAULT;
+    const fresh = pool.filter((t) => !this.recentFx.includes(t.id));
+    const list = fresh.length > 0 ? fresh : pool;
+    const id = list[Math.floor(this.fxRand() * list.length)].id;
+    this.recentFx.push(id);
+    if (this.recentFx.length > 3) this.recentFx.shift();
+    return id;
+  }
+
+  private cutMsg(sceneId: string, transition: 'hard' | 'xfade', xfadeMs: number, at: number, fx?: string | null): CueMsg {
     this.activeSceneId = sceneId;
     this.activeTags = this.catalog.find((s) => s.id === sceneId)?.tags.slice() ?? [];
     this.lastCutBeat = this.beat;
     const cue: Cue = { kind: 'cut', sceneId, transition, xfadeMs };
+    if (transition === 'xfade' && fx) cue.fx = fx;
     return { type: 'cue', at, cue };
   }
 }

@@ -91,6 +91,10 @@ function loadSettings(raw: unknown): AppSettings {
   if (typeof settings.styleSet !== 'string' || settings.styleSet === '') settings.styleSet = DEFAULT_SETTINGS.styleSet;
   settings.visualOffsetMs = Math.min(400, Math.max(-150, settings.visualOffsetMs));
   settings.intensity = Math.min(1, Math.max(0, settings.intensity));
+  settings.transitionsOff = Array.isArray(settings.transitionsOff)
+    ? settings.transitionsOff.filter((id): id is string => typeof id === 'string').slice(0, 64)
+    : [];
+  if (![1, 2, 4, 8].includes(settings.manualFxBeats)) settings.manualFxBeats = DEFAULT_SETTINGS.manualFxBeats;
   if (!['off', 'dedicated'].includes(settings.gpuMode)) settings.gpuMode = DEFAULT_SETTINGS.gpuMode;
   if (!(settings.beatModel in MODEL_FILES)) settings.beatModel = DEFAULT_SETTINGS.beatModel;
   // Supersampling is for a dedicated GPU only.

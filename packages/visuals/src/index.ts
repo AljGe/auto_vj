@@ -1,5 +1,6 @@
 export * from './shaderProtocol';
 export * from './importShaders';
+export * from './transitions';
 export * from './engine/showState';
 export * from './engine/renderScale';
 export * from './renderer/renderer';

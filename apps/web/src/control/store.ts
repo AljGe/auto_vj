@@ -25,6 +25,8 @@ export interface AppSettings extends ShowSettings {
   gpuMode: GpuMode;
   /** Beat This! Live checkpoint; `live` and `large` are meant for dedicated GPU mode. Takes effect on reload. */
   beatModel: BeatModelName;
+  /** Length in beats of a transition fired by hand from the HUD. */
+  manualFxBeats: number;
 }
 
 /** Served name of each model's files under /models/. */
@@ -57,6 +59,8 @@ export interface AppState {
   failedScenes: string[];
   /** The scene the preview shows (the incoming one during a crossfade). */
   liveScene: string | null;
+  /** Transition running on air ('' between cuts). */
+  liveFx: string;
   stings: StingDef[];
   /** The sting the `S` hotkey fires. */
   selectedSting: string | null;
@@ -91,6 +95,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   renderAuto: true,
   gpuMode: 'off',
   beatModel: 'zero',
+  manualFxBeats: 4,
 };
 
 export const INITIAL_STATE: AppState = {
@@ -112,6 +117,7 @@ export const INITIAL_STATE: AppState = {
   sceneEnabled: {},
   failedScenes: [],
   liveScene: null,
+  liveFx: '',
   stings: [],
   selectedSting: null,
   bridge: { url: 'ws://127.0.0.1:8787/ws', connected: false },

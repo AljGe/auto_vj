@@ -39,6 +39,8 @@ export type ControlToWorker =
   | { type: 'midi'; status: number; data: number[] }
   | { type: 'command'; cmd: DirectorCommand }
   | { type: 'cutTo'; sceneId: string }
+  /** Cut to the next scene through one transition, over `beats` beats from now. */
+  | { type: 'transition'; fx: string; beats: number }
   | { type: 'demo'; on: boolean };
 
 export type WorkerToControl =

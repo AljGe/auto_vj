@@ -190,6 +190,17 @@ export class ControlEngine {
     this.worker?.postMessage({ type: 'cutTo', sceneId: id });
   }
 
+  /** Cut to the next scene now through one transition, over the HUD's manual length. */
+  fireTransition(fx: string): void {
+    this.worker?.postMessage({ type: 'transition', fx, beats: this.store.get().settings.manualFxBeats });
+  }
+
+  /** Let the director pick a transition, or keep it from picking it. */
+  setTransitionEnabled(id: string, on: boolean): void {
+    const off = (this.store.get().settings.transitionsOff ?? []).filter((t) => t !== id);
+    this.applySettings({ transitionsOff: on ? off : [...off, id] });
+  }
+
   get previewOk(): boolean {
     return this.previewRenderer?.ok ?? false;
   }
@@ -758,6 +769,7 @@ export class ControlEngine {
       this.previewRenderer.render(frame, this.store.get().scenes);
       const onAir = frame.slotB ? frame.slotB.id : frame.slotA.id;
       if (onAir !== this.store.get().liveScene) this.store.set({ liveScene: onAir });
+      if (frame.fx !== this.store.get().liveFx) this.store.set({ liveFx: frame.fx });
       this.scenePreviews?.tick(frame);
     }, 33);
   }

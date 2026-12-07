@@ -336,9 +336,14 @@ describe('ShowPipeline', () => {
       for (const m of forecasts.filter((e) => e.now < 16 * barSec)) expect(m.conf).toBeLessThanOrEqual(0.3);
       expect(forecasts.filter((m) => m.now > dropAt + 0.05 && m.now < 34 * barSec).every((m) => m.conf === 0)).toBe(true);
 
-      // PEAK cuts on its phrase grid (every 4 bars from the drop).
-      const peakCuts = hardCuts.filter((c) => c.at > dropFlash!.at);
+      // PEAK cuts on its phrase grid (every 4 bars from the drop), each a one-beat punch transition.
+      const peakCuts = ofKind(cues, 'cut').filter((c) => c.at > dropFlash!.at);
       expect(peakCuts.map((c) => Math.round((c.at - offset - dropAt) / barSec))).toEqual([4, 8]);
+      for (const c of peakCuts) {
+        expect(c.transition).toBe('xfade');
+        expect(c.fx).toBeTruthy();
+        expect(c.xfadeMs).toBeLessThan(barSec * 1000 / 2);
+      }
 
       expect(cues.length).toBeGreaterThan(4);
       for (const cue of cues) {

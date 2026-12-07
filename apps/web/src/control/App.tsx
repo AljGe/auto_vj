@@ -10,6 +10,7 @@ import type { AppState } from './store';
 import { GpuCard } from './GpuCard';
 import { NextUp } from './NextUp';
 import { ScenesCard } from './ScenesCard';
+import { TransitionsCard } from './TransitionsCard';
 import { Row, Slider, Toggle } from './widgets';
 
 function compileCheck(source: string): string | null {
@@ -421,6 +422,8 @@ export function App({ engine }: { engine: ControlEngine }) {
             </div>
           </div>
         </section>
+
+        <TransitionsCard engine={engine} settings={settings} liveFx={state.liveFx} />
 
         <ScenesCard engine={engine} scenes={state.scenes} liveScene={state.liveScene} failedScenes={state.failedScenes}>
           <ImportShader engine={engine} />

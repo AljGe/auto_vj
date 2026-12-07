@@ -210,6 +210,18 @@ describe('ShowState', () => {
     expect(done.mix).toBe(1);
   });
 
+  it('carries the transition effect while slot B runs, and none after', () => {
+    const r = rig();
+    r.frame(10);
+    r.state.onCue({ type: 'cue', at: 10, cue: { kind: 'cut', sceneId: 'a', transition: 'hard', xfadeMs: 0 } });
+    r.frame(10.01);
+    r.state.onCue({ type: 'cue', at: 10.1, cue: { kind: 'cut', sceneId: 'b', transition: 'xfade', xfadeMs: 400, fx: 'cube' } });
+    expect(r.frame(10.2).fx).toBe('cube');
+    expect(r.frame(10.6).fx).toBe('');
+    r.state.onCue({ type: 'cue', at: 10.7, cue: { kind: 'cut', sceneId: 'a', transition: 'xfade', xfadeMs: 400 } });
+    expect(r.frame(10.8).fx).toBe('');
+  });
+
   it('ramps blackout and restores visual state', () => {
     const r = rig();
     r.frame(10);

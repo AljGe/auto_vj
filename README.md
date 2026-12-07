@@ -180,6 +180,24 @@ the rate moves); add an integral instead: `uSceneTime + 3.0 * uFlow`.
 Scene output is display-referred and may exceed 1.0: the composite blooms, tonemaps and
 dithers it, so HDR highlights roll off instead of clipping.
 
+### Transitions
+
+Every crossfade runs through a transition effect: modern VJ ones (dissolve, luma fade,
+film burn, ripple, swirl, kaleidoscope, glitch, whip pan, zoom punch, slices, pixelate,
+iris, light wipe) and classic slideware ones (cube, flip, doors, page curl, crumpled
+paper, shatter, blinds, checkerboard). The director picks smooth ones for its bar-long
+crossfades (breakdowns, cooldowns, style changes) by state, and avoids repeating the last
+three. With **Beat transitions on phrase cuts** on (the default), groove and peak phrase
+cuts become one-beat punch transitions that start on the bar line; drops always cut
+hard. In the Transitions card, click a name to cut to the next scene through it now,
+over the **Fire length**, and untick it to keep the director from picking it.
+
+A transition is one fragment program (`packages/visuals/src/transitions.ts`) that mixes
+the outgoing slot (`texA`) into the incoming one (`texB`) at linear progress
+`uProgress`, with `uSeed` (per cut) and `uPalette`. It must return exactly A at 0 and
+exactly B at 1; `apps/web/e2e/transitions.spec.ts` checks that for every effect and
+writes a contact sheet to `e2e-artifacts/transitions.png`.
+
 The Scenes card shows a rendered thumbnail of every scene, filterable by style set.
 Hover a thumbnail to see that scene live, driven by the current music; click it to cut
 to it at once (the auto director carries on from there, so switch it off to

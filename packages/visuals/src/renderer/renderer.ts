@@ -1,6 +1,6 @@
 /**
- * WebGL2 renderer: scene pass per slot into a float target, bloom chain over
- * the crossfaded image, composite with grade, tonemap, strobe, flash, blackout
+ * WebGL2 renderer: scene pass per slot into a float target, a transition pass
+ * that mixes the two slots during a cut, bloom chain over the result, composite with grade, tonemap, strobe, flash, blackout
  * and dither. Scenes and bloom run at `sceneScale` times the canvas size (the
  * composite always at the canvas size); changing it resamples each running
  * scene's feedback history into the new targets. Scene programs live in one
@@ -9,6 +9,7 @@
 
 import type { FrameState, SceneSpec, SlotState } from '../engine/showState';
 import { wrapScene } from '../importShaders';
+import { TRANSITION_IDS, transitionSource } from '../transitions';
 import { SCENE_UNIFORMS, type SceneUniform } from '../shaderProtocol';
 import { GpuTimer, type GpuTiming } from './gpuTimer';
 import { BLOOM_DOWN, BLOOM_PREFILTER, BLOOM_UP, BORDER, COMPOSITE, COPY, VERTEX } from './passes';
@@ -68,6 +69,8 @@ export class Renderer {
   exposure = 1;
   /** How far colours are pulled to the director palette by luminance, 0..1. */
   paletteTint = 0.2;
+  /** Compile transition programs ahead of use; off for renderers that never cut. */
+  warmTransitions = true;
   private readonly canvas: HTMLCanvasElement;
   private readonly vao: WebGLVertexArrayObject | null = null;
   private readonly parallel: ParallelCompile | null = null;
@@ -81,6 +84,11 @@ export class Renderer {
   private timer: GpuTimer | null = null;
   private blackTex: WebGLTexture | null = null;
   private warmTarget: Target | null = null;
+  /** Output of the transition pass, at scene size. */
+  private mixTarget: Target | null = null;
+  /** Transition programs by id; null after a failed compile (the dissolve stands in). */
+  private readonly transitions = new Map<string, Program | null>();
+  private transitionQueue: string[] = [...TRANSITION_IDS];
   private floatTargets = false;
   private readonly programs = new Map<string, SceneProgram>();
   private readonly slots: [RenderSlot, RenderSlot] = [
@@ -207,6 +215,8 @@ export class Renderer {
       if (slot.targets) for (const t of slot.targets) deleteTarget(gl, t);
       slot.targets = next;
     }
+    if (this.mixTarget) deleteTarget(gl, this.mixTarget);
+    this.mixTarget = createTarget(gl, w, h, sceneFormat);
     gl.bindFramebuffer(gl.FRAMEBUFFER, null);
 
     // Half resolution down to roughly 8 px on the short side: the widest level
@@ -295,12 +305,12 @@ export class Renderer {
       return;
     }
     const targetB = b?.targets?.[b.last] ?? null;
-    const mix = targetB ? f.mix * f.mix * (3 - 2 * f.mix) : 0;
+    const scene = targetB && f.mix > 0 ? this.renderTransition(gl, f, targetA, targetB) : targetA;
 
     // A forecast drop pulls the frame in: closer, tighter, a little drained of colour.
     const ant = f.anticipation;
     const zoom = (f.zoom > 0.01 ? f.zoom : 1) * (1 + 0.05 * ant);
-    this.renderBloom(gl, targetA, targetB, mix, zoom);
+    this.renderBloom(gl, scene, zoom);
     timer.split();
 
     gl.bindFramebuffer(gl.FRAMEBUFFER, null);
@@ -308,10 +318,8 @@ export class Renderer {
     gl.disable(gl.BLEND);
     const p = this.composite!;
     gl.useProgram(p.program);
-    bindTexture(gl, p, 'texA', 0, targetA.tex);
-    bindTexture(gl, p, 'texB', 1, (targetB ?? targetA).tex);
+    bindTexture(gl, p, 'texA', 0, scene.tex);
     bindTexture(gl, p, 'texBloom', 2, this.bloom[0]?.tex ?? this.blackTex);
-    setUniform1f(gl, p, 'uMix', mix);
     setUniform1f(gl, p, 'uZoom', zoom);
     setUniform1f(gl, p, 'uChroma', 0.004 * f.kick + 0.006 * ant);
     setUniform1f(gl, p, 'uAnticipation', ant);
@@ -339,6 +347,59 @@ export class Renderer {
       gl.disable(gl.BLEND);
     }
     timer.end();
+  }
+
+  /**
+   * Mix slot A into slot B through the cut's transition effect; returns the
+   * target holding the result. Falls back to the dissolve while the effect's
+   * program is missing or broken.
+   */
+  private renderTransition(gl: WebGL2RenderingContext, f: FrameState, a: Target, b: Target): Target {
+    const out = this.mixTarget;
+    const p = this.transitionProgram(gl, f.fx) ?? this.transitionProgram(gl, 'dissolve');
+    if (!out || !p) return f.mix < 0.5 ? a : b;
+    gl.bindFramebuffer(gl.FRAMEBUFFER, out.fbo);
+    gl.viewport(0, 0, out.w, out.h);
+    gl.disable(gl.BLEND);
+    gl.useProgram(p.program);
+    bindTexture(gl, p, 'texA', 0, a.tex);
+    bindTexture(gl, p, 'texB', 1, b.tex);
+    setUniform1f(gl, p, 'uProgress', f.mix);
+    setUniform2f(gl, p, 'uResolution', out.w, out.h);
+    const seed = f.slotB?.cam ?? f.cam;
+    const seedLoc = location(gl, p, 'uSeed');
+    if (seedLoc) gl.uniform3f(seedLoc, seed[0], seed[1], seed[2]);
+    const paletteLoc = location(gl, p, 'uPalette');
+    if (paletteLoc) gl.uniform3fv(paletteLoc, this.flattenPalette(f.palette));
+    gl.drawArrays(gl.TRIANGLES, 0, 3);
+    return out;
+  }
+
+  /** A transition's program, compiled on first use if the warm-up has not reached it. */
+  private transitionProgram(gl: WebGL2RenderingContext, id: string): Program | null {
+    const key = TRANSITION_IDS.includes(id) ? id : 'dissolve';
+    let p = this.transitions.get(key);
+    if (p === undefined) {
+      p = makeProgram(gl, VERTEX, transitionSource(key));
+      if (!p) console.error(`autovj: transition "${key}" failed to compile`);
+      this.transitions.set(key, p);
+    }
+    return p;
+  }
+
+  /** Ids of transitions whose shader failed to compile. */
+  get failedTransitions(): string[] {
+    const out: string[] = [];
+    for (const [id, p] of this.transitions) if (p === null) out.push(id);
+    return out;
+  }
+
+  /** Compile every transition now (tests and tools; the output warms them up over frames). */
+  compileTransitions(): void {
+    const gl = this.gl;
+    if (!gl || !this.ok) return;
+    for (const id of TRANSITION_IDS) this.transitionProgram(gl, id);
+    this.transitionQueue = [];
   }
 
   /**
@@ -530,6 +591,10 @@ export class Renderer {
         if (entry.status === 'compiling') this.finishCompile(gl, id, entry, !this.parallel);
       }
     }
+    // Transitions are small; one a frame once the scenes are done.
+    if (this.compileQueue.length === 0 && this.compiling === 0 && this.warmTransitions && this.transitionQueue.length > 0) {
+      this.transitionProgram(gl, this.transitionQueue.shift()!);
+    }
     const limit = this.parallel ? PARALLEL_COMPILES : 1;
     let started = 0;
     while (this.compileQueue.length > 0 && this.compiling < limit && started < 1) {
@@ -560,7 +625,7 @@ export class Renderer {
     return flat;
   }
 
-  private renderBloom(gl: WebGL2RenderingContext, a: Target, b: Target | null, mix: number, zoom: number): void {
+  private renderBloom(gl: WebGL2RenderingContext, a: Target, zoom: number): void {
     const levels = this.bloom.length;
     if (levels < 2) return;
     gl.disable(gl.BLEND);
@@ -570,9 +635,7 @@ export class Renderer {
     gl.viewport(0, 0, first.w, first.h);
     gl.useProgram(prefilter.program);
     bindTexture(gl, prefilter, 'texA', 0, a.tex);
-    bindTexture(gl, prefilter, 'texB', 1, (b ?? a).tex);
     setUniform2f(gl, prefilter, 'texel', 1 / a.w, 1 / a.h);
-    setUniform1f(gl, prefilter, 'uMix', mix);
     setUniform1f(gl, prefilter, 'uZoom', zoom > 0.01 ? zoom : 1);
     setUniform1f(gl, prefilter, 'uThreshold', BLOOM_THRESHOLD);
     setUniform1f(gl, prefilter, 'uKnee', BLOOM_KNEE);

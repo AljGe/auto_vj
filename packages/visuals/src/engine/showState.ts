@@ -75,7 +75,10 @@ export interface FrameState {
   frame: number;
   slotA: SlotState;
   slotB: SlotState | null;
+  /** Linear 0..1 progress of the transition from slot A to slot B; 1 without one. */
   mix: number;
+  /** Transition effect id while slot B runs (`TRANSITIONS` in core); '' otherwise. */
+  fx: string;
   beatPhase: number;
   barPhase: number;
   beat: number;
@@ -241,6 +244,7 @@ export class ShowState {
   private slotB: SlotState | null = null;
   private xfadeStart = 0;
   private xfadeDur = 0;
+  private xfadeFx = '';
   private readonly fullFlash: Flash = { amp: 0, at: Number.NEGATIVE_INFINITY };
   private readonly borderFlash: Flash = { amp: 0, at: Number.NEGATIVE_INFINITY };
   private strobe: { on: boolean; subdivision: number; maxHz: number } | null = null;
@@ -269,6 +273,7 @@ export class ShowState {
       slotA: this.slotA,
       slotB: null,
       mix: 1,
+      fx: '',
       beatPhase: 0,
       barPhase: 0,
       beat: 0,
@@ -530,6 +535,7 @@ export class ShowState {
     o.slotA = this.slotA;
     o.slotB = this.slotB;
     o.mix = mix;
+    o.fx = this.slotB ? this.xfadeFx : '';
     o.beatPhase = beatPhase;
     o.barPhase = barPhase;
     o.beat = beat;
@@ -646,7 +652,7 @@ export class ShowState {
   private applyCue(cue: Cue, at: number, now: number): void {
     switch (cue.kind) {
       case 'cut':
-        this.startScene(cue.sceneId, cue.transition, cue.xfadeMs, at, now);
+        this.startScene(cue.sceneId, cue.transition, cue.xfadeMs, at, now, cue.fx);
         break;
       case 'flash': {
         // A late flash starts with its decay already advanced; it is dropped
@@ -673,7 +679,7 @@ export class ShowState {
     }
   }
 
-  private startScene(id: string, transition: 'hard' | 'xfade', xfadeMs: number, at: number, now: number): void {
+  private startScene(id: string, transition: 'hard' | 'xfade', xfadeMs: number, at: number, now: number, fx = ''): void {
     const slot = this.makeSlot(id);
     slot.time = Math.min(0.25, Math.max(0, now - at));
     this.fresh.clear();
@@ -686,6 +692,7 @@ export class ShowState {
       this.slotB = slot;
       this.xfadeStart = at;
       this.xfadeDur = xfadeMs / 1000;
+      this.xfadeFx = typeof fx === 'string' ? fx : '';
     }
   }
 

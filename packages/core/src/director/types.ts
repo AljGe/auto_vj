@@ -82,7 +82,11 @@ export type StingTrigger = 'drop' | 'predrop' | 'buildup' | 'breakdown' | 'peak'
 export type StrobeSubdivision = 0.25 | 0.5 | 1 | 2 | 4 | 8 | 16;
 
 export type Cue =
-  | { kind: 'cut'; sceneId: string; transition: 'hard' | 'xfade'; xfadeMs: number }
+  /**
+   * `fx` names the transition effect of an `xfade` (`TRANSITIONS`); absent or
+   * unknown means a plain dissolve. A hard cut carries none.
+   */
+  | { kind: 'cut'; sceneId: string; transition: 'hard' | 'xfade'; xfadeMs: number; fx?: string }
   | { kind: 'flash'; amp: number; border?: boolean }
   /**
    * `subdivision` is the musical rate the director chose and already keeps at
@@ -132,6 +136,10 @@ export interface ShowSettings {
   downbeatNote: boolean;
   /** `auto` cycles the style sets, `all` ignores them, any other value pins that set. */
   styleSet?: string;
+  /** Transition ids the director must not pick. */
+  transitionsOff?: string[];
+  /** Phrase cuts in GROOVE and PEAK become one-beat transitions instead of hard cuts. */
+  phraseFx?: boolean;
 }
 
 export const DEFAULT_SHOW_SETTINGS: ShowSettings = {
@@ -144,6 +152,8 @@ export const DEFAULT_SHOW_SETTINGS: ShowSettings = {
   midiClockOut: true,
   downbeatNote: true,
   styleSet: 'auto',
+  transitionsOff: [],
+  phraseFx: true,
 };
 
 export interface DirectorBeatInput {

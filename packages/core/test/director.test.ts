@@ -3,6 +3,7 @@ import { ShowDirector, type CatalogScene } from '../src/director/director';
 import { DEFAULT_DIRECTOR_CONFIG } from '../src/director/defaults';
 import { modFor, paletteFor } from '../src/director/palettes';
 import { STYLE_SETS, styleOrder, tintPalette } from '../src/director/styles';
+import { TRANSITIONS, transitionById } from '../src/director/transitions';
 import { DEFAULT_SHOW_SETTINGS, DIRECTOR_STATES, type BeatFeatures, type Cue, type CueMsg } from '../src/director/types';
 import type { DirectorState, ShowSettings } from '../src/director/types';
 
@@ -633,6 +634,37 @@ describe('ShowDirector phrases and scenes', () => {
     expect(ofKind(run(2).cues, 'cut').length).toBe(5);
   });
 
+  it('phrase cuts stay hard with phraseFx off, and never use a switched-off transition', () => {
+    const hard = new Rig({ settings: { phraseFx: false } });
+    hard.bars(17);
+    expect(ofKind(hard.cues, 'cut').map((c) => c.transition)).toEqual(['hard', 'hard', 'hard']);
+
+    const punch = TRANSITIONS.filter((t) => t.punch).map((t) => t.id);
+    const keep = 'whip';
+    const rig = new Rig({ settings: { cutRate: 2, transitionsOff: punch.filter((id) => id !== keep) } });
+    rig.bars(33);
+    const later = ofKind(rig.cues, 'cut').slice(1);
+    expect(later.length).toBeGreaterThan(3);
+    for (const c of later) expect(c.fx).toBe(keep);
+
+    // Every punch transition off: a plain hard cut.
+    const none = new Rig({ settings: { transitionsOff: punch } });
+    none.bars(17);
+    expect(ofKind(none.cues, 'cut').map((c) => c.transition)).toEqual(['hard', 'hard', 'hard']);
+  });
+
+  it('varies phrase transitions and takes a manual one on demand', () => {
+    const rig = new Rig({ settings: { cutRate: 2 } });
+    rig.bars(65);
+    const fx = ofKind(rig.cues, 'cut').slice(1).map((c) => c.fx);
+    expect(new Set(fx).size).toBeGreaterThan(4);
+    for (let i = 1; i < fx.length; i++) expect(fx[i]).not.toBe(fx[i - 1]);
+
+    const [msg] = rig.director.transitionNow('cube', 2, 100);
+    expect(msg.at).toBe(100);
+    expect(msg.cue).toMatchObject({ kind: 'cut', transition: 'xfade', fx: 'cube', xfadeMs: 2 * PERIOD * 1000 });
+  });
+
   it('re-anchors the phrase at the drop and cuts PEAK every 4 bars from it', () => {
     const rig = new Rig({
       scenes: [...SCENES, { id: 'pk1', tags: ['PEAK'] }, { id: 'pk2', tags: ['PEAK'] }, { id: 'pk3', tags: ['PEAK'] }],
@@ -651,7 +683,10 @@ describe('ShowDirector phrases and scenes', () => {
     const cuts = ofKind(rig.cues.slice(before), 'cut');
     expect(cuts.map((c) => Math.round((c.at - drop) / bar))).toEqual([4, 8, 12, 16]);
     for (const c of cuts) {
-      expect(c.transition).toBe('hard');
+      // Phrase cuts are one-beat punch transitions starting on the boundary.
+      expect(c.transition).toBe('xfade');
+      expect(c.xfadeMs).toBeCloseTo(PERIOD * 1000, 6);
+      expect(transitionById(c.fx ?? '')?.punch).toBe(true);
       expect(c.sceneId.startsWith('pk')).toBe(true);
     }
     const stings = ofKind(rig.cues.slice(before), 'sting');
