@@ -28,6 +28,10 @@ devices in Chromium.
 - Fullscreen on a second display, the blocked-pop-up path, browsers other than
   Chromium.
 - Sting blend modes (`plus-lighter`, `screen`) and palette tint were not judged by eye.
+- WLED output was verified on one 42-LED ESP8266 bar (WLED 16.0.1): the device reports
+  `live: true` with `lm: UDP` while packets arrive and reverts after the timeout. The
+  palette crossfade, pattern families and cut markers are tuned by eye on that bar;
+  other LED counts, RGBW strips and large DNRGB bars are unverified.
 - The output/control clock fallback to ping/pong (only the `timeOrigin` path was seen).
 - The worker/page clock-origin correction was inferred from the spec, not measured.
 

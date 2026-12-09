@@ -1,5 +1,6 @@
 import { existsSync } from 'node:fs';
-import { DEFAULT_HOST, defaultStaticDir, isLoopbackHost, startBridge } from './server.js';
+import { DEFAULT_HOST, defaultStaticDir, isLoopbackHost, startBridge, type WledOptions } from './server.js';
+import { detectWled } from './wled.js';
 
 function flag(name: string): string | undefined {
   const index = process.argv.indexOf(name);
@@ -36,6 +37,38 @@ function parseTarget(value: string | undefined): { host: string; port: number } 
   };
 }
 
+/** `--wled host[:httpPort]`; the port is the device's HTTP port for detection. */
+function parseWledTarget(value: string): { host: string; httpPort: number } {
+  const split = value.lastIndexOf(':');
+  const host = (split >= 0 ? value.slice(0, split) : value).replace(/^\[|\]$/g, '');
+  const port = split >= 0 ? value.slice(split + 1) : '';
+  return {
+    host: host || '127.0.0.1',
+    httpPort: port ? parsePort(port, 'WLED HTTP port', 1) : 80,
+  };
+}
+
+function parseCount(value: string, what: string, min: number, max: number): number {
+  const count = Number(value);
+  if (!Number.isInteger(count) || count < min || count > max) {
+    throw new Error(`invalid ${what}: ${value}`);
+  }
+  return count;
+}
+
+async function wledOptions(value: string | undefined): Promise<WledOptions | undefined> {
+  if (!value) return undefined;
+  const { host, httpPort } = parseWledTarget(value);
+  const detected = await detectWled(host, httpPort);
+  const leds = parseCount(flag('--wled-leds') ?? String(detected?.leds ?? 30), 'WLED LED count', 1, 4096);
+  const port = parsePort(flag('--wled-udp') ?? String(detected?.udpPort ?? 21324), 'WLED UDP port', 1);
+  const fps = flag('--wled-fps') ? parsePort(flag('--wled-fps')!, 'WLED fps', 1) : undefined;
+  console.log(
+    `WLED -> ${host}:${port} (${leds} LEDs${detected ? '' : ', device not detected; using defaults'})`,
+  );
+  return { host, port, leds, fps };
+}
+
 async function main(): Promise<void> {
   const port = parsePort(flag('--port') ?? '8787', 'port', 0);
   const host = flag('--host') ?? DEFAULT_HOST;
@@ -45,6 +78,7 @@ async function main(): Promise<void> {
   const staticDir = requestedStatic ?? defaultStaticDir();
   const haveStatic = existsSync(staticDir);
   if (!haveStatic) console.log('Static folder not found; run pnpm build');
+  const wled = await wledOptions(flag('--wled'));
 
   const bridge = await startBridge({
     host,
@@ -54,6 +88,7 @@ async function main(): Promise<void> {
     staticDir: haveStatic ? staticDir : null,
     allowedOrigins: flags('--allow-origin'),
     token,
+    wled,
   });
 
   // From here on nothing may end the process but a signal: a fault in one

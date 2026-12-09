@@ -544,7 +544,15 @@ export class ControlEngine {
     try {
       const ws = new WebSocket(this.bridgeUrl);
       this.bridge = ws;
-      ws.onopen = () => this.store.set({ bridge: { url: this.bridgeUrl, connected: true } });
+      ws.onopen = () => {
+        this.store.set({ bridge: { url: this.bridgeUrl, connected: true } });
+        const settings = this.store.get().settings;
+        this.sendBridge({
+          t: 'wled',
+          offsetMs: settings.wledOffsetMs,
+          brightness: settings.wledBrightness,
+        });
+      };
       ws.onclose = () => this.store.set({ bridge: { url: this.bridgeUrl, connected: false } });
       ws.onerror = () => this.store.set({ bridge: { url: this.bridgeUrl, connected: false } });
     } catch {
@@ -616,6 +624,11 @@ export class ControlEngine {
             msg.dropAt !== undefined && this.lastGrid && this.lastGrid.period > 0
               ? (msg.dropAt - performance.now() / 1000) / this.lastGrid.period
               : 64,
+          palette: msg.palette,
+          zoom: msg.zoom,
+          contrast: msg.contrast,
+          saturation: msg.saturation,
+          bloom: msg.bloom,
         });
         break;
       case 'cue':
@@ -659,19 +672,31 @@ export class ControlEngine {
 
   private cueForBridge(msg: CueMsg): Record<string, unknown> {
     const cue = msg.cue;
+    const base = {
+      t: 'cue',
+      leadMs: Math.round((msg.at - performance.now() / 1000) * 1000),
+      name: String(cue.kind).slice(0, 64),
+    };
+    if (cue.kind === 'cut') {
+      // The scene's own style set picks the bar's motion family; the cut's
+      // transition effect becomes a short marker on the bar.
+      const scene = this.store.get().scenes.find((s) => s.id === cue.sceneId);
+      return {
+        ...base,
+        detail: cue.sceneId.slice(0, 256),
+        scene: cue.sceneId.slice(0, 64),
+        style: (this.lastMod?.style || scene?.styles?.[0] || '').slice(0, 64),
+        fx: (cue.fx ?? '').slice(0, 64),
+        transition: cue.transition,
+      };
+    }
     // Not exhaustive on purpose: a cue kind core adds later goes out by name.
     let detail = '';
-    if (cue.kind === 'cut') detail = cue.sceneId;
-    else if (cue.kind === 'strobe') detail = `${cue.on ? 'on' : 'off'}:${cue.subdivision}:${cue.maxHz.toFixed(2)}`;
+    if (cue.kind === 'strobe') detail = `${cue.on ? 'on' : 'off'}:${cue.subdivision}:${cue.maxHz.toFixed(2)}`;
     else if (cue.kind === 'flash') detail = cue.amp.toFixed(2);
     else if (cue.kind === 'blackout') detail = cue.on ? 'on' : 'off';
     else if (cue.kind === 'sting') detail = cue.trigger;
-    return {
-      t: 'cue',
-      leadMs: Math.round((msg.at - performance.now() / 1000) * 1000),
-      name: String((cue as { kind: string }).kind).slice(0, 64),
-      detail: detail.slice(0, 256),
-    };
+    return { ...base, detail: detail.slice(0, 256) };
   }
 
   private sendBridge(payload: Record<string, unknown>): void {
@@ -800,6 +825,11 @@ export class ControlEngine {
     this.worker?.postMessage({ type: 'settings', ...settings });
     this.channel.post({ t: 'settings', ...OUTPUT_SETTINGS(settings) });
     this.preview.onSettings(OUTPUT_SETTINGS(settings));
+    this.sendBridge({
+      t: 'wled',
+      offsetMs: settings.wledOffsetMs,
+      brightness: settings.wledBrightness,
+    });
   }
 
   private sendCatalog(): void {

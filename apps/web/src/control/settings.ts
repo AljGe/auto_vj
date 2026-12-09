@@ -90,6 +90,8 @@ function loadSettings(raw: unknown): AppSettings {
   // A pinned set that no longer exists simply falls back to auto in the director.
   if (typeof settings.styleSet !== 'string' || settings.styleSet === '') settings.styleSet = DEFAULT_SETTINGS.styleSet;
   settings.visualOffsetMs = Math.min(400, Math.max(-150, settings.visualOffsetMs));
+  settings.wledOffsetMs = Math.min(500, Math.max(-500, settings.wledOffsetMs));
+  settings.wledBrightness = Math.min(1, Math.max(0, settings.wledBrightness));
   settings.intensity = Math.min(1, Math.max(0, settings.intensity));
   settings.transitionsOff = Array.isArray(settings.transitionsOff)
     ? settings.transitionsOff.filter((id): id is string => typeof id === 'string').slice(0, 64)

@@ -27,6 +27,13 @@ export interface AppSettings extends ShowSettings {
   beatModel: BeatModelName;
   /** Length in beats of a transition fired by hand from the HUD. */
   manualFxBeats: number;
+  /**
+   * Shifts only the WLED bar, in milliseconds: positive delays it, negative
+   * advances it. Independent of `visualOffsetMs`, which shifts the projection.
+   */
+  wledOffsetMs: number;
+  /** Software brightness of the WLED bar, 0..1; the device's own brightness still applies. */
+  wledBrightness: number;
 }
 
 /** Served name of each model's files under /models/. */
@@ -96,6 +103,8 @@ export const DEFAULT_SETTINGS: AppSettings = {
   gpuMode: 'off',
   beatModel: 'zero',
   manualFxBeats: 4,
+  wledOffsetMs: 0,
+  wledBrightness: 1,
 };
 
 export const INITIAL_STATE: AppState = {

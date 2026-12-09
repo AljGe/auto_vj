@@ -5,7 +5,8 @@ the built-in demo), tracks tempo, downbeats and meter with **Beat This! Live** r
 in a Web Worker, derives macro structure (build-ups, drops, peaks, breakdowns) and micro
 reactivity, and drives a **Show Director** that cuts between GLSL scenes on bar lines.
 A separate output window renders the show, with beat-locked SVG **stings** on top; the
-same data is broadcast as OSC for TouchDesigner, Resolume, Max and friends.
+same data is broadcast as OSC for TouchDesigner, Resolume, Max and friends, and rendered
+to a WLED bar over UDP realtime.
 
 Everything runs locally. No audio leaves the machine.
 
@@ -89,7 +90,7 @@ pnpm fixtures       # synthetic tracks + ground truth
 
 `pnpm build` produces a static app in `apps/web/dist`.
 
-## Bridge (OSC)
+## Bridge (OSC and WLED)
 
 ```sh
 pnpm build && pnpm bridge
@@ -108,6 +109,10 @@ Connect.
 | `--static <dir>` | built app | directory to serve |
 | `--allow-origin <origin>` | | extra allowed WebSocket origin; repeatable or comma-separated |
 | `--token <secret>` | | require `ws://<host>:8787/ws?token=<secret>` |
+| `--wled <host[:httpPort]>` | | also render the show to a WLED bar over UDP realtime |
+| `--wled-leds <n>` | detected | LEDs to drive (read from `/json/info` when omitted) |
+| `--wled-udp <port>` | detected | WLED realtime UDP port (21324 when detection fails) |
+| `--wled-fps <n>` | `40` | frames per second sent to the bar (WLED's own limit is about 43) |
 
 Security: the bridge listens on loopback only unless `--host` says otherwise. A WebSocket
 is accepted from the bridge's own origin and from the localhost dev/preview ports
@@ -127,6 +132,8 @@ OSC messages, sent to the target UDP port:
 | bands | `/autovj/env` | `float kick, snare, mid, air` |
 | state | `/autovj/state` | `string AMBIENT \| GROOVE \| BUILDUP \| DROP \| COOLDOWN \| PEAK` |
 | tension | `/autovj/tension` | `float 0..1` |
+| palette | `/autovj/palette` | `float r0,g0,b0, r1,g1,b1, r2,g2,b2, r3,g3,b3` (four stops, 0..1) |
+| mod | `/autovj/mod` | `float zoom, contrast, saturation, bloom` |
 | style | `/autovj/style` | `string` style set id, on change (empty: all scenes) |
 | forecast | `/autovj/forecast` | `float beatsToDrop, float confidence` (64 and 0 when no drop is forecast) |
 | cue | `/autovj/cue` | `string name, string detail` (name up to 64 chars, detail up to 256) |
@@ -139,6 +146,29 @@ sting fired by hand).
 
 Beats and cues are sent after their `leadMs` (clamped to +-2000 ms), so an engine that
 reacts on receipt lands on the beat.
+
+### WLED
+
+Point the bridge at a WLED device and it renders the show to the bar over WLED's UDP
+realtime protocol (DRGB, or DNRGB above 490 LEDs):
+
+```sh
+pnpm bridge --wled 192.168.1.141
+```
+
+The bridge reads the LED count and realtime UDP port from the device's `/json/info` at
+startup; `--wled-leds` and `--wled-udp` override them when the device is unreachable or
+behind a non-default HTTP port (`--wled host:8080`). The bar follows the scenes: the
+director's four palette stops become the wash, chase and kick colours, crossfaded over
+one bar; the scene's style set picks the motion (warehouse bars, light-lab waves,
+extinct sparkles, inner-landscape orbits, fossil-record confetti, a stable family for
+imported scenes); and each cut's transition effect leaves a short marker (a wipe, a
+glitch flicker or a flash). On top of that it keeps the beat chase, centre-out kick
+pulse, snare accents, downbeat flash, tension warming and the strobe, blackout, flash
+and sting cues. WLED's own brightness stays the master: set it on the device to the
+level you want. The device returns to its own effect two seconds after the last packet,
+so stopping the bridge is safe. The device must be reachable from the bridge host on the
+realtime UDP port (21324 by default).
 
 ## Scene shaders
 
@@ -331,6 +361,11 @@ copy, so the offset you find is the output latency, as for any other source.
 
 The output window needs no calibration against the control window: both share one clock
 (`performance.timeOrigin + performance.now()`), with a ping/pong estimate as a check.
+
+The **WLED offset** slider shifts only the bar, in the same direction: positive delays
+it, negative advances it. Use it to align the bar's flashes with the music independently
+of the projection. **WLED brightness** scales the bar in software (0-100%); the device's
+own brightness still applies on top.
 
 MIDI clock in and out are available from the MIDI card; clock out is disabled while
 clock in is active. Clock bytes are scheduled slightly ahead and sent with their due

@@ -1,0 +1,179 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<link rel="icon" href="data:,">
+<title>auto-vj WLED demo — 124 BPM</title>
+<style>
+  :root { color-scheme: dark; }
+  html, body { margin: 0; height: 100%; background: #0b0d12; color: #e8ecf4;
+    font: 13px/1.45 ui-sans-serif, system-ui, -apple-system, sans-serif; }
+  #wrap { padding: 14px 16px 12px; }
+  #bar { display: block; width: 100%; height: 132px; }
+  .hud { display: flex; gap: 18px; align-items: center; margin-top: 10px; flex-wrap: wrap; }
+  .hud b { font-weight: 600; }
+  .muted { color: #8b93a7; }
+  .swatches { display: flex; gap: 4px; }
+  .sw { width: 18px; height: 18px; border-radius: 4px; border: 1px solid #ffffff22; }
+  #beat { display: inline-block; width: 10px; height: 10px; border-radius: 50%; background: #2a3040; }
+  #beat.on { background: #ffd166; box-shadow: 0 0 10px #ffd166; }
+  #cut { min-width: 34px; color: #ffd166; }
+</style>
+</head>
+<body>
+<div id="wrap">
+  <canvas id="bar" width="1680" height="264"></canvas>
+  <div class="hud">
+    <span><b>124 BPM</b> <span class="muted">4/4</span></span>
+    <span id="state">GROOVE</span>
+    <span id="pattern" class="muted">chase</span>
+    <span id="beat"></span>
+    <span class="swatches" id="swatches"></span>
+    <span id="cut"></span>
+  </div>
+</div>
+<script type="module">
+import { WledSink } from './dist/wled.js';
+
+const BPM = 124;
+const PERIOD = 60000 / BPM;
+const METER = 4;
+const LEDS = 42;
+const FPS = 40;
+const BARS_PER_SECTION = 2;
+const BEATS_PER_SECTION = BARS_PER_SECTION * METER;
+
+const canvas = document.getElementById('bar');
+const ctx = canvas.getContext('2d');
+const stateEl = document.getElementById('state');
+const patternEl = document.getElementById('pattern');
+const beatEl = document.getElementById('beat');
+const swatchesEl = document.getElementById('swatches');
+const cutEl = document.getElementById('cut');
+
+let now = 0;
+let frame = new Uint8Array(LEDS * 3);
+const sink = new WledSink({
+  leds: LEDS,
+  fps: FPS,
+  now: () => now,
+  send: () => {},
+});
+window.__demo = () => ({ now, beatIndex, sectionIndex, sectionBeat, state: sink.state.director, pattern: sink.state.pattern });
+
+// A short arrangement: two bars per section, so the palette crossfade (one
+// bar) settles before the next cut.
+const SECTIONS = [
+  { state: 'GROOVE', style: 'warehouse', scene: 'tunnel', fx: 'wipe',
+    tension: 0.3, zoom: 1, contrast: 1, saturation: 1, bloom: 0.7,
+    palette: [[0.5, 0.02, 0.05], [0.9, 0.05, 0.1], [1.0, 0.2, 0.1], [1.0, 0.6, 0.2]] },
+  { state: 'BUILDUP', style: 'extinct', scene: 'horizon', fx: 'glitch',
+    tension: 0.8, zoom: 1.05, contrast: 1.1, saturation: 0.9, bloom: 1.1,
+    palette: [[0.02, 0.1, 0.4], [0.05, 0.4, 0.9], [0.2, 0.8, 1.0], [0.8, 0.95, 1.0]] },
+  { state: 'DROP', style: 'warehouse', scene: 'laser-fans', fx: 'flash',
+    tension: 0.5, zoom: 1.1, contrast: 1.25, saturation: 1.3, bloom: 1.5,
+    palette: [[0.4, 0.0, 0.0], [0.9, 0.1, 0.05], [1.0, 0.5, 0.1], [1.0, 0.95, 0.8]] },
+  { state: 'PEAK', style: 'fossil-record', scene: 'memphis', fx: 'slices',
+    tension: 0.4, zoom: 1.03, contrast: 1.15, saturation: 1.2, bloom: 1.15,
+    palette: [[0.4, 0.0, 0.3], [0.9, 0.1, 0.6], [1.0, 0.4, 0.8], [1.0, 0.8, 0.95]] },
+  { state: 'COOLDOWN', style: 'light-lab', scene: 'deep', fx: 'dissolve',
+    tension: 0.2, zoom: 1, contrast: 1, saturation: 0.9, bloom: 0.8,
+    palette: [[0.02, 0.05, 0.2], [0.05, 0.2, 0.5], [0.2, 0.5, 0.9], [0.7, 0.9, 1.0]] },
+];
+
+let beatIndex = 0;
+let nextBeat = 0;
+let sectionIndex = 0;
+let sectionBeat = 0;
+let lastCut = -Infinity;
+let kick = 0;
+let snare = 0;
+
+function applySection(index) {
+  const s = SECTIONS[index % SECTIONS.length];
+  sink.handle({
+    t: 'mod', state: s.state, tension: s.tension, palette: s.palette,
+    zoom: s.zoom, contrast: s.contrast, saturation: s.saturation, bloom: s.bloom,
+  }, now);
+  sink.handle({
+    t: 'cue', leadMs: 0, name: 'cut', detail: s.scene, scene: s.scene,
+    style: s.style, fx: s.fx, transition: 'xfade',
+  }, now);
+  lastCut = now;
+  stateEl.textContent = s.state;
+  swatchesEl.innerHTML = s.palette
+    .map((c) => `<span class="sw" style="background:rgb(${c.map((v) => Math.round(v * 255)).join(',')})"></span>`)
+    .join('');
+}
+
+function beat() {
+  const inBar = beatIndex % METER;
+  sink.handle({
+    t: 'beat', leadMs: 0, bpm: BPM, beatIndex,
+    barIndex: Math.floor(beatIndex / METER), downbeat: inBar === 0, meter: METER,
+  }, now);
+  kick = inBar === 0 || inBar === 2 ? 1 : 0;
+  snare = inBar === 1 || inBar === 3 ? 0.8 : 0;
+  beatEl.classList.add('on');
+  setTimeout(() => beatEl.classList.remove('on'), 90);
+  beatIndex += 1;
+  sectionBeat += 1;
+  if (sectionBeat >= BEATS_PER_SECTION) {
+    sectionBeat = 0;
+    sectionIndex += 1;
+    applySection(sectionIndex);
+  }
+}
+
+function draw() {
+  const w = canvas.width;
+  const h = canvas.height;
+  ctx.clearRect(0, 0, w, h);
+  const gap = 4;
+  const cell = (w - gap * (LEDS - 1)) / LEDS;
+  for (let i = 0; i < LEDS; i++) {
+    const r = frame[i * 3];
+    const g = frame[i * 3 + 1];
+    const b = frame[i * 3 + 2];
+    ctx.fillStyle = `rgb(${r},${g},${b})`;
+    ctx.shadowColor = `rgb(${r},${g},${b})`;
+    ctx.shadowBlur = 18;
+    ctx.beginPath();
+    ctx.roundRect(i * (cell + gap), 24, cell, h - 48, 8);
+    ctx.fill();
+  }
+  ctx.shadowBlur = 0;
+  patternEl.textContent = sink.state.pattern;
+  cutEl.textContent = now - lastCut < 250 ? 'cut' : '';
+}
+
+let last = performance.now();
+let acc = 0;
+function loop(t) {
+  const dt = Math.min(100, t - last);
+  last = t;
+  now = t;
+  while (now >= nextBeat) {
+    beat();
+    nextBeat += PERIOD;
+  }
+  const decay = Math.exp(-dt / 120);
+  kick *= decay;
+  snare *= decay;
+  const mid = 0.45 + 0.15 * Math.sin(now / 900);
+  const air = 0.25 + 0.15 * Math.sin(now / 1300 + 1);
+  sink.handle({ t: 'env', kick, snare, mid, air }, now);
+  acc += dt;
+  if (acc >= 1000 / FPS) {
+    acc = 0;
+    frame = sink.frame(now);
+    draw();
+  }
+  requestAnimationFrame(loop);
+}
+
+applySection(0);
+requestAnimationFrame(loop);
+</script>
+</body>
+</html>

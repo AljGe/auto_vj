@@ -507,6 +507,25 @@ export function App({ engine }: { engine: ControlEngine }) {
               onChange={(v) => engine.applySettings({ visualOffsetMs: v })}
               format={(v) => `${v} ms`}
             />
+            <Slider
+              label="WLED offset"
+              min={-500}
+              max={500}
+              step={1}
+              value={settings.wledOffsetMs}
+              onChange={(v) => engine.applySettings({ wledOffsetMs: v })}
+              format={(v) => `${v} ms`}
+            />
+            <Slider
+              label="WLED brightness"
+              min={0}
+              max={1}
+              step={0.01}
+              value={settings.wledBrightness}
+              onChange={(v) => engine.applySettings({ wledBrightness: v })}
+              format={(v) => `${Math.round(v * 100)}%`}
+            />
+            <p className="hint">Positive delays the bar; negative advances it. Independent of the visual offset.</p>
             <Row label="Beat source">
               <span>Audio analysis</span>
             </Row>
