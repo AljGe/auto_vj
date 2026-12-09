@@ -7,10 +7,12 @@ export interface StyleSet {
   name: string;
   /** One line for the HUD. */
   blurb: string;
-  /** Four stops blended into the director palette while the set is on screen. */
-  palette: [Palette, Palette, Palette, Palette];
+  /** Four stops blended into the director palette while the set is on screen; absent when weight is 0. */
+  palette?: [Palette, Palette, Palette, Palette];
   /** 0: the director palette as is; 1: the set's palette only. */
   weight: number;
+  /** Bars multiplier for the auto cycle; 1 when absent. Small sets run longer. */
+  bars?: number;
   /** Side of the Duality show the set plays on; none: not used in Duality mode. */
   world?: World;
 }
@@ -20,6 +22,8 @@ export const STYLE_AUTO = 'auto';
 export const STYLE_ALL = 'all';
 /** Swing between the light and dark sets with the music. */
 export const STYLE_DUALITY = 'duality';
+/** The set imported scenes without a style of their own are given. */
+export const STYLE_IMPORTED = 'imported';
 
 /**
  * Built-in sets, in cycling order. Scenes name the sets they belong to; a set
@@ -64,6 +68,7 @@ export const STYLE_SETS: readonly StyleSet[] = [
       [0.96, 0.62, 0.95],
     ],
     weight: 0.6,
+    bars: 1.2,
     world: 'light',
   },
   {
@@ -77,18 +82,13 @@ export const STYLE_SETS: readonly StyleSet[] = [
       [0.55, 0.25, 0.95],
     ],
     weight: 0.45,
+    bars: 1.5,
     world: 'light',
   },
   {
     id: 'light-lab',
     name: 'Light Lab',
     blurb: 'Abstract fields, ink and feedback; the director palette untouched',
-    palette: [
-      [0.5, 0.5, 0.5],
-      [0.5, 0.5, 0.5],
-      [0.5, 0.5, 0.5],
-      [0.5, 0.5, 0.5],
-    ],
     weight: 0,
   },
   {
@@ -102,6 +102,7 @@ export const STYLE_SETS: readonly StyleSet[] = [
       [1.0, 0.95, 0.9],
     ],
     weight: 0.6,
+    bars: 1.2,
   },
 ];
 
@@ -116,27 +117,43 @@ export function styleName(id: string): string {
   return id.charAt(0).toUpperCase() + id.slice(1).replace(/-/g, ' ');
 }
 
-/** Cycling order of the set ids the scenes use: built-in order first, then the rest sorted. */
+/** Operator ids that are not sets; a scene that names one is ignored as a set. */
+const RESERVED_STYLE_IDS = new Set([STYLE_AUTO, STYLE_ALL, STYLE_DUALITY]);
+
+/**
+ * Cycling order of the set ids the scenes use: built-in order first, then the
+ * rest sorted. Reserved operator ids are skipped.
+ */
 export function styleOrder(ids: Iterable<string>): string[] {
-  const present = new Set(ids);
+  const present = new Set([...ids].filter((id) => !RESERVED_STYLE_IDS.has(id)));
   const known = STYLE_SETS.map((s) => s.id).filter((id) => present.has(id));
   const rest = [...present].filter((id) => !styleSetById(id)).sort();
   return [...known, ...rest];
 }
 
+/** Bars multiplier for a set's auto cycle; 1 for sets without a definition. */
+export function styleBars(styleId: string): number {
+  return styleSetById(styleId)?.bars ?? 1;
+}
+
 /** The director palette pulled towards a set's own stops. */
 export function tintPalette(palette: Palette[], styleId: string): Palette[] {
   const set = styleSetById(styleId);
-  if (!set || set.weight <= 0) return palette;
+  const stops = set?.palette;
+  if (!set || set.weight <= 0 || !stops) return palette;
   const w = set.weight;
   return palette.map((c, i) => {
-    const s = set.palette[i % 4];
+    const s = stops[i % 4];
     return [c[0] + w * (s[0] - c[0]), c[1] + w * (s[1] - c[1]), c[2] + w * (s[2] - c[2])] as Palette;
   });
 }
 
-/** The side a set plays on in Duality mode, if any. */
+/**
+ * The side a set plays on in Duality mode, if any. Imported scenes have no set
+ * definition; they play on the light side so Duality does not hide them.
+ */
 export function worldOf(styleId: string): World | undefined {
+  if (styleId === STYLE_IMPORTED) return 'light';
   return styleSetById(styleId)?.world;
 }
 

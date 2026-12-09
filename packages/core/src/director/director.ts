@@ -56,7 +56,7 @@
 import type { BeatFeatures } from '../features/structure';
 import { DEFAULT_DIRECTOR_CONFIG, type DirectorConfig } from './defaults';
 import { modFor, mulberry32, paletteFor } from './palettes';
-import { STYLE_ALL, STYLE_AUTO, STYLE_DUALITY, styleOrder, tintPalette, worldFor, worldOf } from './styles';
+import { STYLE_ALL, STYLE_AUTO, STYLE_DUALITY, styleBars, styleOrder, tintPalette, worldFor, worldOf } from './styles';
 import { TRANSITION_DEFAULT, crossingFx, transitionPool } from './transitions';
 import type {
   Cue,
@@ -321,6 +321,7 @@ export class ShowDirector {
   }
 
   setCatalog(scenes: CatalogScene[]): void {
+    const before = this.style;
     this.catalog = scenes.map((s) => ({ id: s.id, tags: s.tags.slice(), styles: s.styles?.slice() ?? [] }));
     const active = this.catalog.find((s) => s.id === this.activeSceneId);
     this.activeTags = active ? active.tags.slice() : [];
@@ -330,10 +331,15 @@ export class ShowDirector {
       this.styleSince = this.beat;
     }
     if (this.duality && worldOf(this.styleId) !== this.worldValue) this.enterWorld(this.worldValue);
+    // A queued cut to a scene that just left the catalog would land on nothing.
+    const pending = this.pendingCut;
+    if (pending && !this.catalog.some((s) => s.id === pending.sceneId)) this.pendingCut = null;
+    if (this.style !== before) this.restyle();
   }
 
   applySettings(s: ShowSettings): void {
     const before = this.style;
+    const beforeChoice = this.settings.styleSet ?? STYLE_AUTO;
     this.settings = { ...s };
     // A cut queued by the auto director must not fire after it was switched off.
     if (!s.autoDirector) this.pendingCut = null;
@@ -346,6 +352,11 @@ export class ShowDirector {
     if (this.duality && worldOf(this.styleId) !== worldFor(this.stateValue, this.worldValue)) {
       this.enterWorld(worldFor(this.stateValue, this.worldValue));
     }
+    // All and a pin do not run the set timer; start a fresh run when stepping resumes.
+    const afterChoice = this.settings.styleSet ?? STYLE_AUTO;
+    const wasStepping = beforeChoice === STYLE_AUTO || beforeChoice === STYLE_DUALITY;
+    const isStepping = afterChoice === STYLE_AUTO || afterChoice === STYLE_DUALITY;
+    if (!wasStepping && isStepping) this.styleSince = this.beat;
     if (this.style !== before) this.restyle();
   }
 
@@ -592,7 +603,7 @@ export class ShowDirector {
       this.advanceStyle();
     }
     const sceneId = this.choose(this.stateValue);
-    return [this.cutMsg(sceneId, 'hard', 0, now)];
+    return sceneId === '' ? [] : [this.cutMsg(sceneId, 'hard', 0, now)];
   }
 
   /**
@@ -602,7 +613,8 @@ export class ShowDirector {
   transitionNow(fx: string, beats: number, now: number): CueMsg[] {
     this.pendingCut = null;
     const ms = Math.max(0.25, beats) * this.period * 1000;
-    return [this.cutMsg(this.choose(this.stateValue), 'xfade', ms, now, fx)];
+    const sceneId = this.choose(this.stateValue);
+    return sceneId === '' ? [] : [this.cutMsg(sceneId, 'xfade', ms, now, fx)];
   }
 
   /** A manual hard cut to one scene; it replaces any queued cut. */
@@ -730,7 +742,8 @@ export class ShowDirector {
         this.sting('drop', at, cues);
         if (this.settings.autoDirector) {
           const fx = cross ? crossingFx(cross, this.settings.transitionsOff ?? []) : null;
-          cues.push(this.cutMsg(this.choose('DROP'), 'hard', 0, at, fx, cross));
+          const sceneId = this.choose('DROP');
+          if (sceneId !== '') cues.push(this.cutMsg(sceneId, 'hard', 0, at, fx, cross));
           this.flash(1, at, cues);
         }
         break;
@@ -739,7 +752,7 @@ export class ShowDirector {
         this.sting('peak', at, cues);
         break;
       case 'COOLDOWN':
-        this.queueCut('COOLDOWN', ['COOLDOWN', 'GROOVE'], 2 * barMs, cross);
+        this.sectionCut('COOLDOWN', ['COOLDOWN', 'GROOVE'], 2 * barMs, cross, at, cues);
         break;
       case 'AMBIENT':
         // The breakdown began where the kick stopped.
@@ -747,7 +760,7 @@ export class ShowDirector {
         this.breakdownLevel = null;
         this.sting('breakdown', at, cues);
         if (!this.duality && this.styleDue(this.cfg.styleMinBars)) this.advanceStyle();
-        this.queueCut('AMBIENT', ['AMBIENT'], 2 * barMs, cross);
+        this.sectionCut('AMBIENT', ['AMBIENT'], 2 * barMs, cross, at, cues);
         break;
       case 'GROOVE':
         if (prev === 'AMBIENT') {
@@ -756,7 +769,7 @@ export class ShowDirector {
           this.grooveCount = 0;
         }
         this.sting('groove', at, cues);
-        this.queueCut('GROOVE', ['GROOVE', 'COOLDOWN'], barMs, cross);
+        this.sectionCut('GROOVE', ['GROOVE', 'COOLDOWN'], barMs, cross, at, cues);
         break;
       case 'BUILDUP':
         // A build detected soon after a section change belongs to that phrase.
@@ -785,7 +798,38 @@ export class ShowDirector {
     }
     // A cut that replaces one still queued for a change of side carries the crossing on.
     const side = cross ?? this.pendingCut?.cross;
-    this.pendingCut = side ? { sceneId: this.choose(state), xfadeMs, cross: side } : { sceneId: this.choose(state), xfadeMs };
+    const sceneId = this.choose(state);
+    if (sceneId === '') return;
+    this.pendingCut = side ? { sceneId, xfadeMs, cross: side } : { sceneId, xfadeMs };
+  }
+
+  /**
+   * A section cut. A change of Duality side cuts at once with its crossing, so
+   * the sting, the palette and the scene change together; every other cut
+   * waits for the next bar line.
+   */
+  private sectionCut(
+    state: DirectorState,
+    fitting: DirectorState[],
+    xfadeMs: number,
+    cross: World | undefined,
+    at: number,
+    cues: CueMsg[],
+  ): void {
+    if (!cross) {
+      this.queueCut(state, fitting, xfadeMs, cross);
+      return;
+    }
+    if (!this.settings.autoDirector) return;
+    this.pendingCut = null;
+    const sceneId = this.choose(state);
+    if (sceneId === '') return;
+    const fx = crossingFx(cross, this.settings.transitionsOff ?? []) ?? this.pickFx(state, false);
+    cues.push(
+      fx
+        ? this.cutMsg(sceneId, 'xfade', xfadeMs, at, fx, cross)
+        : this.cutMsg(sceneId, 'hard', 0, at, null, cross),
+    );
   }
 
   private setAnchor(beat: number): void {
@@ -1019,7 +1063,10 @@ export class ShowDirector {
     const s = this.stateValue;
     if (this.activeSceneId === '') {
       // Nothing chosen yet (start, or the auto director was just switched on).
-      if (barStart) cues.push(this.cutMsg(this.choose(s), 'hard', 0, at));
+      if (barStart) {
+        const sceneId = this.choose(s);
+        if (sceneId !== '') cues.push(this.cutMsg(sceneId, 'hard', 0, at));
+      }
       return;
     }
     let bars = this.cfg.phraseBars[s];
@@ -1032,6 +1079,7 @@ export class ShowDirector {
     const restyle = s !== 'PEAK' && this.styleDue(this.cfg.styleMaxBars);
     if (restyle) this.advanceStyle();
     const sceneId = this.choose(s);
+    if (sceneId === '') return;
     const punch = this.settings.phraseFx !== false && (s === 'GROOVE' || s === 'PEAK') ? this.pickFx(s, true) : null;
     if (s === 'AMBIENT') {
       const fx = this.pickFx(s, false);
@@ -1108,7 +1156,7 @@ export class ShowDirector {
     if (this.duality) {
       if (this.worldSets(this.worldValue).length < 2) return false;
     } else if (!this.cycling || this.styles.length < 2) return false;
-    return this.beat - this.styleSince >= bars * this.unit;
+    return this.beat - this.styleSince >= bars * styleBars(this.styleId) * this.unit;
   }
 
   /** The next set: of the side on screen in Duality mode, of all sets otherwise. */
@@ -1142,7 +1190,9 @@ export class ShowDirector {
    */
   private restyle(): void {
     if (!this.settings.autoDirector || this.activeSceneId === '' || this.inStyle(this.activeSceneId)) return;
-    this.pendingCut = { sceneId: this.choose(this.stateValue), xfadeMs: this.period * this.unit * 1000 };
+    const sceneId = this.choose(this.stateValue);
+    if (sceneId === '') return;
+    this.pendingCut = { sceneId, xfadeMs: this.period * this.unit * 1000 };
   }
 
   private inStyle(sceneId: string): boolean {
@@ -1168,8 +1218,10 @@ export class ShowDirector {
       if (pool.length === 0) pool = base;
       const candidates = pool.filter((s) => !exclude.includes(s.id));
       const list = candidates.length > 0 ? candidates : pool;
-      id = list.length === 0 ? 'nebula' : list[Math.floor(this.rand() * list.length)].id;
+      if (list.length === 0) return '';
+      id = list[Math.floor(this.rand() * list.length)].id;
     }
+    if (id === '') return '';
     this.recent.push(id);
     if (this.recent.length > RECENT) this.recent.shift();
     return id;

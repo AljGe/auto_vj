@@ -3,6 +3,7 @@
  * output-window channel, the bridge socket and MIDI into one object the HUD reads.
  */
 
+import { STYLE_IMPORTED } from '@autovj/core';
 import type { CueMsg, DirectorCommand, EnvMsg, GridMsg, ModMsg, StatMsg } from '@autovj/core';
 import { BUILT_IN_SCENES, Renderer, ShowState } from '@autovj/visuals';
 import type { SceneSpec } from '@autovj/visuals';
@@ -1101,7 +1102,7 @@ export class ControlEngine {
     this.worker?.postMessage({
       type: 'catalog',
       // Imported scenes without a set of their own cycle as one set.
-      scenes: scenes.map((s) => ({ id: s.id, tags: s.tags, styles: s.styles?.length ? s.styles : ['imported'] })),
+      scenes: scenes.map((s) => ({ id: s.id, tags: s.tags, styles: s.styles?.length ? s.styles : [STYLE_IMPORTED] })),
     });
   }
 

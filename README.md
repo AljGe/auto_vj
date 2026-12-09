@@ -298,11 +298,12 @@ Vectorhearts ink, Alegria arm) and extinct novelty ones, the **Donk** family (st
 heart wipe, newspaper spin, tube off, dial-up, goo, meteor, hypno spiral, jelly). Each
 effect names the sets the director may pick it in, and the Transitions card prints that
 next to the name: dissolve, iris and light wipe in every set; luma fade and film burn in
-Inner Landscape; ripple and swirl in Inner Landscape and Bloom; kaleidoscope and zoom
-punch in Extinct Futures, Bloom and Warehouse; glitch, whip pan, slices, pixelate and
-shatter in Extinct Futures and Warehouse; cube, flip, doors and blinds in Extinct
-Futures; page curl, crumpled paper and checkerboard in Fossil Record; the Extinct
-Futures wipes in Extinct Futures; the Donk family in Fossil Record. A set whose whole
+Inner Landscape; ripple and swirl in Inner Landscape, Bloom and Light Lab; kaleidoscope
+in Extinct Futures, Bloom, Warehouse and Light Lab; zoom punch in Extinct Futures, Bloom
+and Warehouse; glitch, whip pan, slices, pixelate and shatter in Extinct Futures and
+Warehouse; cube, flip, doors and blinds in Extinct Futures; page curl, crumpled paper and
+checkerboard in Fossil Record; the Extinct Futures wipes in Extinct Futures; the Donk
+family in Fossil Record. A set whose whole
 kit of a pace is switched off falls back to every effect of that pace, so unticking all
 the non-Donk punch effects still lets Donk run outside Fossil Record. **All** and
 imported scenes draw the modern and classic families. The director picks smooth ones for
@@ -420,7 +421,9 @@ without the foreground. The plate's depth still comes from `plate.py`'s far-side
 the Extinct show with the music. Breakdowns and cooldowns are the **dark side** (Inner
 Landscape); grooves, drops and peaks the **light side** (Extinct Futures, Bloom and
 Fossil Record, taking turns on each return). A build stays on the side it began on, so a build
-out of a breakdown rises in the dark and its drop snaps to the light. On the dark side the
+out of a breakdown rises in the dark and its drop snaps to the light. A change of side
+cuts at once with its crossing, so the sting, the palette and the scene change together;
+other section cuts wait for the bar line. On the dark side the
 director only uses slow transitions (dissolve, luma, film burn, ripple, swirl, iris, light
 wipe); on the light side it uses everything else plus dissolve, iris and light wipe.
 The change of side has its own transitions, never drawn at random: into the dark,
@@ -433,10 +436,11 @@ through an Aero sunbeam and lens flare. Either can be switched off in the Transi
 on their own side (the **Side** field in the sting editor), and the HUD shows the side
 next to the set. Without enabled scenes on both sides Duality behaves like Auto.
 **Auto** moves to the next set at a breakdown once the set has
-run 32 bars, or at a groove, cooldown or ambient phrase cut after 64 bars; never inside a
-build, drop or peak, so a build and its drop share one look. **All** ignores the sets;
-a set's name pins it. **Next style** (`Y`) steps on at once in Auto, and within the side on screen in Duality. Imported scenes
-form their own set, `imported`. Sets with no enabled scene are skipped.
+run 32 bars, or at a groove, cooldown or ambient phrase cut after 64 bars; a small set
+runs longer (Fossil Record 1.5x, Bloom and Warehouse 1.2x) so it does not repeat as fast.
+It never moves inside a build, drop or peak, so a build and its drop share one look. **All** ignores the sets;
+a set's name pins it. **Next style** (`Y`) steps on at once in Auto, and within the side on screen in Duality; on the dark side, where Inner Landscape is the only set, there is nothing to step to. Imported scenes
+form their own set, `imported`, and play on the light side in Duality. Sets with no enabled scene are skipped.
 
 ## Stings
 

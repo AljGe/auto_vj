@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useSyncExternalStore } from 'react';
-import { DIRECTOR_STATES, STYLE_ALL, STYLE_AUTO, STYLE_DUALITY, styleName, styleOrder, styleSetById } from '@autovj/core';
+import { DIRECTOR_STATES, STYLE_ALL, STYLE_AUTO, STYLE_DUALITY, STYLE_IMPORTED, styleName, styleOrder, styleSetById, worldOf } from '@autovj/core';
 import type { DirectorState, FeelMsg } from '@autovj/core';
 import { detectParams, wrapScene } from '@autovj/visuals';
 import type { SceneSpec } from '@autovj/visuals';
@@ -214,13 +214,21 @@ export function App({ engine }: { engine: ControlEngine }) {
   const activeState = state.mod?.state ?? null;
   const sourcesDisabled = !state.ready || state.sourceBusy;
   const styleIds = useMemo(
-    () => styleOrder(state.scenes.filter((s) => s.enabled).flatMap((s) => (s.styles?.length ? s.styles : ['imported']))),
+    () => styleOrder(state.scenes.filter((s) => s.enabled).flatMap((s) => (s.styles?.length ? s.styles : [STYLE_IMPORTED]))),
     [state.scenes],
   );
   const styleChoice = settings.styleSet ?? STYLE_AUTO;
+  // A pin to a set that no longer exists falls back to Auto in the director; show that.
+  const knownChoice =
+    styleChoice === STYLE_DUALITY || styleChoice === STYLE_AUTO || styleChoice === STYLE_ALL || styleIds.includes(styleChoice)
+      ? styleChoice
+      : STYLE_AUTO;
   const activeStyle = state.mod?.style ?? null;
   const activeWorld = state.mod?.world ?? null;
-  const styleSteps = styleChoice === STYLE_AUTO || styleChoice === STYLE_DUALITY;
+  const styleSteps = knownChoice === STYLE_AUTO || knownChoice === STYLE_DUALITY;
+  const sideStyles = activeWorld ? styleIds.filter((id) => worldOf(id) === activeWorld) : styleIds;
+  const canStepStyle =
+    knownChoice === STYLE_AUTO ? styleIds.length >= 2 : knownChoice === STYLE_DUALITY ? sideStyles.length >= 2 : false;
   const liveScene = state.scenes.find((s) => s.id === state.liveScene) ?? null;
   const outputStatus = state.output.connected ? 'connected' : state.output.open ? 'open' : 'closed';
   const blackout = state.blackout;
@@ -298,8 +306,16 @@ export function App({ engine }: { engine: ControlEngine }) {
           </button>
           <button
             type="button"
-            disabled={!styleSteps}
-            title="Y: move on to the next style set (Duality: within the side on screen; Auto)"
+            disabled={!canStepStyle}
+            title={
+              canStepStyle
+                ? 'Y: move on to the next style set (Duality: within the side on screen; Auto)'
+                : knownChoice === STYLE_DUALITY && activeWorld
+                  ? `Only one set on the ${activeWorld} side`
+                  : knownChoice === STYLE_AUTO
+                    ? 'Only one style set'
+                    : 'Style is fixed by the current choice'
+            }
             onClick={() => engine.command('nextStyle')}
           >
             Next style <kbd>Y</kbd>
@@ -419,7 +435,7 @@ export function App({ engine }: { engine: ControlEngine }) {
                       data-style={id}
                       className={[
                         'chip',
-                        styleChoice === id ? 'active' : '',
+                        knownChoice === id ? 'active' : '',
                         id === activeStyle && styleSteps ? 'playing' : '',
                       ].join(' ').trim()}
                       title={id === STYLE_DUALITY ? 'Light side on grooves and drops, dark side (Inner Landscape) on breakdowns' : id === STYLE_AUTO ? 'Cycle the sets at breakdowns and long phrases' : id === STYLE_ALL ? 'Pick from every enabled scene' : styleSetById(id)?.blurb ?? 'Imported scenes'}

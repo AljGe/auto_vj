@@ -217,7 +217,9 @@ earlier version that switched its loudness every 100 ms hurt the director far mo
   per set, never in motion or on a real GPU. At 0.4 an Extinct Futures palette could come
   out sage, grey and steel; at 0.6 it stays blue, aqua and green with a pink or lavender
   accent. Bloom reuses the Extinct Futures stops so the bloom scenes keep the colours
-  they were tuned under.
+  they were tuned under. Small sets run longer (Fossil Record 1.5x, Bloom and Warehouse
+  1.2x) so they do not repeat as fast; the multipliers are a guess from the pool sizes,
+  not measured on real sets.
 - Transitions (`packages/visuals/src/transitions.ts`, 35 effects) were judged on a
   contact sheet of two synthetic letter cards at seven progress steps and on one live cube
   in the demo, not in motion against real audio. Cost on software WebGL at 640x360 is

@@ -631,7 +631,7 @@ export const BUILT_IN_SCENES: SceneSpec[] = [
   {
     id: 'tunnel',
     name: 'Tunnel',
-    tags: ['GROOVE', 'BUILDUP', 'PEAK'],
+    tags: ['AMBIENT', 'COOLDOWN', 'GROOVE', 'BUILDUP', 'PEAK'],
     styles: ['warehouse'],
     feedback: false,
     enabled: true,

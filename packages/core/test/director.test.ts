@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { ShowDirector, type CatalogScene } from '../src/director/director';
 import { DEFAULT_DIRECTOR_CONFIG } from '../src/director/defaults';
 import { modFor, paletteFor } from '../src/director/palettes';
-import { STYLE_SETS, styleOrder, tintPalette, worldOf } from '../src/director/styles';
+import { STYLE_IMPORTED, STYLE_SETS, styleBars, styleOrder, tintPalette, worldOf } from '../src/director/styles';
 import { TRANSITIONS, transitionById, transitionPool, type TransitionDef } from '../src/director/transitions';
 import { DEFAULT_SHOW_SETTINGS, DIRECTOR_STATES, type BeatFeatures, type Cue, type CueMsg } from '../src/director/types';
 import type { DirectorState, ShowSettings } from '../src/director/types';
@@ -1020,18 +1020,61 @@ describe('style sets', () => {
 
   it('cycles built-in sets first and tints the palette towards the set', () => {
     expect(styleOrder(['zz', 'warehouse', 'extinct', 'inner-landscape'])).toEqual(['inner-landscape', 'extinct', 'warehouse', 'zz']);
+    expect(styleOrder(['auto', 'all', 'duality', 'extinct'])).toEqual(['extinct']);
+    expect(worldOf(STYLE_IMPORTED)).toBe('light');
+    expect(styleBars('fossil-record')).toBe(1.5);
+    expect(styleBars('bloom')).toBe(1.2);
+    expect(styleBars('extinct')).toBe(1);
+    expect(styleBars('zz')).toBe(1);
     const base = paletteFor('GROOVE', 0.2, 0);
     expect(tintPalette(base, 'zz')).toEqual(base);
+    expect(tintPalette(base, 'light-lab')).toEqual(base);
     const inner = STYLE_SETS.find((s) => s.id === 'inner-landscape')!;
+    const innerPalette = inner.palette!;
     const tinted = tintPalette(base, inner.id);
     for (let i = 0; i < 4; i++) {
       for (let k = 0; k < 3; k++) {
-        expect(Math.abs(tinted[i][k] - inner.palette[i][k])).toBeLessThanOrEqual(Math.abs(base[i][k] - inner.palette[i][k]) + 1e-9);
+        expect(Math.abs(tinted[i][k] - innerPalette[i][k])).toBeLessThanOrEqual(Math.abs(base[i][k] - innerPalette[i][k]) + 1e-9);
       }
     }
     const rig = new Rig({ scenes: [{ id: 'p', tags: ['GROOVE'], styles: ['inner-landscape'] }] });
     const mod = rig.beat().mod;
     expect(mod.style).toBe('inner-landscape');
+  });
+
+  it('cuts away from a scene whose set disappears from the catalog', () => {
+    const rig = new Rig({
+      scenes: [
+        { id: 'a-gro', tags: ['GROOVE'], styles: ['a'] },
+        { id: 'b-gro', tags: ['GROOVE'], styles: ['b'] },
+      ],
+    });
+    rig.bars(2);
+    expect(rig.director.style).toBe('a');
+    expect(rig.director.activeScene).toBe('a-gro');
+    rig.director.setCatalog([{ id: 'b-gro', tags: ['GROOVE'], styles: ['b'] }]);
+    expect(rig.director.style).toBe('b');
+    const from = rig.cues.length;
+    rig.bars(1);
+    expect(ofKind(rig.cues.slice(from), 'cut').some((c) => c.sceneId === 'b-gro')).toBe(true);
+  });
+
+  it('emits no cut when the catalog is empty', () => {
+    const rig = new Rig({ scenes: [] });
+    rig.bars(1);
+    expect(ofKind(rig.cues, 'cut')).toEqual([]);
+  });
+
+  it('gives the set a fresh run after All mode', () => {
+    const rig = new Rig({ scenes: STYLED });
+    rig.bars(DEFAULT_DIRECTOR_CONFIG.styleMaxBars - 1);
+    rig.director.applySettings({ ...DEFAULT_SHOW_SETTINGS, styleSet: 'all' });
+    rig.bars(10);
+    rig.director.applySettings({ ...DEFAULT_SHOW_SETTINGS, styleSet: 'auto' });
+    const from = rig.cues.length;
+    rig.bars(8);
+    expect(rig.director.style).toBe('a');
+    expect(ofKind(rig.cues.slice(from), 'cut').some((c) => c.sceneId.startsWith('b-'))).toBe(false);
   });
 });
 
@@ -1061,6 +1104,9 @@ describe('duality', () => {
     expect(rig.director.style).toBe('inner-landscape');
     const breakdown = ofKind(rig.cues.slice(grooveEnd), 'sting');
     expect(breakdown.map((s) => [s.trigger, s.world])).toEqual([['breakdown', 'dark']]);
+    // The side change cuts at once, so the sting and the new scene share a time.
+    const darkCut = ofKind(rig.cues.slice(grooveEnd), 'cut').find((c) => c.cross === 'dark');
+    expect(darkCut?.at).toBe(breakdown[0].at);
 
     rig.bars(3, { ...GAP, levelDb: -20 });
     rig.beats(2, { ...GAP, levelDb: -20 });
@@ -1147,6 +1193,20 @@ describe('duality', () => {
     expect(rig.director.world).toBe('light');
     expect(rig.director.style).not.toBe(from);
     expect(sideOf((cut[0].cue as CueOf<'cut'>).sceneId)).toBe('light');
+  });
+
+  it('plays imported scenes on the light side', () => {
+    const rig = new Rig({
+      scenes: [
+        { id: 'inner-amb', tags: ['AMBIENT', 'COOLDOWN'], styles: ['inner-landscape'] },
+        { id: 'custom-gro', tags: ['GROOVE', 'DROP', 'PEAK'], styles: [STYLE_IMPORTED] },
+      ],
+    });
+    expect(rig.director.duality).toBe(true);
+    rig.groove(8, -6);
+    expect(rig.director.world).toBe('light');
+    expect(rig.director.style).toBe(STYLE_IMPORTED);
+    expect(ofKind(rig.cues, 'cut').some((c) => c.sceneId === 'custom-gro')).toBe(true);
   });
 });
 
@@ -1290,6 +1350,7 @@ describe('transition kits', () => {
     expect(pool('GROOVE', true, 'bloom')).toEqual(['iris', 'wipe', 'zoom']);
     expect(pool('GROOVE', true, 'fossil-record')).toEqual(['checker', 'crt-off', 'heart-wipe', 'iris', 'jelly', 'meteor', 'newspaper', 'star-wipe', 'wipe']);
     expect(pool('GROOVE', true, 'warehouse')).toEqual(['glitch', 'iris', 'pixelate', 'shatter', 'slices', 'whip', 'wipe', 'zoom']);
+    expect(pool('AMBIENT', false, 'light-lab')).toEqual(['dissolve', 'kaleido', 'ripple', 'swirl']);
     expect(pool('GROOVE', false, 'bloom', 'light')).toEqual(['dissolve', 'iris', 'swirl', 'wipe']);
   });
 
@@ -1311,7 +1372,7 @@ describe('transition kits', () => {
   });
 
   it('never draws an effect outside its kit through a long run of a pinned set', () => {
-    for (const set of ['inner-landscape', 'extinct', 'bloom', 'fossil-record', 'warehouse']) {
+    for (const set of ['inner-landscape', 'extinct', 'bloom', 'fossil-record', 'warehouse', 'light-lab']) {
       const rig = new Rig({
         scenes: [1, 2, 3].map((n): CatalogScene => ({
           id: `${set}-${n}`,

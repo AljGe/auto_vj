@@ -2,7 +2,7 @@
 
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
-import { styleName, styleOrder } from '@autovj/core';
+import { STYLE_IMPORTED, styleName, styleOrder } from '@autovj/core';
 import type { SceneSpec } from '@autovj/visuals';
 import type { ControlEngine } from './engine';
 import { Slider } from './widgets';
@@ -10,7 +10,7 @@ import { Slider } from './widgets';
 const ALL = '*';
 
 function stylesOf(scene: SceneSpec): string[] {
-  return scene.styles?.length ? scene.styles : ['imported'];
+  return scene.styles?.length ? scene.styles : [STYLE_IMPORTED];
 }
 
 const SceneTile = memo(function SceneTile({
