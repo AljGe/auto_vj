@@ -652,6 +652,27 @@ export interface WledTarget {
   leds: number;
   /** Frames per second; WLED's own limit is about 43. */
   fps?: number;
+  /** Device MAC from `/json/info`, for matching after a DHCP move. */
+  mac?: string;
+  /** Device name from `/json/info`. */
+  name?: string;
+}
+
+export interface WledControllerOptions {
+  log?: (message: string) => void;
+  /** How often to check the device's `/json/info`; 0 disables the check. */
+  healthIntervalMs?: number;
+  /** Consecutive failed checks before the target is reported unreachable. */
+  healthFailures?: number;
+  /** Called when the target becomes unreachable, and again while it stays so. */
+  onUnreachable?: (target: WledTarget) => void;
+}
+
+export interface WledHealth {
+  /** null until the first check completes. */
+  reachable: boolean | null;
+  /** Wall time of the last successful check. */
+  lastSeenAt: number | null;
 }
 
 /**
@@ -664,9 +685,21 @@ export class WledController {
   private target: WledTarget | null = null;
   private sent = 0;
   private readonly log: (message: string) => void;
+  private readonly healthIntervalMs: number;
+  private readonly healthFailures: number;
+  private readonly onUnreachable?: (target: WledTarget) => void;
+  private healthTimer: NodeJS.Timeout | null = null;
+  private checking = false;
+  private failures = 0;
+  private reachable: boolean | null = null;
+  private lastSeenAt: number | null = null;
+  private lostNotified = false;
 
-  constructor(log: (message: string) => void = () => {}) {
-    this.log = log;
+  constructor(options: WledControllerOptions = {}) {
+    this.log = options.log ?? (() => {});
+    this.healthIntervalMs = options.healthIntervalMs ?? 10_000;
+    this.healthFailures = Math.max(1, options.healthFailures ?? 2);
+    this.onUnreachable = options.onUnreachable;
   }
 
   get current(): WledTarget | null {
@@ -676,6 +709,11 @@ export class WledController {
   /** Packets sent since the current target was set. */
   get packets(): number {
     return this.sent;
+  }
+
+  /** Whether the device answered its last health check. */
+  get health(): WledHealth {
+    return { reachable: this.reachable, lastSeenAt: this.lastSeenAt };
   }
 
   setTarget(target: WledTarget | null): void {
@@ -703,6 +741,14 @@ export class WledController {
     this.sink = sink;
     this.target = target;
     this.sent = 0;
+    this.failures = 0;
+    this.reachable = null;
+    this.lastSeenAt = null;
+    this.lostNotified = false;
+    if (this.healthIntervalMs > 0) {
+      this.healthTimer = setInterval(() => void this.checkHealth(), this.healthIntervalMs);
+      this.healthTimer.unref?.();
+    }
   }
 
   handle(msg: BridgeMessage, nowMs: number): void {
@@ -743,17 +789,59 @@ export class WledController {
   }
 
   close(): void {
+    if (this.healthTimer !== null) {
+      clearInterval(this.healthTimer);
+      this.healthTimer = null;
+    }
     this.sink?.close();
     this.socket?.close();
     this.sink = null;
     this.socket = null;
     this.target = null;
+    this.failures = 0;
+    this.reachable = null;
+    this.lastSeenAt = null;
+    this.lostNotified = false;
+  }
+
+  private async checkHealth(): Promise<void> {
+    const target = this.target;
+    if (!target || this.checking) return;
+    this.checking = true;
+    try {
+      const detected = await detectWled(target.host, target.httpPort ?? 80, 1500);
+      if (this.target !== target) return;
+      if (detected) {
+        this.failures = 0;
+        this.reachable = true;
+        this.lastSeenAt = Date.now();
+        this.lostNotified = false;
+        return;
+      }
+      this.failures++;
+      if (this.failures < this.healthFailures) return;
+      this.reachable = false;
+      // Notify once per outage, then retry every few checks so a device that
+      // moved to a new address is picked up without restarting the bridge.
+      const retryEvery = this.healthFailures * 3;
+      if (!this.lostNotified || this.failures % retryEvery === 0) {
+        this.lostNotified = true;
+        this.log(`bridge: WLED ${target.host} unreachable`);
+        this.onUnreachable?.(target);
+      }
+    } finally {
+      this.checking = false;
+    }
   }
 }
 
 export interface WledDevice {
   leds: number;
   udpPort: number;
+  /** Device MAC from `/json/info`, for matching after a DHCP move. */
+  mac?: string;
+  /** Device name from `/json/info`. */
+  name?: string;
 }
 
 /**
@@ -767,11 +855,21 @@ export async function detectWled(host: string, httpPort = 80, timeoutMs = 1500):
       signal: AbortSignal.timeout(timeoutMs),
     });
     if (!response.ok) return null;
-    const info = (await response.json()) as { leds?: { count?: unknown }; udpport?: unknown };
+    const info = (await response.json()) as {
+      leds?: { count?: unknown };
+      udpport?: unknown;
+      mac?: unknown;
+      name?: unknown;
+    };
     const leds = typeof info.leds?.count === 'number' ? info.leds.count : NaN;
     if (!Number.isFinite(leds) || leds < 1) return null;
     const udpPort = typeof info.udpport === 'number' && info.udpport > 0 ? info.udpport : 21324;
-    return { leds: Math.floor(leds), udpPort };
+    return {
+      leds: Math.floor(leds),
+      udpPort,
+      ...(typeof info.mac === 'string' && info.mac !== '' ? { mac: info.mac } : {}),
+      ...(typeof info.name === 'string' && info.name !== '' ? { name: info.name } : {}),
+    };
   } catch {
     return null;
   }

@@ -621,9 +621,11 @@ describe('OscMap', () => {
 
 describe('WLED API', () => {
   interface WledStatus {
-    target: { host: string; port: number; leds: number } | null;
+    target: { host: string; port: number; leds: number; mac?: string; name?: string } | null;
     packets: number;
     deviceBrightness: number | null;
+    reachable: boolean | null;
+    lastSeenAt: number | null;
   }
 
   it('reports, sets and clears the target', async () => {
@@ -631,7 +633,13 @@ describe('WLED API', () => {
     const base = `http://127.0.0.1:${bridge.port}`;
     try {
       const initial = (await fetch(`${base}/api/wled`).then((r) => r.json())) as WledStatus;
-      expect(initial).toEqual({ target: null, packets: 0, deviceBrightness: null });
+      expect(initial).toEqual({
+        target: null,
+        packets: 0,
+        deviceBrightness: null,
+        reachable: null,
+        lastSeenAt: null,
+      });
 
       const set = (await fetch(`${base}/api/wled`, {
         method: 'POST',
@@ -647,6 +655,43 @@ describe('WLED API', () => {
       expect(cleared).toEqual({ target: null });
     } finally {
       await bridge.close();
+    }
+  }, 10_000);
+
+  it('stores the detected MAC and name on the target', async () => {
+    const server = http.createServer((_req, res) => {
+      res.setHeader('Content-Type', 'application/json');
+      res.end(
+        JSON.stringify({
+          leds: { count: 42 },
+          udpport: 21324,
+          mac: 'AA:BB:CC:DD:EE:FF',
+          name: 'Bar',
+        }),
+      );
+    });
+    const listening = Promise.withResolvers<void>();
+    server.listen(0, '127.0.0.1', () => listening.resolve());
+    await listening.promise;
+    const httpPort = (server.address() as AddressInfo).port;
+    const bridge = await startBridge({ port: 0, staticDir: null });
+    const base = `http://127.0.0.1:${bridge.port}`;
+    try {
+      const set = (await fetch(`${base}/api/wled`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ host: '127.0.0.1', httpPort }),
+      }).then((r) => r.json())) as WledStatus;
+      expect(set.target).toMatchObject({
+        host: '127.0.0.1',
+        port: 21324,
+        leds: 42,
+        mac: 'AA:BB:CC:DD:EE:FF',
+        name: 'Bar',
+      });
+    } finally {
+      await bridge.close();
+      server.close();
     }
   }, 10_000);
 

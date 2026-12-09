@@ -1,7 +1,7 @@
 import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { describe, expect, it } from 'vitest';
-import { discoverWled, probeWled } from './discover';
+import { discoverWled, pickWledDevice, probeWled } from './discover';
 
 async function serveInfo(body: unknown): Promise<{ port: number; close: () => void }> {
   const server = createServer((_req, res) => {
@@ -29,6 +29,28 @@ describe('probeWled', () => {
     }
   });
 
+  it('reads the MAC and UDP port for identity matching', async () => {
+    const server = await serveInfo({
+      name: 'Bar',
+      leds: { count: 42 },
+      ver: '0.14.0',
+      mac: 'AA:BB:CC:DD:EE:FF',
+      udpport: 21324,
+    });
+    try {
+      expect(await probeWled('127.0.0.1', server.port)).toEqual({
+        host: '127.0.0.1',
+        name: 'Bar',
+        leds: 42,
+        version: '0.14.0',
+        mac: 'AA:BB:CC:DD:EE:FF',
+        udpPort: 21324,
+      });
+    } finally {
+      server.close();
+    }
+  });
+
   it('returns null for a response that is not WLED', async () => {
     const server = await serveInfo({ hello: 'world' });
     try {
@@ -36,6 +58,37 @@ describe('probeWled', () => {
     } finally {
       server.close();
     }
+  });
+});
+
+describe('pickWledDevice', () => {
+  const bar = {
+    host: '192.168.1.50',
+    name: 'Bar',
+    leds: 42,
+    version: '',
+    mac: 'AA:BB:CC:DD:EE:FF',
+  };
+  const other = {
+    host: '192.168.1.51',
+    name: 'Other',
+    leds: 30,
+    version: '',
+    mac: '11:22:33:44:55:66',
+  };
+
+  it('matches the saved MAC after a DHCP move', () => {
+    expect(pickWledDevice([other, bar], { host: '192.168.1.99', mac: 'aa:bb:cc:dd:ee:ff' })).toBe(bar);
+  });
+
+  it('falls back to the name, then the host', () => {
+    expect(pickWledDevice([other, bar], { name: 'Bar' })).toBe(bar);
+    expect(pickWledDevice([other, bar], { host: '192.168.1.51' })).toBe(other);
+  });
+
+  it('returns the only device, and null when several match nothing', () => {
+    expect(pickWledDevice([bar], null)).toBe(bar);
+    expect(pickWledDevice([bar, other], null)).toBeNull();
   });
 });
 

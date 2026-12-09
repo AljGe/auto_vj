@@ -3,7 +3,8 @@ import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { DEFAULT_HOST, defaultStaticDir, isLoopbackHost, startBridge, type WledOptions } from './server.js';
-import { detectWled, type WledTarget } from './wled.js';
+import { detectWled, type WledDevice, type WledTarget } from './wled.js';
+import { discoverWled, pickWledDevice } from './discover.js';
 
 function flag(name: string): string | undefined {
   const index = process.argv.indexOf(name);
@@ -59,17 +60,99 @@ function parseCount(value: string, what: string, min: number, max: number): numb
   return count;
 }
 
-async function wledOptions(value: string | undefined): Promise<WledOptions | undefined> {
-  if (!value) return undefined;
+/** Builds a target from a detection, with the CLI overrides applied. */
+function buildWledTarget(
+  host: string,
+  httpPort: number,
+  detected: WledDevice | null,
+  fallback: Pick<WledTarget, 'leds' | 'port' | 'fps' | 'mac' | 'name'> | null,
+): WledTarget {
+  const leds = parseCount(
+    flag('--wled-leds') ?? String(detected?.leds ?? fallback?.leds ?? 30),
+    'WLED LED count',
+    1,
+    4096,
+  );
+  const port = parsePort(
+    flag('--wled-udp') ?? String(detected?.udpPort ?? fallback?.port ?? 21324),
+    'WLED UDP port',
+    1,
+  );
+  const fps = flag('--wled-fps') ? parsePort(flag('--wled-fps')!, 'WLED fps', 1) : fallback?.fps;
+  const mac = detected?.mac ?? fallback?.mac;
+  const name = detected?.name ?? fallback?.name;
+  return {
+    host,
+    httpPort,
+    port,
+    leds,
+    ...(mac ? { mac } : {}),
+    ...(name ? { name } : {}),
+    ...(fps !== undefined ? { fps } : {}),
+  };
+}
+
+/** `--wled auto`: reuse the saved device when it still answers, else scan the LAN. */
+async function autoWled(saved: WledTarget | null | undefined): Promise<WledOptions | undefined> {
+  let savedUnreachable = false;
+  if (saved) {
+    const detected = await detectWled(saved.host, saved.httpPort ?? 80);
+    const sameDevice =
+      !saved.mac || !detected?.mac || saved.mac.toLowerCase() === detected.mac.toLowerCase();
+    if (detected && sameDevice) {
+      const target = buildWledTarget(saved.host, saved.httpPort ?? 80, detected, saved);
+      console.log(`WLED -> ${target.host}:${target.port} (${target.leds} LEDs, saved)`);
+      return target;
+    }
+    savedUnreachable = !detected;
+    console.log(
+      detected
+        ? `WLED at ${saved.host} is a different device; scanning`
+        : `WLED at ${saved.host} is unreachable; scanning`,
+    );
+  }
+  const devices = await discoverWled({ include: saved ? [saved.host] : [] });
+  let picked = pickWledDevice(devices, saved);
+  if (!picked && devices.length > 1) {
+    console.log(
+      `WLED: multiple devices found (${devices.map((device) => `${device.name} ${device.host}`).join(', ')}); using ${devices[0].host}`,
+    );
+    picked = devices[0];
+  }
+  if (!picked) {
+    if (saved && savedUnreachable) {
+      const target = buildWledTarget(saved.host, saved.httpPort ?? 80, null, saved);
+      console.log(`WLED: no replacement found; keeping saved ${target.host}`);
+      return target;
+    }
+    console.log('WLED: no device found; pass --wled <host> or start without WLED');
+    return undefined;
+  }
+  const detected = await detectWled(picked.host, 80);
+  const target = buildWledTarget(picked.host, 80, detected, {
+    leds: picked.leds,
+    port: picked.udpPort ?? 21324,
+    ...(picked.mac ? { mac: picked.mac } : {}),
+    ...(picked.name ? { name: picked.name } : {}),
+  });
+  console.log(
+    `WLED -> ${target.host}:${target.port} (${target.leds} LEDs${detected ? '' : ', device not detected; using defaults'})`,
+  );
+  return target;
+}
+
+async function wledOptions(
+  value: string,
+  saved?: WledTarget | null,
+): Promise<WledOptions | undefined> {
+  if (value === 'auto') return autoWled(saved);
   const { host, httpPort } = parseWledTarget(value);
   const detected = await detectWled(host, httpPort);
-  const leds = parseCount(flag('--wled-leds') ?? String(detected?.leds ?? 30), 'WLED LED count', 1, 4096);
-  const port = parsePort(flag('--wled-udp') ?? String(detected?.udpPort ?? 21324), 'WLED UDP port', 1);
-  const fps = flag('--wled-fps') ? parsePort(flag('--wled-fps')!, 'WLED fps', 1) : undefined;
+  const target = buildWledTarget(host, httpPort, detected, null);
   console.log(
-    `WLED -> ${host}:${port} (${leds} LEDs${detected ? '' : ', device not detected; using defaults'})`,
+    `WLED -> ${target.host}:${target.port} (${target.leds} LEDs${detected ? '' : ', device not detected; using defaults'})`,
   );
-  return { host, httpPort, port, leds, fps };
+  return target;
 }
 
 interface BridgeConfig {
@@ -87,6 +170,8 @@ async function loadConfig(path: string): Promise<BridgeConfig> {
     if (!('leds' in wled) || typeof wled.leds !== 'number') return {};
     const fps = 'fps' in wled && typeof wled.fps === 'number' ? wled.fps : undefined;
     const httpPort = 'httpPort' in wled && typeof wled.httpPort === 'number' ? wled.httpPort : undefined;
+    const mac = 'mac' in wled && typeof wled.mac === 'string' && wled.mac !== '' ? wled.mac : undefined;
+    const name = 'name' in wled && typeof wled.name === 'string' && wled.name !== '' ? wled.name : undefined;
     return {
       wled: {
         host: wled.host,
@@ -94,6 +179,8 @@ async function loadConfig(path: string): Promise<BridgeConfig> {
         leds: wled.leds,
         ...(httpPort !== undefined ? { httpPort } : {}),
         ...(fps !== undefined ? { fps } : {}),
+        ...(mac !== undefined ? { mac } : {}),
+        ...(name !== undefined ? { name } : {}),
       },
     };
   } catch {
@@ -122,7 +209,7 @@ async function main(): Promise<void> {
   const configFile = process.env.AUTOVJ_CONFIG ?? join(homedir(), '.config', 'autovj', 'bridge.json');
   let config = await loadConfig(configFile);
   const wledFlag = flag('--wled');
-  const wled = wledFlag ? await wledOptions(wledFlag) : config.wled;
+  const wled = wledFlag ? await wledOptions(wledFlag, config.wled) : config.wled;
   if (wledFlag && wled) {
     config = { ...config, wled };
     void saveConfig(configFile, config);

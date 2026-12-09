@@ -11,6 +11,10 @@ export interface WledDeviceInfo {
   name: string;
   leds: number;
   version: string;
+  /** Device MAC from `/json/info`, for matching after a DHCP move. */
+  mac?: string;
+  /** Realtime UDP port from `/json/info`; 21324 when the device omits it. */
+  udpPort?: number;
 }
 
 /** Reads one device's `/json/info`; null when it is not a reachable WLED. */
@@ -20,18 +24,60 @@ export async function probeWled(host: string, httpPort = 80, timeoutMs = 600): P
       signal: AbortSignal.timeout(timeoutMs),
     });
     if (!response.ok) return null;
-    const info = (await response.json()) as { name?: unknown; leds?: { count?: unknown }; ver?: unknown };
+    const info = (await response.json()) as {
+      name?: unknown;
+      leds?: { count?: unknown };
+      ver?: unknown;
+      mac?: unknown;
+      udpport?: unknown;
+    };
     const leds = typeof info.leds?.count === 'number' ? info.leds.count : NaN;
     if (!Number.isFinite(leds) || leds < 1) return null;
+    const udpPort =
+      typeof info.udpport === 'number' && info.udpport > 0 ? Math.floor(info.udpport) : undefined;
     return {
       host,
       name: typeof info.name === 'string' && info.name !== '' ? info.name : host,
       leds: Math.floor(leds),
       version: typeof info.ver === 'string' ? info.ver : '',
+      ...(typeof info.mac === 'string' && info.mac !== '' ? { mac: info.mac } : {}),
+      ...(udpPort !== undefined ? { udpPort } : {}),
     };
   } catch {
     return null;
   }
+}
+
+/** The fields a saved target shares with a discovered device. */
+export interface WledIdentity {
+  host?: string;
+  mac?: string;
+  name?: string;
+}
+
+/**
+ * Picks the device a saved target refers to: MAC first, then name, then host.
+ * Returns null when nothing matches and the scan found more than one device.
+ */
+export function pickWledDevice(
+  devices: WledDeviceInfo[],
+  saved?: WledIdentity | null,
+): WledDeviceInfo | null {
+  if (devices.length === 0) return null;
+  const mac = saved?.mac?.toLowerCase();
+  if (mac) {
+    const match = devices.find((device) => device.mac?.toLowerCase() === mac);
+    if (match) return match;
+  }
+  if (saved?.name) {
+    const match = devices.find((device) => device.name === saved.name);
+    if (match) return match;
+  }
+  if (saved?.host) {
+    const match = devices.find((device) => device.host === saved.host);
+    if (match) return match;
+  }
+  return devices.length === 1 ? devices[0] : null;
 }
 
 /** Private IPv4 /24 prefixes of this host, e.g. `192.168.1`. */

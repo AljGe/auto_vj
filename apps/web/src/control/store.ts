@@ -79,9 +79,11 @@ export interface AppState {
   bridge: { url: string; connected: boolean };
   /** WLED target and discovery, from the bridge's HTTP API. */
   wled: {
-    target: { host: string; leds: number } | null;
+    target: { host: string; leds: number; mac?: string; name?: string } | null;
     /** Device master brightness (0..1), read from WLED's JSON API. */
     deviceBrightness: number | null;
+    /** Whether the bridge's last health check reached the device; null before the first. */
+    reachable: boolean | null;
     devices: Array<{ host: string; name: string; leds: number; version: string }>;
     scanning: boolean;
     error: string | null;
@@ -160,7 +162,7 @@ export const INITIAL_STATE: AppState = {
   stings: [],
   selectedSting: null,
   bridge: { url: 'ws://127.0.0.1:8787/ws', connected: false },
-  wled: { target: null, deviceBrightness: null, devices: [], scanning: false, error: null },
+  wled: { target: null, deviceBrightness: null, reachable: null, devices: [], scanning: false, error: null },
   output: { open: false, connected: false, fps: 0, webgl: true, scale: null, gpuTimed: false, refreshHz: null },
   midi: { enabled: false, inputs: [], outputs: [], inputId: null, outputId: null },
   hudHidden: false,

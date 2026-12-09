@@ -92,6 +92,7 @@ export class ControlEngine {
   private previewSyncTimer: number | null = null;
   private wledBrightnessTimer: number | null = null;
   private wledBrightnessValue = 1;
+  private wledPollTimer: number | null = null;
   /** Latest value per `${id}:${index}` waiting for the channel. */
   private readonly sceneParamTimers = new Map<string, number>();
   private readonly sceneParamPending = new Map<string, { id: string; index: number; value: number }>();
@@ -647,15 +648,23 @@ export class ControlEngine {
           brightness: settings.wledBrightness,
         });
         void this.refreshWled();
+        this.startWledPoll();
       };
-      ws.onclose = () => this.store.set({ bridge: { url: this.bridgeUrl, connected: false } });
-      ws.onerror = () => this.store.set({ bridge: { url: this.bridgeUrl, connected: false } });
+      ws.onclose = () => {
+        this.stopWledPoll();
+        this.store.set({ bridge: { url: this.bridgeUrl, connected: false } });
+      };
+      ws.onerror = () => {
+        this.stopWledPoll();
+        this.store.set({ bridge: { url: this.bridgeUrl, connected: false } });
+      };
     } catch {
       this.store.set({ bridge: { url: this.bridgeUrl, connected: false } });
     }
   }
 
   disconnectBridge(): void {
+    this.stopWledPoll();
     if (this.bridge) {
       this.bridge.close();
       this.bridge = null;
@@ -693,19 +702,33 @@ export class ControlEngine {
   async refreshWled(): Promise<void> {
     try {
       const data = (await this.wledRequest('/api/wled')) as {
-        target?: { host: string; leds: number } | null;
+        target?: { host: string; leds: number; mac?: string; name?: string } | null;
         deviceBrightness?: number | null;
+        reachable?: boolean | null;
       };
       this.store.set({
         wled: {
           ...this.store.get().wled,
           target: data.target ?? null,
           deviceBrightness: data.deviceBrightness ?? null,
+          reachable: data.reachable ?? null,
           error: null,
         },
       });
     } catch (err) {
       this.store.set({ wled: { ...this.store.get().wled, error: err instanceof Error ? err.message : String(err) } });
+    }
+  }
+
+  private startWledPoll(): void {
+    this.stopWledPoll();
+    this.wledPollTimer = window.setInterval(() => void this.refreshWled(), 10_000);
+  }
+
+  private stopWledPoll(): void {
+    if (this.wledPollTimer !== null) {
+      window.clearInterval(this.wledPollTimer);
+      this.wledPollTimer = null;
     }
   }
 
@@ -729,8 +752,18 @@ export class ControlEngine {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ host }),
-      })) as { target?: { host: string; leds: number } | null };
-      this.store.set({ wled: { ...this.store.get().wled, target: data.target ?? null, error: null } });
+      })) as {
+        target?: { host: string; leds: number; mac?: string; name?: string } | null;
+        detected?: boolean;
+      };
+      this.store.set({
+        wled: {
+          ...this.store.get().wled,
+          target: data.target ?? null,
+          reachable: data.detected ?? null,
+          error: null,
+        },
+      });
     } catch (err) {
       this.store.set({ wled: { ...this.store.get().wled, error: err instanceof Error ? err.message : String(err) } });
     }
@@ -739,7 +772,7 @@ export class ControlEngine {
   async disconnectWled(): Promise<void> {
     try {
       await this.wledRequest('/api/wled', { method: 'DELETE' });
-      this.store.set({ wled: { ...this.store.get().wled, target: null, error: null } });
+      this.store.set({ wled: { ...this.store.get().wled, target: null, reachable: null, error: null } });
     } catch (err) {
       this.store.set({ wled: { ...this.store.get().wled, error: err instanceof Error ? err.message : String(err) } });
     }

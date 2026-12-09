@@ -29,7 +29,14 @@ export function WledCard({ engine, state }: { engine: ControlEngine; state: AppS
           {state.wled.scanning ? 'Scanning...' : 'Scan LAN'}
         </button>
       </div>
-      <p className="hint">{target ? `${target.host} · ${target.leds} LEDs` : 'No WLED device connected.'}</p>
+      <p className="hint">
+        {target
+          ? `${target.host} · ${target.leds} LEDs${state.wled.reachable === false ? ' · unreachable' : ''}`
+          : 'No WLED device connected.'}
+      </p>
+      {state.wled.reachable === false && (
+        <p className="hint">Unreachable; the bridge is rescanning the LAN.</p>
+      )}
       {target && (
         <Slider
           label="Device brightness"

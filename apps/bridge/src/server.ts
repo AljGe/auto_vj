@@ -13,7 +13,7 @@ import { WebSocketServer, WebSocket } from 'ws';
 import { parseBridgeMessage, type BridgeMessage } from './messages.js';
 import { OscMap } from './oscMap.js';
 import { detectWled, WledController, type WledTarget } from './wled.js';
-import { discoverWled } from './discover.js';
+import { discoverWled, pickWledDevice, type WledDeviceInfo } from './discover.js';
 
 const MIME: Record<string, string> = {
   '.html': 'text/html; charset=utf-8',
@@ -46,18 +46,8 @@ const LOOPBACK_NAMES = ['localhost', '127.0.0.1', '[::1]'];
 const DEV_PORTS = [5173, 4173];
 const LOG_INTERVAL_MS = 5000;
 
-export interface WledOptions {
-  /** Device address for the realtime UDP packets. */
-  host: string;
-  /** Device HTTP port for the JSON API (80 by default). */
-  httpPort?: number;
-  /** WLED realtime UDP port (`udpport`, 21324 by default). */
-  port: number;
-  /** LEDs to drive; the device ignores indices past its own count. */
-  leds: number;
-  /** Frames per second; WLED's own limit is about 43. */
-  fps?: number;
-}
+/** A WLED target; the controller and the CLI share one shape. */
+export type WledOptions = WledTarget;
 
 export interface BridgeOptions {
   /** Interface to listen on; loopback unless set. */
@@ -89,6 +79,13 @@ export function defaultStaticDir(): string {
 export function isLoopbackHost(host: string): boolean {
   const name = host.replace(/^\[|\]$/g, '').toLowerCase();
   return name === 'localhost' || name === '::1' || /^127(\.\d{1,3}){3}$/.test(name);
+}
+
+/** True when a discovered device is the one a lost target described. */
+function sameWledIdentity(device: WledDeviceInfo, lost: WledTarget): boolean {
+  if (lost.mac) return device.mac?.toLowerCase() === lost.mac.toLowerCase();
+  if (lost.name) return device.name === lost.name;
+  return true;
 }
 
 /** True when `filePath` is `root` itself or lies below it. */
@@ -224,8 +221,42 @@ export async function startBridge(options: BridgeOptions = {}): Promise<Bridge> 
     }
   };
   const oscMap = new OscMap({ send: sendOsc });
-  const wled = new WledController(log);
+  let recovering = false;
+  const wled = new WledController({
+    log,
+    onUnreachable: (lost) => void recoverWled(lost),
+  });
   if (options.wled) wled.setTarget(options.wled);
+
+  /** Re-discovers a bar that stopped answering, matching it by MAC or name. */
+  async function recoverWled(lost: WledTarget): Promise<void> {
+    if (recovering) return;
+    recovering = true;
+    try {
+      const devices = await discoverWled({ include: [lost.host] });
+      const picked = pickWledDevice(devices, lost);
+      if (!picked || !sameWledIdentity(picked, lost)) {
+        log(`bridge: WLED ${lost.host} unreachable; no replacement found`);
+        return;
+      }
+      const detected = await detectWled(picked.host, 80);
+      if (!detected) return;
+      const target: WledTarget = {
+        host: picked.host,
+        httpPort: 80,
+        port: detected.udpPort,
+        leds: detected.leds,
+        ...(detected.mac ? { mac: detected.mac } : {}),
+        ...(detected.name ? { name: detected.name } : {}),
+        ...(lost.fps !== undefined ? { fps: lost.fps } : {}),
+      };
+      wled.setTarget(target);
+      options.onWledChange?.(target);
+      log(`bridge: WLED recovered at ${target.host} (${target.leds} LEDs)`);
+    } finally {
+      recovering = false;
+    }
+  }
 
   let origins = new Set<string>();
 
@@ -258,8 +289,15 @@ export async function startBridge(options: BridgeOptions = {}): Promise<Bridge> 
     url: URL,
   ): Promise<void> => {
     if (url.pathname === '/api/wled' && req.method === 'GET') {
-      const deviceBrightness = await wled.deviceBrightness();
-      return json(res, 200, { target: wled.current, packets: wled.packets, deviceBrightness });
+      const health = wled.health;
+      const deviceBrightness = health.reachable === false ? null : await wled.deviceBrightness();
+      return json(res, 200, {
+        target: wled.current,
+        packets: wled.packets,
+        deviceBrightness,
+        reachable: health.reachable,
+        lastSeenAt: health.lastSeenAt,
+      });
     }
     if (url.pathname === '/api/wled' && req.method === 'POST') {
       let body: Record<string, unknown>;
@@ -279,7 +317,15 @@ export async function startBridge(options: BridgeOptions = {}): Promise<Bridge> 
           ? Math.floor(body.udpPort)
           : (detected?.udpPort ?? 21324);
       const fps = typeof body.fps === 'number' && body.fps > 0 ? Math.floor(body.fps) : undefined;
-      const target: WledTarget = { host, httpPort, port, leds, ...(fps !== undefined ? { fps } : {}) };
+      const target: WledTarget = {
+        host,
+        httpPort,
+        port,
+        leds,
+        ...(detected?.mac ? { mac: detected.mac } : {}),
+        ...(detected?.name ? { name: detected.name } : {}),
+        ...(fps !== undefined ? { fps } : {}),
+      };
       wled.setTarget(target);
       options.onWledChange?.(target);
       return json(res, 200, { target, detected: detected !== null });

@@ -12,6 +12,7 @@ import {
   WledController,
   WledSink,
   type Rgb,
+  type WledTarget,
   type WledState,
 } from './wled';
 
@@ -323,6 +324,51 @@ describe('WledController', () => {
       server.close();
     }
   });
+
+  it('reports the target unreachable after consecutive failures and recovers', async () => {
+    let up = true;
+    const server = createServer((_req, res) => {
+      if (!up) {
+        res.statusCode = 503;
+        res.end();
+        return;
+      }
+      res.setHeader('Content-Type', 'application/json');
+      res.end(JSON.stringify({ leds: { count: 8 }, udpport: 21324 }));
+    });
+    const listening = Promise.withResolvers<void>();
+    server.listen(0, '127.0.0.1', () => listening.resolve());
+    await listening.promise;
+    const httpPort = (server.address() as AddressInfo).port;
+    const lost: WledTarget[] = [];
+    const controller = new WledController({
+      healthIntervalMs: 20,
+      healthFailures: 2,
+      onUnreachable: (target) => lost.push(target),
+    });
+    controller.setTarget({ host: '127.0.0.1', httpPort, port: 21324, leds: 8 });
+    try {
+      await vi.waitFor(() => expect(controller.health.reachable).toBe(true), {
+        timeout: 2000,
+        interval: 10,
+      });
+      up = false;
+      await vi.waitFor(() => expect(controller.health.reachable).toBe(false), {
+        timeout: 2000,
+        interval: 10,
+      });
+      expect(lost.length).toBeGreaterThanOrEqual(1);
+      expect(lost[0]).toMatchObject({ host: '127.0.0.1', leds: 8 });
+      up = true;
+      await vi.waitFor(() => expect(controller.health.reachable).toBe(true), {
+        timeout: 2000,
+        interval: 10,
+      });
+    } finally {
+      controller.close();
+      server.close();
+    }
+  });
 });
 
 describe('detectWled', () => {
@@ -337,6 +383,34 @@ describe('detectWled', () => {
     const port = (server.address() as AddressInfo).port;
     try {
       expect(await detectWled('127.0.0.1', port)).toEqual({ leds: 42, udpPort: 21324 });
+    } finally {
+      server.close();
+    }
+  });
+
+  it('reads the MAC and name for identity matching', async () => {
+    const server = createServer((_req, res) => {
+      res.setHeader('Content-Type', 'application/json');
+      res.end(
+        JSON.stringify({
+          leds: { count: 42 },
+          udpport: 21324,
+          mac: 'AA:BB:CC:DD:EE:FF',
+          name: 'Bar',
+        }),
+      );
+    });
+    const listening = Promise.withResolvers<void>();
+    server.listen(0, '127.0.0.1', () => listening.resolve());
+    await listening.promise;
+    const port = (server.address() as AddressInfo).port;
+    try {
+      expect(await detectWled('127.0.0.1', port)).toEqual({
+        leds: 42,
+        udpPort: 21324,
+        mac: 'AA:BB:CC:DD:EE:FF',
+        name: 'Bar',
+      });
     } finally {
       server.close();
     }

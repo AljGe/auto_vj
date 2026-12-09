@@ -121,7 +121,7 @@ Connect.
 | `--static <dir>` | built app | directory to serve |
 | `--allow-origin <origin>` | | extra allowed WebSocket origin; repeatable or comma-separated |
 | `--token <secret>` | | require `ws://<host>:8787/ws?token=<secret>` |
-| `--wled <host[:httpPort]>` | | also render the show to a WLED bar over UDP realtime |
+| `--wled <host[:httpPort]> \| auto` | | render to a WLED bar; `auto` reuses the saved device or scans the LAN |
 | `--wled-leds <n>` | detected | LEDs to drive (read from `/json/info` when omitted) |
 | `--wled-udp <port>` | detected | WLED realtime UDP port (21324 when detection fails) |
 | `--wled-fps <n>` | `40` | frames per second sent to the bar (WLED's own limit is about 43) |
@@ -174,12 +174,23 @@ realtime protocol (DRGB, or DNRGB above 490 LEDs):
 
 ```sh
 pnpm bridge --wled 192.168.1.141
+# or: reuse the saved bar, else scan the LAN
+pnpm bridge --wled auto
 ```
 
 The bridge reads the LED count and realtime UDP port from the device's `/json/info` at
 startup; `--wled-leds` and `--wled-udp` override them when the device is unreachable or
-behind a non-default HTTP port (`--wled host:8080`). The bar follows the scenes: the
-output window samples the rendered frame's colours into four stops (dark, base, bright,
+behind a non-default HTTP port (`--wled host:8080`). `--wled auto` reuses the saved
+target when it still answers, otherwise it scans the bridge host's private /24s and
+`wled.local` and matches the saved device by MAC or name (or uses the only device it
+finds). The target, including its MAC and name, is saved in
+`~/.config/autovj/bridge.json`.
+
+While a target is set the bridge checks `/json/info` every 10 s. After two failures it
+marks the bar unreachable, logs it, and rescans the LAN, so a DHCP move is picked up
+without restarting the bridge; the HUD shows the unreachable state.
+
+The bar follows the scenes: the output window samples the rendered frame's colours into four stops (dark, base, bright,
 accent) every 500 ms and sends them to the bridge, so the bar matches what is on screen;
 the director's palette is the fallback when the output window is closed or has not
 sampled yet. The stops become the wash, chase and kick colours, crossfaded over one bar;
