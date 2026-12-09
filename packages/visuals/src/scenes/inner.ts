@@ -6,7 +6,7 @@
  * meteors. No people; the light is the subject.
  */
 
-import type { SceneSpec } from '../engine/showState';
+import type { SceneImage, SceneSpec } from '../engine/showState';
 import { COMMON, param } from './lib';
 
 /** Shared by the three scenes: a treeline silhouette and a phone-photo finish. */
@@ -155,60 +155,71 @@ void mainImage(out vec4 outColor, in vec2 fragCoord) {
 }`;
 
 /**
- * Lumen stag: a stag drawn in light walks through a misted forest that slides
- * past in parallax, mirrored in shallow water. Its legs step on the beat (one
- * stride per two beats); it lights the trunks around it and sheds motes. A
- * faint shaft from above follows it. Params: forest, glow, motes.
+ * The walking stag: Quaternius' CC0 Stag (Ultimate Animated Animal Pack), its
+ * Walk clip baked to normal and depth sprites by tools/model/bake_stag.py.
+ */
+const STAG_IMAGE: SceneImage = { url: 'models/stag-walk.png', encoding: 'linear' };
+
+/**
+ * GLSL for the stag sprite; define SG_TEX (the sampler holding STAG_IMAGE) and
+ * SG_RES (its size, 0 until loaded) first. Constants match bake_stag.py.
+ */
+const STAG_SPRITE = `const vec2 SG_CELL = vec2(256.0, 192.0);
+const float SG_COLS = 4.0;
+const float SG_FRAMES = 16.0;
+const float SG_EDGE = 0.3;
+const float SG_REACH = 0.12;
+// The stag is SG_TALL cell heights tall, feet SG_FEET above the cell's bottom.
+const float SG_TALL = 0.8;
+const float SG_FEET = 0.04;
+struct StagHit {
+  vec3 n;       // view-space normal, z towards the viewer
+  float cover;  // 0..1
+  float near;   // 1 at the near side of the body, 0 at the far side
+  float dist;   // outside: distance to the outline in stag heights (capped)
+  float halo;   // 1 on the stag, falling to 0 where the baked distance runs out
+};
+vec3 sgTap(vec2 c, float frame) {
+  vec2 tile = vec2(mod(frame, SG_COLS), floor(frame / SG_COLS));
+  return texture(SG_TEX, (tile * SG_CELL + clamp(c, vec2(0.5), SG_CELL - 0.5)) / SG_RES).rgb;
+}
+// q: stag space, x forward (it faces +x), y up, feet at y = 0, height 1. phase: walk cycle, 1 a stride.
+StagHit sgStag(vec2 q, float phase) {
+  StagHit h = StagHit(vec3(0.0, 0.0, 1.0), 0.0, 0.0, 1e3, 0.0);
+  vec2 c = (q * SG_TALL + vec2(0.0, SG_FEET)) * SG_CELL.y + vec2(SG_CELL.x * 0.5, 0.0);
+  if (SG_RES.x < 1.0 || any(lessThan(c, vec2(0.0))) || any(greaterThan(c, SG_CELL))) return h;
+  float f = fract(phase) * SG_FRAMES;
+  float f0 = floor(f);
+  vec3 s = mix(sgTap(c, f0), sgTap(c, mod(f0 + 1.0, SG_FRAMES)), f - f0);
+  vec2 nxy = s.rg * 2.0 - 1.0;
+  h.n = vec3(nxy, sqrt(max(1.0 - dot(nxy, nxy), 0.0)));
+  h.cover = smoothstep(SG_EDGE - 0.012, SG_EDGE + 0.012, s.b);
+  h.near = clamp((s.b - SG_EDGE) / (1.0 - SG_EDGE), 0.0, 1.0);
+  h.dist = max(1.0 - s.b / SG_EDGE, 0.0) * SG_REACH / SG_TALL;
+  h.halo = smoothstep(0.0, 1.0, s.b / SG_EDGE);
+  return h;
+}
+// A creature made of light that still has a body: white emission, strongest on
+// the back and where the outline turns away (light through the fur), dimmer and
+// cooler on the underside, the far legs and the hooves, so it reads in the round.
+vec3 sgLight(StagHit h, vec2 q, vec3 white, vec3 cool) {
+  vec3 n = h.n;
+  float top = max(0.5 + 0.6 * dot(n, normalize(vec3(-0.2, 0.9, 0.3))), 0.0);
+  float b = top * mix(0.45, 1.0, h.near) * mix(0.55, 1.0, smoothstep(0.05, 0.4, q.y));
+  return mix(cool, white, smoothstep(0.0, 1.0, b)) * (0.16 + 0.75 * b * b) + white * 0.9 * sq(1.0 - n.z) * (0.5 + 0.5 * h.near);
+}
+`;
+
+/**
+ * Lumen stag: a white hart made of light walks through a misted forest that
+ * slides past in parallax, mirrored in shallow water. Its legs step on the beat
+ * (one stride per two beats); it lights the trunks, the mist and the water
+ * round it and sheds motes. A faint shaft from above follows it. Params: forest, glow, motes.
  */
 const STAG = `${INNER}
-float segDist(vec2 p, vec2 a, vec2 b) {
-  vec2 pa = p - a, ba = b - a;
-  float h = clamp(dot(pa, ba) / dot(ba, ba), 0.0, 1.0);
-  return length(pa - ba * h);
-}
-float smin(float a, float b, float k) {
-  float h = clamp(0.5 + 0.5 * (b - a) / k, 0.0, 1.0);
-  return mix(b, a, h) - k * h * (1.0 - h);
-}
-float leg(vec2 q, vec2 hip, float phase, float len) {
-  float s = sin(TAU * phase);
-  float lift = max(0.0, cos(TAU * phase));
-  vec2 knee = hip + len * vec2(sin(0.32 * s), -1.0) * 0.5;
-  vec2 foot = knee + len * 0.5 * vec2(sin(0.32 * s - 0.55 * lift), -cos(0.32 * s - 0.55 * lift));
-  return min(segDist(q, hip, knee) - 0.013, segDist(q, knee, foot) - 0.008);
-}
-float antler(vec2 q, vec2 o, float s) {
-  vec2 b0 = o, b1 = o + s * vec2(-0.03, 0.09), b2 = o + s * vec2(-0.07, 0.16), b3 = o + s * vec2(-0.06, 0.23);
-  float d = segDist(q, b0, b1);
-  d = min(d, segDist(q, b1, b2));
-  d = min(d, segDist(q, b2, b3));
-  d = min(d, segDist(q, b1, b1 + s * vec2(0.05, 0.05)));
-  d = min(d, segDist(q, b2, b2 + s * vec2(0.05, 0.06)));
-  d = min(d, segDist(q, b3, b3 + s * vec2(-0.04, 0.05)));
-  d = min(d, segDist(q, b3, b3 + s * vec2(0.03, 0.04)));
-  d = min(d, segDist(q, o + s * vec2(-0.005, 0.02), o + s * vec2(0.04, 0.04)));
-  return d - 0.005;
-}
-// Stag facing +x, feet at y = 0, about 0.5 tall with antlers.
-float stag(vec2 q, float step) {
-  q.y -= 0.004 * sin(TAU * 2.0 * step);
-  vec2 bq = (q - vec2(0.0, 0.25)) / vec2(0.15, 0.06);
-  float d = (length(bq) - 1.0) * 0.06;
-  d = smin(d, length(q - vec2(-0.1, 0.25)) - 0.068, 0.04);
-  d = smin(d, length(q - vec2(0.1, 0.26)) - 0.07, 0.04);
-  d = smin(d, segDist(q, vec2(0.12, 0.28), vec2(0.19, 0.39)) - 0.032, 0.03);
-  d = smin(d, segDist(q, vec2(0.19, 0.4), vec2(0.27, 0.37)) - 0.022, 0.02);
-  d = min(d, segDist(q, vec2(0.19, 0.42), vec2(0.165, 0.46)) - 0.008);
-  d = min(d, segDist(q, vec2(-0.15, 0.28), vec2(-0.17, 0.25)) - 0.01);
-  d = min(d, leg(q, vec2(-0.11, 0.22), step, 0.22));
-  d = min(d, leg(q, vec2(-0.08, 0.22), step + 0.5, 0.22));
-  d = min(d, leg(q, vec2(0.1, 0.22), step + 0.5, 0.22));
-  d = min(d, leg(q, vec2(0.13, 0.22), step, 0.22));
-  d = min(d, antler(q, vec2(0.2, 0.43), 1.0));
-  d = min(d, antler(q, vec2(0.18, 0.43), 0.9));
-  return d;
-}
-vec3 forest(vec2 p, vec2 sp, float scroll, float stepPh, float glowAmt, vec3 holy, vec3 tint, vec3 fogCol) {
+#define SG_TEX iChannel1
+#define SG_RES iChannelResolution[1].xy
+${STAG_SPRITE}vec3 forest(vec2 p, vec2 sp, float scroll, float stepPh, float glowAmt, vec3 holy, vec3 tint, vec3 fogCol) {
   vec3 col = fogCol * (0.6 + 0.6 * smoothstep(0.5, -0.1, p.y));
   float density = mix(2.5, 6.0, uParams[0]);
   for (int k = 3; k >= 0; k--) {
@@ -264,20 +275,25 @@ void mainImage(out vec4 outColor, in vec2 fragCoord) {
   float shaft = exp(-sq((pr.x - sp.x - 0.04 - 0.15 * (pr.y - ground)) * 7.0)) * smoothstep(ground, 0.5, pr.y);
   col += holy * shaft * 0.18 * (0.6 + 0.4 * uBeat + 0.6 * uAnticipation);
 
-  // The stag.
-  float d = stag(qr, stepPh) * size;
-  float inside = smoothstep(0.003, -0.003, d);
+  // The stag: a white hart made of light, overexposed like a photograph of
+  // something too bright, a faint current moving under its coat; it lights the
+  // mist round it and the water at its feet.
+  StagHit sh = sgStag(qr / 0.5, stepPh);
+  float d = sh.dist * 0.5 * size;
+  float inside = sh.cover;
   vec2 fq = qr * vec2(6.0, 4.0) + vec2(-t * 3.0, t * 2.0);
   float flow = fbm3(fq + fbm3(fq * 0.7 + 3.0));
-  vec3 body = holy * (0.15 + 0.7 * flow * flow) + mix(tint, uPalette[2], 0.5) * 0.35 * (1.0 - flow);
-  col = mix(col, col * 0.5 + body * glowAmt, inside * 0.9);
-  col += holy * exp(-abs(d) * 380.0) * 1.6 * glowAmt;
-  col += mix(holy, tint, 0.3) * exp(-max(d, 0.0) * 22.0) * 0.35 * glowAmt;
-  col += tint * exp(-max(d, 0.0) * 6.0) * 0.12 * glowAmt;
+  vec3 white = holy * glowAmt * (0.9 + 0.2 * uBeat);
+  vec3 cool = mix(tint, uPalette[2], 0.4) * 0.6 * glowAmt;
+  vec3 body = sgLight(sh, qr / 0.5, white, cool) * (0.85 + 0.3 * flow);
+  col = mix(col, body, inside);
+  col += white * (0.3 * exp(-d * 250.0) + 0.25 * exp(-d * 35.0)) * sh.halo * (1.0 - inside);
+  col += mix(white, cool, 0.4) * 0.12 * exp(-length((pr - sp - vec2(0.0, 0.18)) * vec2(1.4, 2.2)) * 4.0);
+  col += white * 0.25 * exp(-sq((pr.x - sp.x) * 4.0)) * exp(-abs(pr.y - ground) * 40.0);
 
   // Motes shed from the outline, drifting up.
-  float mote = motes(pr * 30.0 + vec2(0.0, -uSceneTime * 0.5 - 0.8 * uFlow), 0.12 + 0.5 * uParams[2], 300.0);
-  col += holy * mote * (exp(-max(d, 0.0) * 12.0) * 3.0 + 0.012) * (0.7 + 1.5 * uAir);
+  float mote = motes(pr * 30.0 + vec2(0.0, -uSceneTime * 0.5 - 0.8 * uFlow), 0.08 + 0.4 * uParams[2], 300.0);
+  col += holy * mote * (exp(-max(d, 0.0) * 12.0) * 2.0 * sh.halo + 0.01) * (0.7 + 1.5 * uAir);
 
   if (refl > 0.5) {
     float wd = ground - p.y;
@@ -857,6 +873,8 @@ interface DepthscapeOptions {
   matte?: boolean;
   /** Default of the Drift slider: how far the camera moves (shots, orbit). */
   drift?: number;
+  /** A data image the actor reads, bound to iChannel0; not with beams or a matte. */
+  actorImage?: SceneImage;
 }
 
 /** One Depthscape per prepared photograph (tools/landscapes/prepare.py). */
@@ -867,7 +885,7 @@ function depthscape(
   light: [number, number, number],
   tint: [number, number, number],
   laser: [number, number, number],
-  { beams, actor, tags, lasers, matte, drift }: DepthscapeOptions = {},
+  { beams, actor, tags, lasers, matte, drift, actorImage }: DepthscapeOptions = {},
   photoId = id,
 ): SceneSpec {
   const v = (a: number[]) => `vec3(${a.map((x) => x.toFixed(3)).join(', ')})`;
@@ -887,7 +905,7 @@ function depthscape(
       photo,
       { url: `landscapes/${photoId}-depth.png`, encoding: 'depth16' },
       `landscapes/${photoId}-plate.jpg`,
-      ...(beams !== undefined ? [`landscapes/${photoId}-beams.jpg`] : matte === true ? [{ url: `landscapes/${photoId}-matte.png`, encoding: 'linear' as const }] : []),
+      ...(beams !== undefined ? [`landscapes/${photoId}-beams.jpg`] : matte === true ? [{ url: `landscapes/${photoId}-matte.png`, encoding: 'linear' as const }] : actorImage !== undefined ? [actorImage] : []),
     ],
     source: `#define LIGHT ${v(light)}\n#define TINT ${v(tint)}\n#define LASER ${v(laser)}\n#define BEAMS ${(beams ?? -1).toFixed(3)}\n${shader}`,
   };
@@ -1038,8 +1056,55 @@ void actor(vec2 base, vec2 uv, inout vec3 col, inout float near) {
   col += ember * spark * 1.4 * heat * (0.6 + 0.8 * uAir) * layerCover(0.7, near);
 }`;
 
+/**
+ * Moon Forest: now and then a white hart made of light walks across the misted
+ * clearing, always left to right, lighting the mist and the floor round it,
+ * behind the near bushes and trunks by the photo's depth. A crossing
+ * may start at each MS_CYCLE-beat line with chance MS_CHANCE; its legs step on
+ * the beat (one stride per two beats). The Light slider scales its glow.
+ */
+const MOON_STAG = `#define SG_TEX iChannel0
+#define SG_RES iChannelResolution[0].xy
+${STAG_SPRITE}
+// The clearing floor: its depth (1 nearest) and height in picture coordinates.
+const float MS_Z = 0.4;
+const float MS_GROUND = -0.13;
+const float MS_TALL = 0.17;
+// Beats between chances, the chance, and the beats a crossing takes, edge to edge.
+const float MS_CYCLE = 128.0;
+const float MS_CHANCE = 0.3;
+const float MS_WALK = 56.0;
+const float MS_EDGE = 1.05;
+void actor(vec2 base, vec2 uv, inout vec3 col, inout float near) {
+  float cycle = floor(uBeatTime / MS_CYCLE);
+  float w = (uBeatTime - cycle * MS_CYCLE) / MS_WALK;
+  if (w > 1.0 || hash11(cycle * 7.31 + floor(uCam.x * 61.0)) > MS_CHANCE) return;
+  float amt = mix(0.4, 1.6, uParams[2]);
+  vec3 holy = mix(vec3(0.9, 0.95, 1.0), uPalette[3], 0.2);
+  float x = mix(-MS_EDGE, MS_EDGE, w);
+  vec2 p = layerP(base, MS_Z);
+  vec2 q = (p - vec2(x, MS_GROUND)) / MS_TALL;
+  if (abs(q.x) > 1.6 || q.y < -0.3 || q.y > 1.3) return;
+  float show = layerCover(MS_Z, near);
+  StagHit sh = sgStag(q, uBeatTime * 0.5);
+  vec3 white = holy * amt * (1.4 + 0.3 * uBeat);
+  vec3 cool = mix(TINT, uPalette[2], 0.3) * 0.6 * amt;
+  vec2 fq = q * vec2(5.0, 3.0) + vec2(-uSceneTime * 0.15, uSceneTime * 0.1);
+  vec3 body = sgLight(sh, q, white, cool) * (0.85 + 0.3 * fbm3(fq + fbm3(fq * 0.7 + 3.0)));
+  col = mix(col, body, sh.cover * show);
+  float d = sh.dist * MS_TALL;
+  vec3 spill = white * (0.3 * exp(-d * 600.0) + 0.25 * exp(-d * 90.0)) * sh.halo * (1.0 - sh.cover);
+  // The mist round it and the floor at its feet take its light.
+  spill += mix(white, cool, 0.4) * 0.1 * exp(-length((q - vec2(0.0, 0.5)) * vec2(0.7, 1.1)) * 1.6);
+  spill += white * 0.2 * exp(-sq(q.x * 0.8)) * exp(-abs(q.y) * 7.0) * step(q.y, 0.15);
+  col += spill * show;
+  float mote = motes(p * 60.0 + vec2(0.0, -uSceneTime * 0.4), 0.1 + 0.3 * uAir, 300.0);
+  col += holy * mote * exp(-d * 15.0) * sh.halo * 2.0 * amt * show;
+  near = mix(near, max(near, MS_Z), sh.cover * show);
+}`;
+
 export const DEPTHSCAPE_SCENES: SceneSpec[] = [
-  depthscape('forest-moon', 'Moon Forest', [0.53, 0.55, 0.12], [0.8, 0.9, 1.0], [0.62, 0.82, 1.0]),
+  depthscape('forest-moon', 'Moon Forest', [0.53, 0.55, 0.12], [0.8, 0.9, 1.0], [0.62, 0.82, 1.0], { actor: MOON_STAG, actorImage: STAG_IMAGE }),
   depthscape('rainbow-stag', 'Rainbow Stag', [0.52, 0.5, 0.42], [0.75, 0.45, 1.0], [0.95, 0.25, 1.0]),
   depthscape('barren', 'Barren Rainbow', [0.52, 0.74, 0.04], [1.0, 0.92, 0.8], [-1, 0, 0]),
   depthscape('megalodon', 'Beached Megalodon', [0.74, 0.97, 0.03], [0.45, 1.0, 0.6], [0.25, 1.0, 0.35], { beams: 0.7 }),
@@ -1067,6 +1132,7 @@ export const INNER_SCENES: SceneSpec[] = [
     feedback: false,
     enabled: true,
     params: [param('Forest', 0.5), param('Glow', 0.5), param('Motes', 0.5)],
+    images: [STAG_IMAGE],
     source: STAG,
   },
   {

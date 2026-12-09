@@ -1,6 +1,7 @@
 /** Fossil Record scenes: things that went extinct, played loud. */
 
 import type { SceneSpec } from '../engine/showState';
+import { DINO_SCENES } from './dino';
 import { COMMON, param } from './lib';
 
 const SHAPES = `
@@ -437,4 +438,5 @@ export const FOSSIL_SCENES: SceneSpec[] = [
     params: [param('Stars', 0.5), param('Flames', 0.5), param('Counter', 0.4)],
     source: HOMEPAGE,
   },
+  ...DINO_SCENES,
 ];

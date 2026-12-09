@@ -99,6 +99,8 @@ export interface FrameState {
   mix: number;
   /** Transition effect id while slot B runs (`TRANSITIONS` in core); '' otherwise. */
   fx: string;
+  /** Length of the running transition in beats (0 without one or without a grid). */
+  xfadeBeats: number;
   beatPhase: number;
   barPhase: number;
   beat: number;
@@ -315,6 +317,7 @@ export class ShowState {
       slotB: null,
       mix: 1,
       fx: '',
+      xfadeBeats: 0,
       beatPhase: 0,
       barPhase: 0,
       beat: 0,
@@ -609,6 +612,7 @@ export class ShowState {
     o.section = this.sectionTime;
     o.kickPulse = this.kickPulse;
     o.period = period;
+    o.xfadeBeats = this.slotB && period > 0 ? this.xfadeDur / period : 0;
     o.meter = meter;
     o.strobeHz = strobeHz;
     o.lastSting = this.lastSting;

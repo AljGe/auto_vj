@@ -701,6 +701,21 @@ describe('ShowDirector phrases and scenes', () => {
     expect(msg.cue).toMatchObject({ kind: 'cut', transition: 'xfade', fx: 'cube', xfadeMs: 2 * PERIOD * 1000 });
   });
 
+  it('stretches a transition to its minBeats, fired by hand or on a phrase cut', () => {
+    const rig = new Rig({
+      scenes: SCENES.map((s) => ({ ...s, styles: ['fossil-record'] })),
+      settings: { styleSet: 'fossil-record', cutRate: 2, transitionsOff: TRANSITIONS.filter((t) => t.id !== 'chomp').map((t) => t.id) },
+    });
+    rig.bars(40);
+    const chomps = ofKind(rig.cues, 'cut').filter((c) => c.fx === 'chomp');
+    expect(chomps.length).toBeGreaterThan(0);
+    for (const c of chomps) expect(c.xfadeMs).toBeCloseTo(4 * PERIOD * 1000, 3);
+    const [msg] = rig.director.transitionNow('chomp', 1, 100);
+    expect(msg.cue).toMatchObject({ fx: 'chomp' });
+    expect((msg.cue as { xfadeMs: number }).xfadeMs).toBeCloseTo(4 * PERIOD * 1000, 3);
+    expect((rig.director.transitionNow('chomp', 8, 100)[0].cue as { xfadeMs: number }).xfadeMs).toBeCloseTo(8 * PERIOD * 1000, 3);
+  });
+
   it('re-anchors the phrase at the drop and cuts PEAK every 4 bars from it', () => {
     const rig = new Rig({
       scenes: [...SCENES, { id: 'pk1', tags: ['PEAK'] }, { id: 'pk2', tags: ['PEAK'] }, { id: 'pk3', tags: ['PEAK'] }],
@@ -1348,7 +1363,7 @@ describe('transition kits', () => {
       'aero-wipe', 'alegria-wipe', 'blinds', 'cube', 'flip', 'glitch', 'ink-bloom', 'iris', 'pixelate', 'shatter', 'slices', 'whip', 'wipe', 'zoom',
     ]);
     expect(pool('GROOVE', true, 'bloom')).toEqual(['iris', 'wipe', 'zoom']);
-    expect(pool('GROOVE', true, 'fossil-record')).toEqual(['checker', 'crt-off', 'heart-wipe', 'iris', 'jelly', 'meteor', 'newspaper', 'star-wipe', 'wipe']);
+    expect(pool('GROOVE', true, 'fossil-record')).toEqual(['checker', 'chomp', 'claw-tear', 'crt-off', 'egg-hatch', 'heart-wipe', 'iris', 'jelly', 'meteor', 'newspaper', 'star-wipe', 'wipe']);
     expect(pool('GROOVE', true, 'warehouse')).toEqual(['glitch', 'iris', 'pixelate', 'shatter', 'slices', 'whip', 'wipe', 'zoom']);
     expect(pool('AMBIENT', false, 'light-lab')).toEqual(['dissolve', 'kaleido', 'ripple', 'swirl']);
     expect(pool('GROOVE', false, 'bloom', 'light')).toEqual(['dissolve', 'iris', 'swirl', 'wipe']);

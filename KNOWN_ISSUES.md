@@ -28,6 +28,46 @@ devices in Chromium.
   were not measured. `fracture` and `blocks`
   brighten a large part of the frame on every kick; this is outside the strobe cap and
   was not measured against a flash-safety limit.
+- `glass-rex` (scene) and `chomp` (transition) raymarch a T-rex head. They were judged on
+  stills at 480x270 driven by synthetic beat times, not in motion or against real audio. On
+  lavapipe `glass-rex` measured 28-160 ms a frame at 480x270 (very noisy between runs; the
+  head fills much of the frame) and `chomp` 8-9 ms at 640x360, the most expensive transition.
+  Expect `glass-rex` to need render scale 0.75 or lower on integrated graphics. `chomp` times
+  its bites from `uSpan` (transition length in beats, new in `FrameState.xfadeBeats`) and
+  assumes the cut starts on a beat; with an unknown span it assumes one bar. The glass cracks,
+  shards and the white impact flash on each bite brighten small areas on every beat and were
+  not measured against a flash-safety limit.
+- `chomp`, `egg-hatch`, `iris-peek` and `claw-tear` carry `minBeats: 4`, so a phrase punch
+  cut through one of them lasts a bar instead of a beat and the next scene lands three beats
+  later than with the other punch transitions. Not tried on real audio.
+- `egg-hatch`, `iris-peek` and `claw-tear` (transitions) were judged on stills at 512x288
+  with `uSpan` 4 and 1 and two seeds, not in motion, on real scenes or against real audio.
+  On lavapipe they measured 0.5, 1.4-1.6 and 1.2-1.5 ms a frame at 640x360 in the transitions
+  e2e. `iris-peek` and `egg-hatch` raymarch the rex head for part of their length (not in that
+  mid-point timing) and will cost about as much as `chomp` there. Like `chomp` they time their
+  beats from `uSpan` and assume the cut starts on a beat. `iris-peek` goes fully black for part
+  of a beat before the rex bursts through; the slash flashes of `claw-tear` were not measured
+  against a flash-safety limit.
+- The rex head is a baked 60x84x120 distance volume (CC0 Quaternius T-rex). It loads as an
+  image, so `glass-rex` and the rex transitions draw no head until it has loaded (about
+  220 kB). The jaw is cut from the head along a measured mouth line and hinges as one
+  piece; the flat cut at the back of the lower jaw shows when the mouth opens wide. The
+  transitions e2e binds no image, so it checks those transitions without the head; the
+  head was checked on stills from a scratch harness and in the HUD preview on lavapipe,
+  where frames with the head on screen took 12-23 ms at 512x288 (noisy). Not measured on
+  a GPU.
+- The stag (`lumen-stag`, and `forest-moon`, where it now and then crosses the clearing)
+  is a baked side-view sprite: it can only be seen side on and its legs blend between 16
+  frames, so fast tempos show some ghosting. Its stride is not matched to how far it
+  moves, so the feet slide a little. Its aura ends 0.12 cell heights from the outline and
+  is cut at the feet. Its glow is shaded from the sprite's normals (brighter on the back
+  and the outline, dimmer underneath and on the far legs); there is no self-shadowing. No stag is drawn until the sheet has loaded.
+  In `forest-moon` it crosses left to right only, in 56 beats, starting on a 128-beat
+  line with a 30 % chance re-rolled each time the scene comes up (by its camera seed), so
+  a set may show it never or a few times; the hash is uneven over short runs (one seed
+  goes 11 cycles, about 23 minutes at 124 BPM, without a crossing). It walks on a flat
+  line at one depth measured from the depth map (0.4); camera moves were not checked for
+  it floating or sinking. Judged on 960x540 stills on lavapipe, not on a GPU or in motion.
 - `KHR_parallel_shader_compile`: exercised only with a faked extension. Without the
   extension a cut to a scene that is not yet compiled still blocks.
 - Fullscreen on a second display, the blocked-pop-up path, browsers other than

@@ -57,7 +57,7 @@ import type { BeatFeatures } from '../features/structure';
 import { DEFAULT_DIRECTOR_CONFIG, type DirectorConfig } from './defaults';
 import { modFor, mulberry32, paletteFor } from './palettes';
 import { STYLE_ALL, STYLE_AUTO, STYLE_DUALITY, styleBars, styleOrder, tintPalette, worldFor, worldOf } from './styles';
-import { TRANSITION_DEFAULT, crossingFx, transitionPool } from './transitions';
+import { TRANSITION_DEFAULT, crossingFx, transitionById, transitionPool } from './transitions';
 import type {
   Cue,
   CueMsg,
@@ -612,9 +612,14 @@ export class ShowDirector {
    */
   transitionNow(fx: string, beats: number, now: number): CueMsg[] {
     this.pendingCut = null;
-    const ms = Math.max(0.25, beats) * this.period * 1000;
+    const ms = this.fxMs(fx, Math.max(0.25, beats) * this.period * 1000);
     const sceneId = this.choose(this.stateValue);
     return sceneId === '' ? [] : [this.cutMsg(sceneId, 'xfade', ms, now, fx)];
+  }
+
+  /** A transition's length, stretched to its `minBeats`. */
+  private fxMs(fx: string, ms: number): number {
+    return Math.max(ms, (transitionById(fx)?.minBeats ?? 0) * this.period * 1000);
   }
 
   /** A manual hard cut to one scene; it replaces any queued cut. */
@@ -1087,7 +1092,7 @@ export class ShowDirector {
     } else if (s === 'COOLDOWN' || restyle) {
       const fx = this.pickFx(s, false);
       cues.push(fx ? this.cutMsg(sceneId, 'xfade', barMs, at, fx) : this.cutMsg(sceneId, 'hard', 0, at));
-    } else if (punch) cues.push(this.cutMsg(sceneId, 'xfade', this.period * 1000, at, punch));
+    } else if (punch) cues.push(this.cutMsg(sceneId, 'xfade', this.fxMs(punch, this.period * 1000), at, punch));
     else cues.push(this.cutMsg(sceneId, 'hard', 0, at));
     if (s === 'PEAK' && this.settings.intensity >= 0.5) this.flash(0.5, at, cues);
     this.hue = (this.hue + 0.137 + 0.1 * this.rand()) % 1;

@@ -19,6 +19,8 @@ export interface TransitionDef {
   crossing?: World;
   /** Style sets the director may pick this in; omit for every set. */
   styles?: string[];
+  /** Shortest length in beats, however it is fired: gags that need their beats to read. */
+  minBeats?: number;
 }
 
 /** The plain crossfade; also what a cut without `fx` (or with an unknown one) shows. */
@@ -58,6 +60,10 @@ export const TRANSITIONS: readonly TransitionDef[] = [
   { id: 'meteor', name: 'Meteor', family: 'donk', smooth: true, punch: true, states: ['GROOVE', 'BUILDUP', 'PEAK'], worlds: ['light'], styles: ['fossil-record'] },
   { id: 'hypno', name: 'Hypno spiral', family: 'donk', smooth: true, punch: false, states: ['AMBIENT', 'GROOVE', 'BUILDUP'], worlds: ['light'], styles: ['fossil-record'] },
   { id: 'jelly', name: 'Jelly', family: 'donk', smooth: false, punch: true, states: ['GROOVE', 'PEAK'], worlds: ['light'], styles: ['fossil-record'] },
+  { id: 'chomp', name: 'Rex chomp', family: 'donk', smooth: true, punch: true, states: ['GROOVE', 'BUILDUP', 'DROP', 'PEAK'], worlds: ['light'], styles: ['fossil-record'], minBeats: 4 },
+  { id: 'egg-hatch', name: 'Egg hatch', family: 'donk', smooth: true, punch: true, states: ['GROOVE', 'BUILDUP', 'PEAK'], worlds: ['light'], styles: ['fossil-record'], minBeats: 4 },
+  { id: 'iris-peek', name: 'Iris peek', family: 'donk', smooth: true, punch: false, states: ['GROOVE', 'BUILDUP', 'DROP', 'PEAK'], worlds: ['light'], styles: ['fossil-record'], minBeats: 4 },
+  { id: 'claw-tear', name: 'Claw tear', family: 'donk', smooth: true, punch: true, states: ['GROOVE', 'BUILDUP', 'DROP', 'PEAK'], worlds: ['light'], styles: ['fossil-record'], minBeats: 4 },
   // Duality crossings: the glass of the light side breaks and drains away to the dark; the dark side blows out to white and resolves into the light.
   { id: 'glass-drain', name: 'Glass shatter', family: 'modern', smooth: true, punch: false, states: ['AMBIENT', 'COOLDOWN'], worlds: ['dark'], crossing: 'dark' },
   { id: 'blowout', name: 'Exposure blowout', family: 'modern', smooth: true, punch: true, states: ['DROP', 'GROOVE', 'PEAK'], worlds: ['light'], crossing: 'light' },
