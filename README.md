@@ -195,9 +195,9 @@ accent) every 500 ms and sends them to the bridge, so the bar matches what is on
 the director's palette is the fallback when the output window is closed or has not
 sampled yet. The stops become the wash, chase and kick colours, crossfaded over one bar;
 the scene's style set picks the motion (warehouse bars, light-lab waves,
-extinct sparkles, inner-landscape orbits, fossil-record confetti, a stable family for
-imported scenes); and each cut's transition effect leaves a short marker (a wipe, a
-glitch flicker or a flash). On top of that it keeps the beat chase, centre-out kick
+extinct and bloom sparkles, inner-landscape orbits, fossil-record confetti, a stable
+family for imported scenes); and each cut's transition effect leaves a short marker (a
+wipe, a glitch flicker or a flash). On top of that it keeps the beat chase, centre-out kick
 pulse, snare accents, downbeat flash, tension warming and the strobe, blackout, flash
 and sting cues. The WLED card's Device brightness sets the device's master brightness
 through its JSON API; the Sync section's WLED dimmer scales the show on top of it, so
@@ -294,12 +294,21 @@ Every crossfade runs through a transition effect: modern VJ ones (dissolve, luma
 film burn, ripple, swirl, kaleidoscope, glitch, whip pan, zoom punch, slices, pixelate,
 iris, light wipe), classic slideware ones (cube, flip, doors, page curl, crumpled
 paper, shatter, blinds, checkerboard), **Extinct Futures** wipes (Aero water wipe,
-Vectorhearts ink, Alegria arm, auto-picked in Extinct Futures) and extinct novelty ones,
-the **Donk** family (star wipe, heart wipe, newspaper spin, tube off, dial-up, goo,
-meteor, hypno spiral, jelly), which the director scopes to **Fossil Record** (or uses if
-all other transitions are switched off). The director picks smooth ones for its bar-long
-three. With **Beat transitions on phrase cuts** on (the default), groove and peak phrase
-hard. In the Transitions card, click a name to cut to the next scene through it now,
+Vectorhearts ink, Alegria arm) and extinct novelty ones, the **Donk** family (star wipe,
+heart wipe, newspaper spin, tube off, dial-up, goo, meteor, hypno spiral, jelly). Each
+effect names the sets the director may pick it in, and the Transitions card prints that
+next to the name: dissolve, iris and light wipe in every set; luma fade and film burn in
+Inner Landscape; ripple and swirl in Inner Landscape and Bloom; kaleidoscope and zoom
+punch in Extinct Futures, Bloom and Warehouse; glitch, whip pan, slices, pixelate and
+shatter in Extinct Futures and Warehouse; cube, flip, doors and blinds in Extinct
+Futures; page curl, crumpled paper and checkerboard in Fossil Record; the Extinct
+Futures wipes in Extinct Futures; the Donk family in Fossil Record. A set whose whole
+kit of a pace is switched off falls back to every effect of that pace, so unticking all
+the non-Donk punch effects still lets Donk run outside Fossil Record. **All** and
+imported scenes draw the modern and classic families. The director picks smooth ones for
+its bar-long cuts and punchy ones for phrase cuts; with **Beat transitions on phrase
+cuts** on (the default), groove and peak phrase cuts take a one-beat effect. In the
+Transitions card, click a name to cut to the next scene through it now,
 over the **Fire length**, and untick it to keep the director from picking it; **all** and
 **none** under a family name do that for the whole family.
 
@@ -324,10 +333,11 @@ in the list instead of silently rendering black.
 
 Twenty-six built-in scenes cover ambient drift, grooves, builds, drops and peaks, from 2D
 feedback and flow fields to raymarched tunnels, column fields and mirror surfaces, plus
-seven style pieces (`mercury`, `hyperbloom`, `acid-wave`, `y2k`, `aero`, `vectorhearts`,
-`pixel-plaza`) and three night landscapes (`portal`, `lumen-stag`, `omen`). Feedback scenes
-read their own previous frame through `iChannel0`. Slider values persist per scene; a slider
-that was renamed or moved by an update starts from its new default.
+ten style pieces (`mercury`, `hyperbloom`, `superbloom`, `bloom-3d`, `bloom-chain`,
+`acid-wave`, `y2k`, `aero`, `vectorhearts`, `pixel-plaza`) and three night landscapes
+(`portal`, `lumen-stag`, `omen`). Feedback scenes read their own previous frame through
+`iChannel0`. Slider values persist per scene; a slider that was renamed or moved by an
+update starts from its new default.
 
 ### Style sets
 
@@ -338,10 +348,16 @@ from the current set and pulls the palette towards the set's own colours.
 | Set | Scenes | Look |
 |---|---|---|
 | Inner Landscape | `portal`, `lumen-stag`, `omen`, `deep`, and the depthscapes `forest-moon`, `rainbow-stag`, `barren`, `megalodon`, `fallen-rex`, `suburb-portal`, `ridge-omen` | biospiritual night photography: a radiant opening in the clouds over a suburban treeline, a stag made of light, a forest fire under meteors; still photographs turned into slow 2.5D shots |
-| Extinct Futures | `aero`, `vectorhearts`, `pixel-plaza`, `y2k`, `hyperbloom`, `mercury`, `plasma`, `acid-wave`, `horizon`, `optik` | Frutiger Aero (with caustic water and 2007-style equalizer bars), Vectorhearts / Metro Grunge silhouette dancer, Pixel Plaza (2000s Flash isometric club/icy plaza with BPM-dancing pixel avatars and melody speech bubbles), Y2K chrome, hyperbloom, acid house, outrun, op-art |
+| Extinct Futures | `aero`, `vectorhearts`, `pixel-plaza`, `y2k`, `mercury`, `plasma`, `acid-wave`, `horizon`, `optik` | Frutiger Aero (with caustic water and 2007-style equalizer bars), Vectorhearts / Metro Grunge silhouette dancer, Pixel Plaza (2000s Flash isometric club/icy plaza with BPM-dancing pixel avatars and melody speech bubbles), Y2K chrome, mercury, acid house, outrun, op-art |
+| Bloom | `hyperbloom`, `superbloom`, `bloom-3d`, `bloom-chain`, `riser-rings` | iridescent bloom, rounded 3D flowers with hypnotic gradients, one chain of interlocking oval links draped across a dark studio in flowing palette colour, glowing rings; blue, aqua and green with a pink accent |
 | Fossil Record | `meteor-season`, `memphis`, `homepage` | dinosaurs under a meteor shower, Memphis confetti, a Web 1.0 page with a beat hit counter |
-| Light Lab | `nebula`, `kaleido-feedback`, `ink-flow`, `optik`, `deep`, `ridgeline`, `plasma`, `burst-particles` | abstract; director palette untouched |
-| Warehouse | `tunnel`, `corridor`, `laser-fans`, `fracture`, `starfield-warp`, `riser-rings`, `burst-particles`, `blocks`, `ridgeline` | club geometry in red, amber and UV |
+| Light Lab | `nebula`, `kaleido-feedback`, `ink-flow`, `ridgeline`, `burst-particles` | abstract; director palette untouched. Every scene in it ships switched off |
+| Warehouse | `tunnel`, `laser-fans`, `fracture`, `blocks`, `riser-rings` | club geometry in red, amber and UV |
+
+Nine scenes ship switched off: `nebula`, `kaleido-feedback`, `ink-flow`, `ridgeline`,
+`starfield-warp`, `burst-particles` and `corridor` (the generic first-generation ones),
+plus `portal` and `omen` (replaced by the depthscapes). They stay in the code and in the
+Scenes card, and switching one back on restores its set.
 
 **Depthscapes** are photographs with a depth map (`apps/web/public/landscapes/`), drawn by
 one shared shader in `scenes/inner.ts`: layered parallax from a camera that drifts
@@ -402,8 +418,8 @@ without the foreground. The plate's depth still comes from `plate.py`'s far-side
 
 **Style** in the Show card: **Duality** (the default) swings between the two sides of
 the Extinct show with the music. Breakdowns and cooldowns are the **dark side** (Inner
-Landscape); grooves, drops and peaks the **light side** (Extinct Futures and Fossil
-Record, taking turns on each return). A build stays on the side it began on, so a build
+Landscape); grooves, drops and peaks the **light side** (Extinct Futures, Bloom and
+Fossil Record, taking turns on each return). A build stays on the side it began on, so a build
 out of a breakdown rises in the dark and its drop snaps to the light. On the dark side the
 director only uses slow transitions (dissolve, luma, film burn, ripple, swirl, iris, light
 wipe); on the light side it uses everything else plus dissolve, iris and light wipe.

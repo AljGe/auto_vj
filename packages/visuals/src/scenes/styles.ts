@@ -92,7 +92,9 @@ void mainImage(out vec4 outColor, in vec2 fragCoord) {
 /**
  * Hyperbloom: soft glowing flowers over a grainy aura gradient, written far
  * into HDR so the bloom pass floods the frame. Each flower flares once every
- * four beats; sparkles twinkle on top. Params: size, glow, sparkle.
+ * four beats; colour bands spiral over the petals, flowing outward or inward
+ * and looping through the palette; sparkles twinkle on top. Params: size,
+ * glow, sparkle.
  */
 const HYPERBLOOM = `${COMMON}
 float petals(vec2 d, float n, float open, float spin, float wob) {
@@ -112,6 +114,8 @@ void mainImage(out vec4 outColor, in vec2 fragCoord) {
 
   float size = mix(0.8, 1.9, uParams[0]);
   float glow = mix(0.6, 2.0, uParams[1]);
+  // Colour-band flow: tempo-locked, energy-driven, with a kick pump.
+  float flow = uBeatTime * 0.18 + uFlow * 0.25 + uKickPulse * 0.12;
   for (int i = 0; i < 7; i++) {
     float fi = float(i);
     vec2 h = hash22(vec2(fi * 3.1, floor(uCam.z * 91.0)));
@@ -133,10 +137,17 @@ void mainImage(out vec4 outColor, in vec2 fragCoord) {
     float rim = exp(-(f - 0.86) * (f - 0.86) * 30.0);
     float inner = exp(-(g - 0.86) * (g - 0.86) * 24.0) + 0.6 * exp(-g * g * 1.5);
     float core = exp(-dot(d, d) / (radius * radius * 0.035));
-    vec3 tone = rich(pal(fi * 0.19 + 0.3), 0.75);
-    vec3 tone2 = rich(pal(fi * 0.19 + 0.55), 0.75);
+    // A palette spiral over the petals: even flowers flow outward, odd inward.
+    float ang = atan(d.y, d.x);
+    float dir = mod(fi, 2.0) * 2.0 - 1.0;
+    float band = f * 1.3 + ang / TAU * 1.6 - flow * dir + fi * 0.19;
+    float band2 = g * 1.1 + ang / TAU * 1.6 - flow * dir + fi * 0.19;
+    vec3 tone = rich(pal(band + 0.3), 1.5);
+    tone *= 0.55 / max(luma(tone), 0.05);
+    vec3 tone2 = rich(pal(band2 + 0.55), 1.5);
+    tone2 *= 0.55 / max(luma(tone2), 0.05);
     col += glow * (tone * (0.45 * body + 0.9 * rim) + tone2 * 0.6 * inner) * (0.55 + 0.9 * flare);
-    col += glow * mix(tone, vec3(1.0), 0.45) * core * (0.7 + 1.2 * flare);
+    col += glow * mix(tone, vec3(1.0), 0.3) * core * (0.7 + 1.2 * flare);
   }
 
   float sparkle = uParams[2];
@@ -159,20 +170,24 @@ void mainImage(out vec4 outColor, in vec2 fragCoord) {
  * Superbloom: a field of glowing blossoms run through a lens chain: optics
  * compensation (radial barrel warp), a per-channel chromatic offset, a
  * screen-space edge pass that inks the petal rims, a luminance-driven Colorama
- * ramp, a wide deep glow, an S-curve and film grain. Params: size, optics,
- * edges, glow.
+ * ramp with colour bands spiralling over the petals, a wide deep glow, an
+ * S-curve and film grain. Params: size, optics, edges, glow.
  */
 const SUPERBLOOM = `${COMMON}
-// One blossom: body, petal rim and core, as a smooth field.
-float blossom(vec2 p, vec2 c, float r, float petals, float spin, float open, float wob) {
+// One blossom: an opaque petal body with a bright rim and core; y is the
+// normalised petal distance and z the geometric angle, for the colour bands.
+vec3 blossom(vec2 p, vec2 c, float r, float petals, float spin, float open, float wob) {
   vec2 d = p - c;
-  float a = atan(d.y, d.x) + spin + 0.12 * sin(length(d) * 14.0 - wob);
+  float ang = atan(d.y, d.x);
+  float a = ang + spin + 0.12 * sin(length(d) * 14.0 - wob);
   float shape = 0.45 + 0.55 * pow(max(abs(cos(a * petals * 0.5)), 1e-6), mix(1.6, 0.5, open));
   float f = length(d) / (r * shape);
-  float body = exp(-f * f * 1.6);
-  float rim = exp(-(f - 0.92) * (f - 0.92) * 40.0);
+  // A hard edge at f = 1 keeps the petals solid; the rim and core are bright
+  // lines that give the flower its definition.
+  float body = 1.0 - smoothstep(0.94, 1.0, f);
+  float rim = exp(-(f - 0.96) * (f - 0.96) * 200.0);
   float core = exp(-dot(d, d) / (r * r * 0.05));
-  return body * 0.35 + rim * 0.85 + core * 1.1;
+  return vec3(body + rim * 0.9 + core * 0.8, f, ang);
 }
 // Flower i of the field: a jittered position inside the frame, a size and a
 // hue seed. The same layout feeds the sharp field and the aura.
@@ -195,14 +210,22 @@ vec4 flower(int i, float t, float size) {
   return vec4(c, r, h2.x);
 }
 // The sharp field is the max of the blossoms, so overlapping flowers stay
-// distinct; y carries the winning flower's hue seed for the colour ramp.
-vec2 bloomField(vec2 p, float t, float size) {
-  vec2 s = vec2(0.0);
+// distinct; y carries the winning flower's hue seed, z its colour-band phase
+// and w its petal distance for the ramp.
+vec4 bloomField(vec2 p, float t, float size) {
+  vec4 s = vec4(0.0);
+  // Colour-band flow: tempo-locked, energy-driven, with a kick pump.
+  float flow = uBeatTime * 0.18 + uFlow * 0.25 + uKickPulse * 0.12;
   for (int i = 0; i < 12; i++) {
     vec4 f = flower(i, t, size);
     float open = 0.45 + 0.35 * uEnergy + 0.2 * uTension + 0.15 * sin(t * 1.7 + float(i) * 2.1);
-    float v = blossom(p, f.xy, f.z, 5.0 + floor(f.w * 4.0), t * 1.6 * (f.w - 0.5) + float(i), open, t * 2.5 + float(i) * 1.7);
-    if (v > s.x) s = vec2(v, float(i) * 0.09 + f.w * 0.3);
+    vec3 b = blossom(p, f.xy, f.z, 5.0 + floor(f.w * 4.0), t * 1.6 * (f.w - 0.5) + float(i), open, t * 2.5 + float(i) * 1.7);
+    if (b.x > s.x) {
+      // A palette spiral over the petals: even flowers flow outward, odd inward.
+      float dir = mod(float(i), 2.0) * 2.0 - 1.0;
+      float band = b.y * 1.3 + b.z / TAU * 1.6 - flow * dir;
+      s = vec4(b.x, float(i) * 0.09 + f.w * 0.3, band, b.y);
+    }
   }
   return s;
 }
@@ -230,9 +253,9 @@ void mainImage(out vec4 outColor, in vec2 fragCoord) {
 
   float size = mix(0.7, 1.6, uParams[0]);
   float ca = 0.008 + 0.022 * uKickPulse + 0.012 * uSnare;
-  vec2 fr = bloomField(q * (1.0 + ca), t, size);
-  vec2 fg = bloomField(q, t, size);
-  vec2 fb = bloomField(q * (1.0 - ca), t, size);
+  vec4 fr = bloomField(q * (1.0 + ca), t, size);
+  vec4 fg = bloomField(q, t, size);
+  vec4 fb = bloomField(q * (1.0 - ca), t, size);
 
   // Find edges: the screen-space gradient of the field inks the petal rims.
   float edge = clamp(length(vec2(dFdx(fg.x), dFdy(fg.x))) * mix(10.0, 34.0, uParams[2]), 0.0, 1.0);
@@ -254,20 +277,27 @@ void mainImage(out vec4 outColor, in vec2 fragCoord) {
   sun *= 0.5 / max(luma(sun), 0.05);
   col += sun * (0.09 + 0.07 * uKickPulse) * exp(-dot(p, p) * 1.1);
 
-  // Colorama: a luminance-driven palette ramp, one hue per blossom, cycling with
-  // the bar. Tones are normalised to unit luma so brightness comes from the
-  // field alone and a dark palette entry cannot punch a hole in a bright flower.
+  // Colorama: a luminance-driven palette ramp with a colour-band spiral over
+  // each blossom, cycling with the bar. The petals are opaque: coverage mixes
+  // the background out, and the tone is normalised to unit luma so brightness
+  // comes from the field alone.
   float lum = clamp(fg.x * 0.85, 0.0, 1.0);
-  float hue = fg.y + lum * 0.4 + uBarTime * 0.03 + 0.1;
-  vec3 tone = rich(pal(hue), 1.6);
-  tone *= 0.55 / max(luma(tone), 0.05);
-  col += tone * (0.05 + 1.15 * lum);
-  col = mix(col, vec3(1.0), smoothstep(1.05, 1.25, fg.x) * 0.25);
-  col.r += fr.x * 0.35;
-  col.b += fb.x * 0.35;
-  vec3 rimTone = rich(pal(hue + 0.42), 1.5);
-  rimTone *= 0.55 / max(luma(rimTone), 0.05);
-  col = mix(col, rimTone * 1.25, edge * 0.4);
+  float hue = fg.y + fg.z + lum * 0.4 + uBarTime * 0.03 + 0.1;
+  vec3 tone = rich(pal(hue), 4.0);
+  tone *= 0.6 / max(luma(tone), 0.05);
+  // Iridescence: a thin-film sheen shifts the hue across the petal.
+  float sheen = 0.5 + 0.5 * sin(fg.z * TAU * 2.0 + fg.w * 4.0);
+  vec3 sheenTone = rich(pal(hue + 0.2 + 0.15 * sheen), 4.0);
+  sheenTone *= 0.6 / max(luma(sheenTone), 0.05);
+  tone = mix(tone, sheenTone, 0.15);
+  float cover = smoothstep(0.25, 0.55, fg.x);
+  col = mix(col, tone * (0.5 + 0.7 * lum), cover);
+  col = mix(col, vec3(1.0), smoothstep(1.05, 1.25, fg.x) * 0.08);
+  col.r += fr.x * edge * 0.3;
+  col.b += fb.x * edge * 0.3;
+  vec3 rimTone = rich(pal(hue + 0.42), 2.2);
+  rimTone *= 0.65 / max(luma(rimTone), 0.05);
+  col = mix(col, rimTone * 1.4, edge * 0.6);
   col += aura;
 
   // Curves: a shoulder and an S-curve, then lift back into HDR for the bloom.
@@ -283,9 +313,344 @@ void mainImage(out vec4 outColor, in vec2 fragCoord) {
   outColor = vec4(max(col, 0.0), 1.0);
 }`;
 
+/**
+ * Bloom 3D: rounded 3D flowers floating in a dark studio, their surfaces
+ * glowing with palette gradients anchored to the petals and core. The
+ * flowers orbit, bob and spin in loops locked to the bar. Params: size,
+ * petals, glow.
+ */
+const BLOOM3D = `${COMMON}
+float smin(float a, float b, float k) {
+  float h = clamp(0.5 + 0.5 * (b - a) / k, 0.0, 1.0);
+  return mix(b, a, h) - k * h * (1.0 - h);
+}
+// A ring of small round pads, evenly spaced around the flower axis.
+float sdPads(vec3 q, float n, float padR, float padZ, float padSize) {
+  float a = atan(q.y, q.x);
+  float sector = TAU / n;
+  float ai = floor(a / sector + 0.5) * sector;
+  vec3 c = vec3(cos(ai) * padR, sin(ai) * padR, padZ);
+  return length(q - c) - padSize;
+}
+// A rounded flower: a wavy ring of petals around a centre sphere, with a ring
+// of pollen pads on the face.
+float sdFlower(vec3 q, float petals, float R, float A, float expo, float tube, float coreR, float padR, float padZ, float padSize) {
+  float a = atan(q.y, q.x);
+  float r = length(q.xy);
+  float lobe = R * (1.0 - A + A * pow(max(abs(cos(petals * a * 0.5)), 1e-6), expo));
+  float ring = length(vec2(r - lobe, q.z)) - tube;
+  float core = length(q) - coreR;
+  float pads = sdPads(q, petals, padR, padZ, padSize);
+  return smin(smin(ring, core, 0.3 * R), pads, 0.06 * R);
+}
+vec3 flowerPos[3];
+float flowerSpin[3];
+float flowerTilt[3];
+float flowerYaw[3];
+float flowerR[3];
+float flowerPetals[3];
+float flowerHue[3];
+float flowerA[3];
+float flowerExpo[3];
+float flowerTube[3];
+float flowerCore[3];
+float flowerPadR[3];
+float flowerPadZ[3];
+float flowerPadSize[3];
+vec3 flowerLocal(int i, vec3 p) {
+  vec3 q = p - flowerPos[i];
+  q.xy = rot(flowerSpin[i]) * q.xy;
+  q.yz = rot(flowerTilt[i]) * q.yz;
+  q.xz = rot(flowerYaw[i]) * q.xz;
+  return q;
+}
+float map(vec3 p) {
+  float d = 1e3;
+  for (int i = 0; i < 3; i++) {
+    vec3 q = flowerLocal(i, p);
+    d = smin(d, sdFlower(q, flowerPetals[i], flowerR[i], flowerA[i], flowerExpo[i], flowerTube[i], flowerCore[i], flowerPadR[i], flowerPadZ[i], flowerPadSize[i]), 0.1);
+  }
+  return d;
+}
+void mainImage(out vec4 outColor, in vec2 fragCoord) {
+  vec2 p = centered(fragCoord);
+  // One full orbit, spin and colour cycle every eight bars.
+  float loop = uBarTime * TAU / 8.0;
+  float size = mix(0.7, 1.4, uParams[0]);
+  float petals = 5.0 + floor(uParams[1] * 4.0);
+  float glow = mix(0.5, 1.5, uParams[2]);
+  for (int i = 0; i < 3; i++) {
+    float fi = float(i);
+    float ph = fi * 2.1;
+    // Bloom: a slow open/close cycle, nudged open by the kick.
+    float bloom = 0.5 + 0.5 * sin(loop * 2.0 + ph);
+    bloom = clamp(bloom + 0.18 * uKickPulse, 0.0, 1.0);
+    flowerPos[i] = vec3(
+      1.15 * sin(loop + ph) * (0.8 + 0.1 * fi),
+      0.65 * cos(loop * 2.0 + ph * 1.3),
+      0.6 * sin(loop * 3.0 + ph * 0.7) + fi * 0.35);
+    flowerSpin[i] = loop * (1.0 + fi) + ph + 0.25 * bloom;
+    flowerTilt[i] = 0.8 * sin(loop * 2.0 + ph) + 0.2 * bloom;
+    flowerYaw[i] = 0.7 * cos(loop + ph * 1.7) + 0.2 * bloom;
+    flowerR[i] = (0.55 - 0.1 * fi) * size * (0.85 + 0.25 * bloom);
+    flowerPetals[i] = petals + fi;
+    flowerHue[i] = fi * 0.21;
+    flowerA[i] = mix(0.08, 0.38, bloom);
+    flowerExpo[i] = mix(1.2, 0.45, bloom);
+    flowerTube[i] = 0.32 * flowerR[i] * (1.1 - 0.25 * bloom);
+    flowerCore[i] = 0.55 * flowerR[i];
+    flowerPadR[i] = (0.3 + 0.05 * bloom) * flowerR[i];
+    flowerPadZ[i] = (0.45 + 0.05 * bloom) * flowerR[i];
+    flowerPadSize[i] = (0.08 + 0.04 * bloom) * flowerR[i];
+  }
+  vec3 ro = vec3(0.0, 0.0, -4.0);
+  vec3 rd = normalize(vec3(p, 1.4));
+  float tt = 0.5;
+  float hit = 0.0;
+  for (int i = 0; i < 64; i++) {
+    float d = map(ro + rd * tt);
+    if (d < 0.002) { hit = 1.0; break; }
+    tt += d * 0.9;
+    if (tt > 8.0) break;
+  }
+  vec3 col = vec3(0.0);
+  if (hit > 0.5) {
+    vec3 pos = ro + rd * tt;
+    // The nearest flower owns the surface gradient.
+    float best = 1e3;
+    vec3 q = vec3(0.0);
+    float hueSeed = 0.0;
+    float petals = 0.0;
+    float R = 0.0;
+    float A = 0.0;
+    float expo = 0.0;
+    float tube = 0.0;
+    float coreR = 0.0;
+    float padR = 0.0;
+    float padZ = 0.0;
+    float padSize = 0.0;
+    for (int i = 0; i < 3; i++) {
+      vec3 qi = flowerLocal(i, pos);
+      float di = length(qi);
+      if (di < best) {
+        best = di; q = qi; hueSeed = flowerHue[i]; petals = flowerPetals[i]; R = flowerR[i];
+        A = flowerA[i]; expo = flowerExpo[i]; tube = flowerTube[i]; coreR = flowerCore[i];
+        padR = flowerPadR[i]; padZ = flowerPadZ[i]; padSize = flowerPadSize[i];
+      }
+    }
+    float a = atan(q.y, q.x);
+    float r = length(q.xy);
+    float lobe = R * (1.0 - A + A * pow(max(abs(cos(petals * a * 0.5)), 1e-6), expo));
+    float dr = r - lobe;
+    float ringD = length(vec2(dr, q.z)) - tube;
+    float coreD = length(q) - coreR;
+    float padD = sdPads(q, petals, padR, padZ, padSize);
+    // Which constituent owns this point: the core, the petal ring or a pad.
+    float ringW = smoothstep(-0.1 * R, 0.1 * R, coreD - ringD);
+    float padW = smoothstep(-0.05 * R, 0.05 * R, min(coreD, ringD) - padD);
+    // Petal gradient: across the tube and along the flower's axis.
+    float across = clamp(dr / tube * 0.5 + 0.5, 0.0, 1.0);
+    float huePetal = hueSeed + across * 0.35 + q.z / tube * 0.2 - loop * 2.0;
+    // Core gradient: the same axis, so it meets the petals at the seam.
+    float hueCore = hueSeed + 0.15 * q.z / coreR - loop * 2.0;
+    // Pads: a close palette neighbour with its own small sweep.
+    float huePad = hueSeed + 0.08 + 0.15 * (q.z - padZ) / padSize - loop * 2.0;
+    float hue = mix(hueCore, huePetal, ringW);
+    hue = mix(hue, huePad, padW);
+    vec3 base = rich(pal(hue), 4.0);
+    base *= 0.45 / max(luma(base), 0.05);
+    // Form from the constituent geometry: bright outer faces, soft seams.
+    float crevice = smoothstep(0.0, 0.18 * R, abs(coreD - ringD));
+    float outer = smoothstep(-tube, tube, dr);
+    float form = (0.7 + 0.3 * crevice) * (0.75 + 0.25 * outer);
+    col = base * form * (0.9 + 0.3 * glow) * (0.9 + 0.2 * uEnergy);
+  }
+  vec3 bg = mix(vec3(0.008, 0.01, 0.016), rich(pal(uBarTime * 0.02 + 0.6), 1.2) * 0.08, 0.5);
+  bg *= 1.0 - 0.5 * smoothstep(0.0, 1.4, length(p));
+  col += bg;
+  col += glow * 0.02 * rich(pal(uBarTime * 0.02 + 0.3), 1.2) * exp(-dot(p, p) * 2.0);
+  outColor = vec4(max(col, 0.0), 1.0);
+}`;
 
+/**
+ * Bloom Chain: one chain of interlocking oval links draped left to right
+ * across a dark studio. The links are pure palette colour: bands run across
+ * each link's wire, flowing from the torus inside to its outside, and every
+ * link carries the same balanced gradient all the way round its loop. Kicks
+ * bounce the chain and pulse the links; tension pulls the sag out. Params:
+ * links, sag, flow, glow.
+ */
+const BLOOM_CHAIN = `${COMMON}
+const int MAX_LINKS = 16;
+vec3 linkC[MAX_LINKS];
+vec3 linkT[MAX_LINKS];
+vec3 linkN[MAX_LINKS];
+vec3 linkB[MAX_LINKS];
+float linkOdd[MAX_LINKS];
+float linkA[MAX_LINKS];
+float linkR[MAX_LINKS];
+float linkTube[MAX_LINKS];
+float linkHue[MAX_LINKS];
+int chainN;
+float chainHalf;
+float chainPitch;
 
+// One chain of interlocking oval links along a hanging curve. Links sit at
+// uniform x; the pitch is set so each link's cap passes through the previous
+// link's hole without touching its wire.
+void fillChain(int n, float halfW, float yBase, float sag, float t) {
+  chainN = n;
+  chainHalf = halfW;
+  float pitch = 2.0 * halfW / float(n);
+  chainPitch = pitch;
+  float R = 0.28 * pitch;
+  float a = 0.58 * pitch;
+  float tube = 0.12 * pitch;
+  for (int i = 0; i < MAX_LINKS; i++) {
+    if (i >= n) break;
+    float fi = float(i);
+    float x = -halfW + (fi + 0.5) * pitch;
+    float xn = x / halfW;
+    float sway = 0.04 * sin(t * 0.6 + x * 0.9) + 0.07 * uKickPulse * sin(t * 2.0);
+    float y = yBase - sag * (1.0 - xn * xn) + sway;
+    float z = 0.34 * sin(x * 1.1 + t * 0.5);
+    float dydx = 2.0 * sag * xn / halfW + 0.04 * 0.9 * cos(t * 0.6 + x * 0.9);
+    float dzdx = 0.34 * 1.1 * cos(x * 1.1 + t * 0.5);
+    vec3 T = normalize(vec3(1.0, dydx, dzdx));
+    vec3 B = normalize(cross(T, vec3(0.0, 1.0, 0.0)));
+    vec3 N = cross(B, T);
+    // A little twist keeps the chain from looking machined.
+    float roll = 0.04 * sin(fi * 2.7 + 1.3);
+    vec3 N2 = N * cos(roll) + B * sin(roll);
+    vec3 B2 = B * cos(roll) - N * sin(roll);
+    linkC[i] = vec3(x, y, z);
+    linkT[i] = T;
+    linkN[i] = N2;
+    linkB[i] = B2;
+    linkOdd[i] = mod(fi, 2.0);
+    linkA[i] = a;
+    linkR[i] = R;
+    linkTube[i] = tube;
+    linkHue[i] = fi * 0.15;
+  }
+}
 
+// An oval link: a stadium centerline (two straight sides and two round caps)
+// swept by a tube. q.x runs along the chain, q.y across the link plane and
+// q.z through it.
+float sdOvalLink(vec3 q, float a, float R, float tube) {
+  float dx = max(abs(q.x) - a, 0.0);
+  float d2 = abs(length(vec2(dx, q.y)) - R);
+  return length(vec2(d2, q.z)) - tube;
+}
+
+// The nearest five links in x bound the chain: the links overlap by less than
+// their own length, so a farther link can never be closer.
+float map(vec3 p) {
+  float d = 1e3;
+  int n = chainN;
+  int i = int(clamp(floor((p.x + chainHalf) / chainPitch), 0.0, float(n - 1)));
+  for (int j = -2; j <= 2; j++) {
+    int k = clamp(i + j, 0, n - 1);
+    vec3 q = p - linkC[k];
+    float u = dot(q, linkT[k]);
+    float v = dot(q, linkN[k]);
+    float w = dot(q, linkB[k]);
+    float odd = linkOdd[k];
+    float vv = mix(v, w, odd);
+    float ww = mix(w, v, odd);
+    d = min(d, sdOvalLink(vec3(u, vv, ww), linkA[k], linkR[k], linkTube[k]));
+  }
+  return d;
+}
+
+void mainImage(out vec4 outColor, in vec2 fragCoord) {
+  vec2 p = centered(fragCoord);
+  float t = uSceneTime * 0.2 + 0.4 * uFlow + uCam.z * 10.0;
+  float links = uParams[0];
+  float sagAmt = mix(0.15, 0.75, uParams[1]) * (1.0 - 0.55 * uTension);
+  float flowAmt = mix(0.3, 1.0, uParams[2]);
+  float glow = mix(0.6, 1.8, uParams[3]);
+
+  int n = 3 + int(links * 4.0 + 0.5);
+  fillChain(n, 2.9, 0.55, sagAmt, t);
+
+  float orbit = 0.45 * sin(uBarTime * TAU / 16.0 + uCam.x * TAU);
+  vec3 ro = vec3(0.0, 1.70, -3.6);
+  vec3 rd = normalize(vec3(p, 1.5));
+  // Look down so both link orientations show their faces.
+  rd.yz = rot(-0.35) * rd.yz;
+  ro.xz *= rot(orbit);
+  rd.xz *= rot(orbit);
+  ro.y += 0.05 * sin(uBarTime * TAU / 12.0 + uCam.y * TAU);
+
+  float tt = 0.5;
+  float hit = 0.0;
+  for (int i = 0; i < 80; i++) {
+    float d = map(ro + rd * tt);
+    if (d < 0.002) { hit = 1.0; break; }
+    tt += d * 0.9;
+    if (tt > 9.0) break;
+  }
+
+  vec3 bg = mix(vec3(0.008, 0.01, 0.016), rich(pal(uBarTime * 0.02 + 0.6), 1.2) * 0.12, 0.5);
+  bg *= 1.0 - 0.5 * smoothstep(0.0, 1.4, length(p));
+  bg += rich(pal(uBarTime * 0.02 + 0.3), 1.2) * 0.05 * exp(-sq(p.y * 2.0));
+  vec3 col = bg;
+  col += glow * 0.02 * rich(pal(uBarTime * 0.02 + 0.3), 1.2) * exp(-dot(p, p) * 2.0);
+
+  if (hit > 0.5) {
+    vec3 pos = ro + rd * tt;
+    // The nearest link owns the surface gradient.
+    int i = int(clamp(floor((pos.x + chainHalf) / chainPitch), 0.0, float(chainN - 1)));
+    int best = 0;
+    float bestD = 1e3;
+    for (int j = -2; j <= 2; j++) {
+      int k = clamp(i + j, 0, chainN - 1);
+      vec3 q = pos - linkC[k];
+      float u = dot(q, linkT[k]);
+      float v = dot(q, linkN[k]);
+      float w = dot(q, linkB[k]);
+      float odd = linkOdd[k];
+      float vv = mix(v, w, odd);
+      float ww = mix(w, v, odd);
+      float dk = sdOvalLink(vec3(u, vv, ww), linkA[k], linkR[k], linkTube[k]);
+      if (dk < bestD) { bestD = dk; best = k; }
+    }
+    vec3 q = pos - linkC[best];
+    float u = dot(q, linkT[best]);
+    float v = dot(q, linkN[best]);
+    float w = dot(q, linkB[best]);
+    float odd = linkOdd[best];
+    float vv = mix(v, w, odd);
+    float ww = mix(w, v, odd);
+    float a = linkA[best];
+    float R = linkR[best];
+    float tube = linkTube[best];
+    // Distance from the link's centreline and angle around its wire.
+    float dx = max(abs(u) - a, 0.0);
+    float d2 = length(vec2(dx, vv)) - R;
+    float tubeA = atan(ww, d2);
+    // Colour: the bands depend only on the wire's cross-section, so every
+    // link carries the same balanced gradient all the way round its loop.
+    float flow = uSceneTime * 0.15 + uBeatTime * 0.10 + uFlow * 0.20 + uKickPulse * 0.10;
+    float hue = linkHue[best] - d2 / tube * 0.35 + flow * flowAmt;
+    // Keep the palette's own light and dark stops instead of flattening
+    // every band to one luma.
+    vec3 base = rich(pal(hue), 2.0) * 0.85;
+    // Form from the link's own geometry: bright outer faces, darker toward
+    // the hole, and a gentle wrap around the wire; no lighting.
+    float outer = smoothstep(-tube, tube, d2);
+    float form = (0.65 + 0.35 * outer) * (0.80 + 0.20 * cos(tubeA));
+    col = base * form * (0.9 + 0.3 * glow) * (0.9 + 0.2 * uEnergy);
+    col *= mix(0.6, 1.0, exp(-max(pos.z + 0.3, 0.0) * 0.5));
+    col *= 1.0 - 0.3 * smoothstep(0.4, 1.3, length(p));
+  }
+
+  float grain = hash21(fragCoord + fract(uSceneTime) * 97.0) - 0.5;
+  col += grain * 0.012;
+  outColor = vec4(max(col, 0.0), 1.0);
+}`;
 
 /**
  * Acid wave: hard-edged contour bands of a liquified field with an RGB split,
@@ -1491,7 +1856,7 @@ export const STYLE_SCENES: SceneSpec[] = [
     id: 'hyperbloom',
     name: 'Hyperbloom',
     tags: ['AMBIENT', 'COOLDOWN', 'GROOVE'],
-    styles: ['extinct'],
+    styles: ['bloom'],
     feedback: false,
     enabled: true,
     params: [param('Size', 0.5), param('Glow', 0.5), param('Sparkle', 0.6)],
@@ -1501,11 +1866,31 @@ export const STYLE_SCENES: SceneSpec[] = [
     id: 'superbloom',
     name: 'Superbloom',
     tags: ['AMBIENT', 'GROOVE', 'BUILDUP', 'PEAK'],
-    styles: ['extinct'],
+    styles: ['bloom'],
     feedback: false,
     enabled: true,
     params: [param('Size', 0.55), param('Optics', 0.5), param('Edges', 0.6), param('Glow', 0.6)],
     source: SUPERBLOOM,
+  },
+  {
+    id: 'bloom-3d',
+    name: 'Bloom 3D',
+    tags: ['AMBIENT', 'GROOVE', 'BUILDUP', 'PEAK'],
+    styles: ['bloom'],
+    feedback: false,
+    enabled: true,
+    params: [param('Size', 0.55), param('Petals', 0.5), param('Glow', 0.6)],
+    source: BLOOM3D,
+  },
+  {
+    id: 'bloom-chain',
+    name: 'Bloom Chain',
+    tags: ['AMBIENT', 'GROOVE', 'BUILDUP', 'PEAK'],
+    styles: ['bloom'],
+    feedback: false,
+    enabled: true,
+    params: [param('Links', 0.6), param('Sag', 0.5), param('Flow', 0.65), param('Glow', 0.6)],
+    source: BLOOM_CHAIN,
   },
   {
     id: 'acid-wave',

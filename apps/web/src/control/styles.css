@@ -886,6 +886,12 @@ button.chip {
   color: var(--accent);
 }
 
+.fx .fx-sets {
+  font-size: 10px;
+  color: var(--muted);
+  padding-right: 4px;
+}
+
 .fx input {
   margin: 0;
 }

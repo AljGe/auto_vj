@@ -2,8 +2,8 @@ import { describe, expect, it } from 'vitest';
 import { ShowDirector, type CatalogScene } from '../src/director/director';
 import { DEFAULT_DIRECTOR_CONFIG } from '../src/director/defaults';
 import { modFor, paletteFor } from '../src/director/palettes';
-import { STYLE_SETS, styleOrder, tintPalette } from '../src/director/styles';
-import { TRANSITIONS, transitionById } from '../src/director/transitions';
+import { STYLE_SETS, styleOrder, tintPalette, worldOf } from '../src/director/styles';
+import { TRANSITIONS, transitionById, transitionPool, type TransitionDef } from '../src/director/transitions';
 import { DEFAULT_SHOW_SETTINGS, DIRECTOR_STATES, type BeatFeatures, type Cue, type CueMsg } from '../src/director/types';
 import type { DirectorState, ShowSettings } from '../src/director/types';
 
@@ -996,6 +996,12 @@ describe('style sets', () => {
     expect(ids.has('loose') || [...ids].some((id) => setOf(id) === 'b')).toBe(true);
   });
 
+  it('cycles like auto under a pin to a set that has no scene', () => {
+    const rig = new Rig({ scenes: STYLED, settings: { styleSet: 'zz' } });
+    rig.bars(DEFAULT_DIRECTOR_CONFIG.styleMaxBars + 1);
+    expect(rig.director.style).toBe('b');
+  });
+
   it('cuts to the next set at once on nextStyle, and on a pin at the next bar line', () => {
     const rig = new Rig({ scenes: STYLED });
     rig.bars(2);
@@ -1267,5 +1273,65 @@ describe('retraction, dissolve opt-out, and Donk scoping', () => {
     inner.bars(80, QUIET);
     const innerFx = ofKind(inner.cues, 'cut').map((c) => c.fx).filter((x): x is string => Boolean(x));
     for (const fx of innerFx) expect(extinctFxSet.has(fx)).toBe(false);
+  });
+});
+
+describe('transition kits', () => {
+  const ids = (list: TransitionDef[]) => list.map((t) => t.id).sort();
+  const pool = (state: DirectorState, punch: boolean, style?: string, world?: 'light' | 'dark') =>
+    ids(transitionPool(state, punch, [], world, style));
+
+  it('gives each built-in set only its kit', () => {
+    expect(pool('GROOVE', false, 'inner-landscape')).toEqual(['burn', 'dissolve', 'iris', 'luma', 'swirl', 'wipe']);
+    expect(pool('GROOVE', true, 'inner-landscape')).toEqual(['iris', 'wipe']);
+    expect(pool('GROOVE', true, 'extinct')).toEqual([
+      'aero-wipe', 'alegria-wipe', 'blinds', 'cube', 'flip', 'glitch', 'ink-bloom', 'iris', 'pixelate', 'shatter', 'slices', 'whip', 'wipe', 'zoom',
+    ]);
+    expect(pool('GROOVE', true, 'bloom')).toEqual(['iris', 'wipe', 'zoom']);
+    expect(pool('GROOVE', true, 'fossil-record')).toEqual(['checker', 'crt-off', 'heart-wipe', 'iris', 'jelly', 'meteor', 'newspaper', 'star-wipe', 'wipe']);
+    expect(pool('GROOVE', true, 'warehouse')).toEqual(['glitch', 'iris', 'pixelate', 'shatter', 'slices', 'whip', 'wipe', 'zoom']);
+    expect(pool('GROOVE', false, 'bloom', 'light')).toEqual(['dissolve', 'iris', 'swirl', 'wipe']);
+  });
+
+  it('gives All, and a set no transition names, the modern and classic families', () => {
+    const general = (state: DirectorState, punch: boolean) =>
+      ids(TRANSITIONS.filter((t) => !t.crossing && (punch ? t.punch : t.smooth) && t.states.includes(state) && (t.family === 'modern' || t.family === 'classic')));
+    expect(pool('GROOVE', true)).toEqual(general('GROOVE', true));
+    expect(pool('GROOVE', false)).toEqual(general('GROOVE', false));
+    expect(pool('GROOVE', true, 'a')).toEqual(general('GROOVE', true));
+    expect(pool('AMBIENT', false, 'imported')).toEqual(general('AMBIENT', false));
+  });
+
+  it('falls back to everything of that pace once a set has nothing left', () => {
+    const nonDonkPunch = TRANSITIONS.filter((t) => !t.crossing && t.punch && t.family !== 'donk').map((t) => t.id);
+    expect(ids(transitionPool('GROOVE', true, nonDonkPunch, undefined, 'extinct'))).toEqual(
+      ids(TRANSITIONS.filter((t) => t.family === 'donk' && t.punch)),
+    );
+    expect(ids(transitionPool('GROOVE', true, ['iris', 'wipe'], undefined, 'inner-landscape'))).not.toContain('iris');
+  });
+
+  it('never draws an effect outside its kit through a long run of a pinned set', () => {
+    for (const set of ['inner-landscape', 'extinct', 'bloom', 'fossil-record', 'warehouse']) {
+      const rig = new Rig({
+        scenes: [1, 2, 3].map((n): CatalogScene => ({
+          id: `${set}-${n}`,
+          tags: ['GROOVE', 'PEAK', 'BUILDUP', 'COOLDOWN', 'AMBIENT', 'DROP'],
+          styles: [set],
+        })),
+        settings: { styleSet: set, cutRate: 2 },
+      });
+      rig.bars(160);
+      const kit = new Set(TRANSITIONS.filter((t) => !t.styles || t.styles.includes(set)).map((t) => t.id));
+      const fx = ofKind(rig.cues, 'cut').map((c) => c.fx).filter((x): x is string => Boolean(x));
+      expect(fx.length).toBeGreaterThan(10);
+      for (const x of fx) expect(kit.has(x), `${set}: ${x}`).toBe(true);
+    }
+  });
+
+  it('puts Bloom on the light side with the Extinct Futures colours', () => {
+    const bloom = STYLE_SETS.find((s) => s.id === 'bloom')!;
+    expect(worldOf('bloom')).toBe('light');
+    expect(bloom.weight).toBe(0.6);
+    expect(bloom.palette).toEqual(STYLE_SETS.find((s) => s.id === 'extinct')!.palette);
   });
 });

@@ -363,9 +363,10 @@ export class ShowDirector {
     return this.worldSets('light').length > 0 && this.worldSets('dark').length > 0;
   }
 
-  /** Sets rotate on their own: auto mode, or Duality without sets on both sides. */
+  /** Sets rotate on their own: auto mode, Duality without sets on both sides, or a pin to a set with no scene left. */
   private get cycling(): boolean {
     const choice = this.settings.styleSet ?? STYLE_AUTO;
+    if (choice !== STYLE_AUTO && choice !== STYLE_ALL && choice !== STYLE_DUALITY && !this.styles.includes(choice)) return true;
     return choice === STYLE_AUTO || (choice === STYLE_DUALITY && !this.duality);
   }
 

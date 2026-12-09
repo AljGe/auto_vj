@@ -1,7 +1,7 @@
 /** Transitions: fire one by hand, choose which the director may pick, phrase cuts as one-beat transitions. */
 
 import { memo } from 'react';
-import { TRANSITIONS, type TransitionDef } from '@autovj/core';
+import { TRANSITIONS, styleName, type TransitionDef } from '@autovj/core';
 import type { ControlEngine } from './engine';
 import { Row, Toggle } from './widgets';
 
@@ -9,8 +9,8 @@ const LENGTHS = [1, 2, 4, 8];
 
 /** The families in display order, with the hint shown beside each label. */
 const FAMILIES: { name: string; hint: string; list: TransitionDef[] }[] = [
-  { name: 'Modern', hint: '', list: TRANSITIONS.filter((t) => t.family === 'modern') },
-  { name: 'Classic', hint: '', list: TRANSITIONS.filter((t) => t.family === 'classic') },
+  { name: 'Modern', hint: 'Auto-picked in the sets listed on each chip', list: TRANSITIONS.filter((t) => t.family === 'modern') },
+  { name: 'Classic', hint: 'Auto-picked in the sets listed on each chip', list: TRANSITIONS.filter((t) => t.family === 'classic') },
   {
     name: 'Extinct Futures',
     hint: 'Auto-picked in Extinct Futures; click to fire anywhere',
@@ -22,6 +22,12 @@ const FAMILIES: { name: string; hint: string; list: TransitionDef[] }[] = [
     list: TRANSITIONS.filter((t) => t.family === 'donk'),
   },
 ];
+
+/** Where the director may pick a transition, for the chip and its tooltip. */
+function scopeOf(t: TransitionDef): string {
+  if (t.crossing) return `kept for the crossing into the ${t.crossing} side`;
+  return t.styles ? t.styles.map(styleName).join(', ') : 'every set';
+}
 
 const Chip = memo(function Chip({
   engine,
@@ -40,11 +46,12 @@ const Chip = memo(function Chip({
       <button type="button" className="fx-fire" title={`Cut to the next scene through ${t.name} now (${pace})`} onClick={() => engine.fireTransition(t.id)}>
         {t.name}
       </button>
+      <span className="fx-sets">{scopeOf(t)}</span>
       <input
         type="checkbox"
         checked={on}
         aria-label={`Let the director use ${t.name}`}
-        title={on ? 'The director may pick this' : 'The director skips this'}
+        title={on ? `The director may pick this (${scopeOf(t)})` : 'The director skips this'}
         onChange={(e) => engine.setTransitionEnabled(t.id, e.target.checked)}
       />
     </span>

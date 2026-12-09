@@ -202,6 +202,7 @@ function patternFor(style: string, scene: string): PatternFamily {
     case 'light-lab':
       return 'wave';
     case 'extinct':
+    case 'bloom':
       return 'sparkle';
     case 'inner-landscape':
       return 'orbit';

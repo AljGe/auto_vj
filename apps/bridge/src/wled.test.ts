@@ -214,6 +214,10 @@ describe('WledSink', () => {
     sink.packets(0);
     expect(sink.state.pattern).toBe('bars');
     expect(sink.state.cut?.fx).toBe('wipe');
+
+    sink.handle({ t: 'cue', leadMs: 0, name: 'cut', detail: 'bloom-chain', scene: 'bloom-chain', style: 'bloom', fx: 'wipe', transition: 'xfade' }, 0);
+    sink.packets(0);
+    expect(sink.state.pattern).toBe('sparkle');
   });
 
   it('shifts the render clock by the WLED offset', () => {

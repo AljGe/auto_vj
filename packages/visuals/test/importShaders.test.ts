@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { STYLE_SETS } from '@autovj/core';
 import { detectParams, wrapScene } from '../src/importShaders';
 import { BLOOM_PREFILTER, COMPOSITE } from '../src/renderer/passes';
 import { SCENE_UNIFORMS, SHADER_HEADER } from '../src/shaderProtocol';
@@ -119,11 +120,29 @@ describe('built-in scenes', () => {
     for (const [, source] of PASSES) expect(source).not.toMatch(/exp\(\s*-\s*pow\(/);
   });
 
-  it('ships the photographic depthscapes instead of their drawn duplicates', () => {
+  it('ships the cut scenes switched off, and every other scene in one defined set', () => {
     const byId = new Map(BUILT_IN_SCENES.map((s) => [s.id, s]));
-    expect(byId.get('portal')?.enabled).toBe(false);
-    expect(byId.get('omen')?.enabled).toBe(false);
+    expect(BUILT_IN_SCENES.filter((s) => !s.enabled).map((s) => s.id).sort()).toEqual([
+      'burst-particles',
+      'corridor',
+      'ink-flow',
+      'kaleido-feedback',
+      'nebula',
+      'omen',
+      'portal',
+      'ridgeline',
+      'starfield-warp',
+    ]);
     expect(byId.get('suburb-portal')?.enabled).toBe(true);
     expect(byId.get('ridge-omen')?.enabled).toBe(true);
+    expect(byId.get('riser-rings')?.styles).toEqual(['warehouse', 'bloom']);
+    for (const id of ['hyperbloom', 'superbloom', 'bloom-3d', 'bloom-chain']) expect(byId.get(id)?.styles, id).toEqual(['bloom']);
+    for (const id of ['optik', 'plasma']) expect(byId.get(id)?.styles, id).toEqual(['extinct']);
+    expect(byId.get('deep')?.styles).toEqual(['inner-landscape']);
+    for (const scene of BUILT_IN_SCENES) {
+      if (!scene.enabled || scene.id === 'riser-rings') continue;
+      expect(scene.styles, scene.id).toHaveLength(1);
+      expect(STYLE_SETS.some((set) => set.id === scene.styles![0]), scene.id).toBe(true);
+    }
   });
 });

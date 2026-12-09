@@ -17,7 +17,7 @@ export interface TransitionDef {
   worlds: World[];
   /** Kept for the cut that crosses into this Duality side; never drawn at random. */
   crossing?: World;
-  /** Style sets the director limits this transition to when auto-picking; omit for all sets. */
+  /** Style sets the director may pick this in; omit for every set. */
   styles?: string[];
 }
 
@@ -26,26 +26,26 @@ export const TRANSITION_DEFAULT = 'dissolve';
 
 export const TRANSITIONS: readonly TransitionDef[] = [
   { id: 'dissolve', name: 'Dissolve', family: 'modern', smooth: true, punch: false, states: ['AMBIENT', 'COOLDOWN', 'GROOVE', 'BUILDUP'], worlds: ['light', 'dark'] },
-  { id: 'luma', name: 'Luma fade', family: 'modern', smooth: true, punch: false, states: ['AMBIENT', 'COOLDOWN', 'GROOVE'], worlds: ['dark'] },
-  { id: 'burn', name: 'Film burn', family: 'modern', smooth: true, punch: false, states: ['AMBIENT', 'COOLDOWN', 'GROOVE', 'BUILDUP'], worlds: ['dark'] },
-  { id: 'ripple', name: 'Ripple', family: 'modern', smooth: true, punch: false, states: ['AMBIENT', 'COOLDOWN'], worlds: ['dark'] },
-  { id: 'swirl', name: 'Swirl', family: 'modern', smooth: true, punch: false, states: ['AMBIENT', 'GROOVE', 'BUILDUP'], worlds: ['dark'] },
-  { id: 'kaleido', name: 'Kaleidoscope', family: 'modern', smooth: true, punch: true, states: ['AMBIENT', 'BUILDUP', 'PEAK'], worlds: ['light'] },
-  { id: 'glitch', name: 'Glitch', family: 'modern', smooth: false, punch: true, states: ['GROOVE', 'BUILDUP', 'PEAK'], worlds: ['light'] },
-  { id: 'whip', name: 'Whip pan', family: 'modern', smooth: false, punch: true, states: ['GROOVE', 'PEAK'], worlds: ['light'] },
-  { id: 'zoom', name: 'Zoom punch', family: 'modern', smooth: false, punch: true, states: ['GROOVE', 'BUILDUP', 'PEAK'], worlds: ['light'] },
-  { id: 'slices', name: 'Slices', family: 'modern', smooth: false, punch: true, states: ['GROOVE', 'PEAK'], worlds: ['light'] },
-  { id: 'pixelate', name: 'Pixelate', family: 'modern', smooth: false, punch: true, states: ['GROOVE', 'PEAK'], worlds: ['light'] },
+  { id: 'luma', name: 'Luma fade', family: 'modern', smooth: true, punch: false, states: ['AMBIENT', 'COOLDOWN', 'GROOVE'], worlds: ['dark'], styles: ['inner-landscape'] },
+  { id: 'burn', name: 'Film burn', family: 'modern', smooth: true, punch: false, states: ['AMBIENT', 'COOLDOWN', 'GROOVE', 'BUILDUP'], worlds: ['dark'], styles: ['inner-landscape'] },
+  { id: 'ripple', name: 'Ripple', family: 'modern', smooth: true, punch: false, states: ['AMBIENT', 'COOLDOWN'], worlds: ['dark', 'light'], styles: ['inner-landscape', 'bloom'] },
+  { id: 'swirl', name: 'Swirl', family: 'modern', smooth: true, punch: false, states: ['AMBIENT', 'GROOVE', 'BUILDUP'], worlds: ['dark', 'light'], styles: ['inner-landscape', 'bloom'] },
+  { id: 'kaleido', name: 'Kaleidoscope', family: 'modern', smooth: true, punch: true, states: ['AMBIENT', 'BUILDUP', 'PEAK'], worlds: ['light'], styles: ['extinct', 'bloom', 'warehouse'] },
+  { id: 'glitch', name: 'Glitch', family: 'modern', smooth: false, punch: true, states: ['GROOVE', 'BUILDUP', 'PEAK'], worlds: ['light'], styles: ['extinct', 'warehouse'] },
+  { id: 'whip', name: 'Whip pan', family: 'modern', smooth: false, punch: true, states: ['GROOVE', 'PEAK'], worlds: ['light'], styles: ['extinct', 'warehouse'] },
+  { id: 'zoom', name: 'Zoom punch', family: 'modern', smooth: false, punch: true, states: ['GROOVE', 'BUILDUP', 'PEAK'], worlds: ['light'], styles: ['extinct', 'bloom', 'warehouse'] },
+  { id: 'slices', name: 'Slices', family: 'modern', smooth: false, punch: true, states: ['GROOVE', 'PEAK'], worlds: ['light'], styles: ['extinct', 'warehouse'] },
+  { id: 'pixelate', name: 'Pixelate', family: 'modern', smooth: false, punch: true, states: ['GROOVE', 'PEAK'], worlds: ['light'], styles: ['extinct', 'warehouse'] },
   { id: 'iris', name: 'Iris', family: 'modern', smooth: true, punch: true, states: ['GROOVE', 'BUILDUP', 'PEAK'], worlds: ['light', 'dark'] },
   { id: 'wipe', name: 'Light wipe', family: 'modern', smooth: true, punch: true, states: ['GROOVE', 'BUILDUP', 'PEAK'], worlds: ['light', 'dark'] },
-  { id: 'cube', name: 'Cube', family: 'classic', smooth: true, punch: true, states: ['GROOVE', 'BUILDUP', 'PEAK', 'COOLDOWN'], worlds: ['light'] },
-  { id: 'flip', name: 'Flip', family: 'classic', smooth: true, punch: true, states: ['GROOVE', 'PEAK', 'COOLDOWN'], worlds: ['light'] },
-  { id: 'doors', name: 'Doors', family: 'classic', smooth: true, punch: false, states: ['GROOVE', 'BUILDUP', 'COOLDOWN'], worlds: ['light'] },
-  { id: 'page-curl', name: 'Page curl', family: 'classic', smooth: true, punch: false, states: ['AMBIENT', 'COOLDOWN', 'GROOVE'], worlds: ['light'] },
-  { id: 'crinkle', name: 'Crumpled paper', family: 'classic', smooth: true, punch: false, states: ['AMBIENT', 'COOLDOWN', 'GROOVE'], worlds: ['light'] },
-  { id: 'shatter', name: 'Shatter', family: 'classic', smooth: true, punch: true, states: ['GROOVE', 'BUILDUP', 'PEAK'], worlds: ['light'] },
-  { id: 'blinds', name: 'Blinds', family: 'classic', smooth: true, punch: true, states: ['GROOVE', 'COOLDOWN'], worlds: ['light'] },
-  { id: 'checker', name: 'Checkerboard', family: 'classic', smooth: true, punch: true, states: ['GROOVE', 'COOLDOWN'], worlds: ['light'] },
+  { id: 'cube', name: 'Cube', family: 'classic', smooth: true, punch: true, states: ['GROOVE', 'BUILDUP', 'PEAK', 'COOLDOWN'], worlds: ['light'], styles: ['extinct'] },
+  { id: 'flip', name: 'Flip', family: 'classic', smooth: true, punch: true, states: ['GROOVE', 'PEAK', 'COOLDOWN'], worlds: ['light'], styles: ['extinct'] },
+  { id: 'doors', name: 'Doors', family: 'classic', smooth: true, punch: false, states: ['GROOVE', 'BUILDUP', 'COOLDOWN'], worlds: ['light'], styles: ['extinct'] },
+  { id: 'page-curl', name: 'Page curl', family: 'classic', smooth: true, punch: false, states: ['AMBIENT', 'COOLDOWN', 'GROOVE'], worlds: ['light'], styles: ['fossil-record'] },
+  { id: 'crinkle', name: 'Crumpled paper', family: 'classic', smooth: true, punch: false, states: ['AMBIENT', 'COOLDOWN', 'GROOVE'], worlds: ['light'], styles: ['fossil-record'] },
+  { id: 'shatter', name: 'Shatter', family: 'classic', smooth: true, punch: true, states: ['GROOVE', 'BUILDUP', 'PEAK'], worlds: ['light'], styles: ['extinct', 'warehouse'] },
+  { id: 'blinds', name: 'Blinds', family: 'classic', smooth: true, punch: true, states: ['GROOVE', 'COOLDOWN'], worlds: ['light'], styles: ['extinct'] },
+  { id: 'checker', name: 'Checkerboard', family: 'classic', smooth: true, punch: true, states: ['GROOVE', 'COOLDOWN'], worlds: ['light'], styles: ['fossil-record'] },
   { id: 'aero-wipe', name: 'Aero water wipe', family: 'extinct', smooth: true, punch: true, states: ['AMBIENT', 'COOLDOWN', 'GROOVE', 'BUILDUP', 'PEAK'], worlds: ['light'], styles: ['extinct'] },
   { id: 'ink-bloom', name: 'Vectorhearts ink', family: 'extinct', smooth: true, punch: true, states: ['GROOVE', 'BUILDUP', 'PEAK'], worlds: ['light'], styles: ['extinct'] },
   { id: 'alegria-wipe', name: 'Alegria arm', family: 'extinct', smooth: true, punch: true, states: ['GROOVE', 'BUILDUP', 'PEAK', 'COOLDOWN'], worlds: ['light'], styles: ['extinct'] },
@@ -73,10 +73,23 @@ export function transitionById(id: string): TransitionDef | undefined {
 }
 
 /**
- * The candidates for a cut: enabled, not kept for a crossing, of the right pace, suited to the state
- * and, in Duality mode, to the side on screen. The side filter, then the state
- * filter, is dropped when it leaves nothing. Empty when every transition of
- * that pace is switched off.
+ * What a set may draw: the transitions scoped to it plus the unscoped ones.
+ * Without a set (All), or for a set no transition names (imported scenes), the
+ * general-purpose modern and classic families. A set whose whole kit of that
+ * pace is switched off falls back to everything of that pace.
+ */
+function kitFor(paced: TransitionDef[], style?: string): TransitionDef[] {
+  const general = paced.filter((t) => !t.styles || t.family === 'modern' || t.family === 'classic');
+  if (!style || !TRANSITIONS.some((t) => t.styles?.includes(style))) return general;
+  const kit = paced.filter((t) => !t.styles || t.styles.includes(style));
+  return kit.length > 0 ? kit : paced;
+}
+
+/**
+ * The candidates for a cut: enabled, not kept for a crossing, of the right pace, in the
+ * set's kit, suited to the state and, in Duality mode, to the side on screen. The side
+ * filter, then the state filter, is dropped when it leaves nothing. Empty when every
+ * transition of that pace is switched off.
  */
 export function transitionPool(
   state: DirectorState,
@@ -86,8 +99,7 @@ export function transitionPool(
   style?: string,
 ): TransitionDef[] {
   const paced = TRANSITIONS.filter((t) => !t.crossing && (punch ? t.punch : t.smooth) && !off.includes(t.id));
-  const styled = paced.filter((t) => !t.styles || (style !== undefined && style !== '' && t.styles.includes(style)));
-  const inScope = styled.length > 0 ? styled : paced;
+  const inScope = kitFor(paced, style);
   const sided = world ? inScope.filter((t) => t.worlds.includes(world)) : inScope;
   const base = sided.length > 0 ? sided : inScope;
   const suited = base.filter((t) => t.states.includes(state));

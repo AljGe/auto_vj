@@ -18,9 +18,14 @@ devices in Chromium.
   likely to need render scale 0.75 on weak integrated graphics, then `corridor` and
   `horizon`.
 - The rewritten scenes (`plasma`, `tunnel`, `ridgeline`, `blocks`, `riser-rings`,
-  `starfield-warp`, `fracture`) and the five style scenes in `scenes/styles.ts`
+  `starfield-warp`, `fracture`) and the style scenes in `scenes/styles.ts`
   (`mercury`, `hyperbloom`, `acid-wave`, `y2k`, `aero`; 12-28 ms) were judged on stills and eight-frame sequences driven by
-  a synthetic 128 BPM envelope, not in motion against real audio. `fracture` and `blocks`
+  a synthetic 128 BPM envelope, not in motion against real audio. `superbloom`,
+  `bloom-3d` and `bloom-chain` were added later and judged on the same synthetic
+  envelope. `bloom-chain` was rewritten as one chain (five link SDFs per step
+  instead of fifteen) and measured 54 ms/frame at 1280x720 on lavapipe, so it
+  still needs a real GPU or a lower render scale; `superbloom` and `bloom-3d`
+  were not measured. `fracture` and `blocks`
   brighten a large part of the frame on every kick; this is outside the strobe cap and
   was not measured against a flash-safety limit.
 - `KHR_parallel_shader_compile`: exercised only with a faked extension. Without the
@@ -150,9 +155,11 @@ earlier version that switched its loudness every 100 ms hurt the director far mo
   Impact, Jokerman...) are local stacks only and were never seen installed: the test
   machine rendered the cursive/fantasy/serif fallbacks. `textLength` stretches a
   fallback to the designed width, which can look squeezed.
-- The nine Donk transitions joined the director's pool, so about a third of cuts
-  can now be novelty effects; there is no per-style weighting (e.g. Donk only in
-  Fossil Record). Duality mode keeps them off the dark side only. Use **none** under Donk in the Transitions card to exclude them.
+- The nine Donk transitions are scoped to Fossil Record, so they no longer join every
+  set's pool. A set whose whole kit of a pace is switched off falls back to every effect
+  of that pace, which is how the explicit opt-in works (untick every non-Donk punch
+  effect and Donk runs outside Fossil Record). Use **none** under Donk in the Transitions
+  card to exclude them.
 - `pop-in` animates at most 24 top-level elements of an imported SVG; a top-level
   element with a `transform` attribute is wrapped in a group so the animation does not
   replace it.
@@ -204,12 +211,23 @@ earlier version that switched its loudness every 100 ms hurt the director far mo
   scenes lack a state's tag falls back to any scene of the set (an ambient scene can carry
   a drop). `pipeline.test.ts` runs with an empty catalog, so styles are not exercised
   there. The palette tint is a fixed blend weight per set and was judged on stills only.
-- Transitions (`packages/visuals/src/transitions.ts`, 21 effects) were judged on a
+  Extinct Futures, Bloom and Warehouse hold their palette at weight 0.6 (Inner Landscape
+  0.6, Fossil Record 0.45, Light Lab 0): the weights were picked from a numeric
+  simulation of `paletteFor` + `tintPalette` and from software-WebGL stills of one scene
+  per set, never in motion or on a real GPU. At 0.4 an Extinct Futures palette could come
+  out sage, grey and steel; at 0.6 it stays blue, aqua and green with a pink or lavender
+  accent. Bloom reuses the Extinct Futures stops so the bloom scenes keep the colours
+  they were tuned under.
+- Transitions (`packages/visuals/src/transitions.ts`, 35 effects) were judged on a
   contact sheet of two synthetic letter cards at seven progress steps and on one live cube
   in the demo, not in motion against real audio. Cost on software WebGL at 640x360 is
   0.2-0.8 ms for most, 2.8 ms for `zoom` (14 taps) and 5.1 ms for `shatter` (50
   candidate pieces a pixel); real GPUs unmeasured. The pass adds one RGBA16F target at
   scene size and runs only while a cut is in progress.
+- The per-set transition kits (which effect each set may draw) were checked by unit tests
+  over the pool and by a long simulated run per set, not by eye in motion: no effect
+  outside a set's kit appeared in 160 bars of a pinned set, but whether each kit suits its
+  set's scenes is a judgement from the stills.
 - Phrase-cut punch transitions start on the bar line, so the new scene fully lands up to
   a beat later; the effects put their switch point at 0.4-0.5 of the way. Starting them
   ahead of the boundary would need the director to commit to the cut a beat early.

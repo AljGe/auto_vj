@@ -43,14 +43,27 @@ export const STYLE_SETS: readonly StyleSet[] = [
   {
     id: 'extinct',
     name: 'Extinct Futures',
-    blurb: 'Frutiger Aero, Vectorhearts, Pixel Plaza, Y2K chrome, hyperbloom, outrun, op-art: futures nobody uses any more',
+    blurb: 'Frutiger Aero, Vectorhearts, Pixel Plaza, Y2K chrome, mercury, acid wave, outrun, op-art: futures nobody uses any more',
     palette: [
       [0.03, 0.42, 0.95],
       [0.18, 0.85, 0.88],
       [0.58, 0.95, 0.32],
       [0.96, 0.62, 0.95],
     ],
-    weight: 0.4,
+    weight: 0.6,
+    world: 'light',
+  },
+  {
+    id: 'bloom',
+    name: 'Bloom',
+    blurb: 'Iridescent bloom, a flower chain and glowing rings in a dark studio',
+    palette: [
+      [0.03, 0.42, 0.95],
+      [0.18, 0.85, 0.88],
+      [0.58, 0.95, 0.32],
+      [0.96, 0.62, 0.95],
+    ],
+    weight: 0.6,
     world: 'light',
   },
   {
@@ -88,7 +101,7 @@ export const STYLE_SETS: readonly StyleSet[] = [
       [0.45, 0.15, 1.0],
       [1.0, 0.95, 0.9],
     ],
-    weight: 0.25,
+    weight: 0.6,
   },
 ];
 
