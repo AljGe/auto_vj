@@ -47,6 +47,42 @@ export interface BeatFeatures {
   lift?: number;
   /** The low end came back together with a kick on this beat (drop signature). */
   lowReturn?: boolean;
+
+  // Slow feel features, filled by the pipeline when its feel modules run.
+  /** 0..1, negative to positive mood. */
+  valence?: number;
+  /** 0..1, calm to intense. */
+  arousal?: number;
+  /** 0..1 confidence in valence/arousal. */
+  moodConfidence?: number;
+  /** Pitch class 0..11 (C = 0), or -1 when unknown. */
+  key?: number;
+  mode?: 'major' | 'minor' | 'unknown';
+  keyConfidence?: number;
+  /** 0..1; how unambiguous the pulse is. */
+  pulseClarity?: number;
+  /** 0..1; off-grid onset activity. */
+  syncopation?: number;
+  /** -1..1; positive means swung offbeats. */
+  swing?: number;
+  /** 0..1; spread of beat periods. */
+  microtiming?: number;
+  /** BPM change over the last few beats, per bar. */
+  bpmDrift?: number;
+  /** EBU R128 loudness values, LUFS. */
+  lufsMomentary?: number;
+  lufsShort?: number;
+  lufsIntegrated?: number;
+  /** Loudness range, LU. */
+  lra?: number;
+  /** Peak-to-loudness ratio, LU. */
+  plr?: number;
+  /** 0..1 short-term loudness normalised to the track's own range. */
+  energy?: number;
+  /** 0..1 bar-level novelty. */
+  novelty?: number;
+  /** True on a bar that looks like a section change. */
+  boundary?: boolean;
 }
 
 const HISTORY = 64;

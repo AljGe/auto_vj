@@ -39,8 +39,15 @@ The director moves between six states:
 
 The control window keeps a monitor column on the left that stays in view while the
 panels scroll: the preview with the scene on air, tempo, state, the countdown, tension,
-and the transport buttons (next scene, next style, blackout, auto director, intensity).
-Below 900 px it becomes a bar pinned to the top.
+mood (valence and arousal bars, key and relative energy), and the transport buttons
+(next scene, next style, blackout, auto director, intensity). Below 900 px it becomes a
+bar pinned to the top.
+
+Mood, key, groove and section novelty are slow features: they update once per beat or
+bar, are smoothed, and only tint the palette and the state tables. They never drive a
+beat-locked cue. Loudness is EBU R128 (momentary, short-term, gated integrated, LRA,
+PLR); `energy` is the short-term loudness normalised to the track's own range, so a
+quiet recording and a loud master read the same.
 
 The monitor counts down the bars and beats to the next phrase boundary, where
 sections usually change, and switches to "drop in N beats" (with the director's
@@ -181,6 +188,10 @@ OSC messages, sent to the target UDP port:
 | transition | `/autovj/transition` | `string effect id, float ms`, with each crossfading `cut` cue, and with a hard cut into the light side that carries the blowout (played over one beat) |
 | cross | `/autovj/cross` | `string light \| dark`, on the beat of the cut that changes Duality side (`glass-drain` into the dark, `blowout` into the light) |
 | forecast | `/autovj/forecast` | `float beatsToDrop, float confidence` (64 and 0 when no drop is forecast) |
+| feel | `/autovj/feel` | `float valence, arousal, energy, confidence` (0..1) |
+| key | `/autovj/key` | `float key (0..11, -1 unknown), string major\|minor\|unknown, float confidence` |
+| groove | `/autovj/groove` | `float pulseClarity, syncopation` (0..1) |
+| section | `/autovj/section` | `float novelty` (0..1) |
 | cue | `/autovj/cue` | `string name, string detail` (name up to 64 chars, detail up to 256) |
 | phase | `/autovj/phase` | `float 0..1` at 50 Hz |
 

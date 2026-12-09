@@ -786,6 +786,7 @@ export class ControlEngine {
           style: msg.style ?? '',
           world: msg.world ?? '',
           palette: msg.palette,
+          feel: msg.feel,
           dropConf: msg.dropConf ?? 0,
           dropIn:
             msg.dropAt !== undefined && this.lastGrid && this.lastGrid.period > 0

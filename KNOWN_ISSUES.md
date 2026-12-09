@@ -519,6 +519,33 @@ GPU. Budget 20 ms a step.
 - `env` goes to the output window at ~172 Hz against ~60 fps; the mel filterbank
   multiplies a dense 513x128 matrix and the FFT is complex-input (both < 1 % of budget).
 
+## Feel features (December 2026)
+
+Implemented in `packages/core/src/features/` and wired through the pipeline and the
+director: EBU R128 loudness (`loudness.ts`), chroma and key (`chroma.ts`), groove
+(`groove.ts`), bar novelty (`novelty.ts`) and a valence/arousal proxy (`mood.ts`).
+The director uses them only for slow changes: palette hue from the key, saturation and
+bloom from arousal, contrast and zoom from energy, a phrase anchor on a novelty peak,
+and a strobe gate when pulse clarity is very low.
+
+- Verified only by unit tests on synthetic signals and by the three fixtures through
+  the real model. No real-music evaluation set yet; thresholds are not tuned on
+  techno, house, DnB, trance or acoustic material.
+- Key detection is profile-based (Krumhansl-Schmuckler). Relative major/minor and
+  octave errors are expected; the estimate is smoothed over ~8 s, switches after two
+  beats, and reports unknown when the chroma is flat or the margin is small.
+- Mood is a feature proxy, not a trained model. Valence is the weak axis; treat it as
+  a slow prior. A small embedding model (MusiCNN/OpenL3/YAMNet) or MERT/MusicFM at low
+  cadence is the next step if the proxy is too coarse.
+- Novelty is a causal bar-level self-similarity check, normalised against the track's
+  own history. It is not a trained boundary detector; All-in-One/SongFormer remain
+  offline-only options for file mode.
+- Groove syncopation is a 16-step metric-weight proxy, not the full LHL index. Swing
+  and microtiming are read from onset phases and beat-period spread.
+- Loudness runs on the 22.05 kHz analysis copy; the monitor's full-rate copy is not
+  metered separately.
+- Meter is still restricted to 3/4 and 4/4; 5/4, 6/8 and 7/8 are not handled.
+
 ## Audit findings (December 2026)
 
 The correctness items from the audit are fixed; what is left is listed below.

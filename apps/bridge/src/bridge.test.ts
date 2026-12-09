@@ -554,6 +554,34 @@ describe('OscMap', () => {
     expect(map.phase(2250)).toBeCloseTo(0.5, 6);
   });
 
+  it('forwards feel, key, groove and section', () => {
+    map.onMessage(
+      JSON.stringify({
+        t: 'mod',
+        state: 'GROOVE',
+        tension: 0.2,
+        feel: {
+          valence: 0.7,
+          arousal: 0.4,
+          energy: 0.6,
+          confidence: 0.8,
+          key: 9,
+          mode: 'minor',
+          keyConfidence: 0.5,
+          pulseClarity: 0.9,
+          syncopation: 0.3,
+          novelty: 0.1,
+        },
+      }),
+      0,
+    );
+    const byAddress = new Map(sent.map((m) => [m.address, m.args.map((a) => a.value)]));
+    expect(byAddress.get('/autovj/feel')).toEqual([0.7, 0.4, 0.6, 0.8]);
+    expect(byAddress.get('/autovj/key')).toEqual([9, 'minor', 0.5]);
+    expect(byAddress.get('/autovj/groove')).toEqual([0.9, 0.3]);
+    expect(byAddress.get('/autovj/section')).toEqual([0.1]);
+  });
+
   it('rejects anything that is not a message object', () => {
     for (const text of ['', 'null', '[]', '"beat"', '{"t":1}', '{']) {
       expect(() => map.onMessage(text, 0), text).toThrow();

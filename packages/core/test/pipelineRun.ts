@@ -8,6 +8,11 @@ import { DEFAULT_DIRECTOR_CONFIG } from '../src/director/defaults';
 import { ShowDirector } from '../src/director/director';
 import { DEFAULT_SHOW_SETTINGS, type Cue, type CueMsg, type GridMsg } from '../src/director/types';
 import { BandEnvelopes } from '../src/features/envelopes';
+import { BarNovelty } from '../src/features/novelty';
+import { ChromaKey } from '../src/features/chroma';
+import { GrooveFeatures } from '../src/features/groove';
+import { LoudnessMeter } from '../src/features/loudness';
+import { MoodFeatures } from '../src/features/mood';
 import { SpectralFeatures } from '../src/features/spectral';
 import { StructureFeatures } from '../src/features/structure';
 import { MelFrontend } from '../src/mel/frontend';
@@ -122,6 +127,11 @@ export async function runTrack(
       envelopes: new BandEnvelopes(22050),
       spectral: new SpectralFeatures(),
       structure: new StructureFeatures(),
+      loudness: new LoudnessMeter(22050),
+      chroma: new ChromaKey(22050, 1024, 50),
+      groove: new GrooveFeatures(),
+      novelty: new BarNovelty(),
+      mood: new MoodFeatures(),
       wall: new ContextWallClock(),
       clock,
       director: new ShowDirector(DEFAULT_DIRECTOR_CONFIG, null, 11),

@@ -58,6 +58,28 @@ export interface EnvMsg {
   energy: number;
 }
 
+/** Slow feel signals the director uses for palette and scene choice. */
+export interface FeelMsg {
+  /** 0..1, negative to positive mood. */
+  valence: number;
+  /** 0..1, calm to intense. */
+  arousal: number;
+  /** 0..1 confidence in valence/arousal. */
+  confidence: number;
+  /** 0..1 short-term loudness normalised to the track's own range. */
+  energy: number;
+  /** 0..1; how unambiguous the pulse is. */
+  pulseClarity: number;
+  /** 0..1; off-grid onset activity. */
+  syncopation: number;
+  /** Pitch class 0..11 (C = 0), or -1 when unknown. */
+  key: number;
+  mode: 'major' | 'minor' | 'unknown';
+  keyConfidence: number;
+  /** 0..1 bar-level novelty. */
+  novelty: number;
+}
+
 export interface ModMsg {
   type: 'mod';
   state: DirectorState;
@@ -75,6 +97,8 @@ export interface ModMsg {
   style?: string;
   /** Side of the show in Duality mode; absent in every other style mode. */
   world?: World;
+  /** Slow feel signals; absent until the pipeline has produced them. */
+  feel?: FeelMsg;
 }
 
 /**

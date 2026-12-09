@@ -18,6 +18,11 @@ import {
   type ShowSettings,
 } from '../src/director/types';
 import { BandEnvelopes } from '../src/features/envelopes';
+import { BarNovelty } from '../src/features/novelty';
+import { ChromaKey } from '../src/features/chroma';
+import { GrooveFeatures } from '../src/features/groove';
+import { LoudnessMeter } from '../src/features/loudness';
+import { MoodFeatures } from '../src/features/mood';
 import { SpectralFeatures } from '../src/features/spectral';
 import { StructureFeatures } from '../src/features/structure';
 import { HOP, MelFrontend, N_BINS, N_MELS, SAMPLE_RATE } from '../src/mel/frontend';
@@ -96,6 +101,11 @@ function makeRig(settings: Partial<ShowSettings> = {}): Rig {
       envelopes: new BandEnvelopes(SAMPLE_RATE),
       spectral: new SpectralFeatures(),
       structure: new StructureFeatures(),
+      loudness: new LoudnessMeter(SAMPLE_RATE),
+      chroma: new ChromaKey(SAMPLE_RATE, 1024, 50),
+      groove: new GrooveFeatures(),
+      novelty: new BarNovelty(),
+      mood: new MoodFeatures(),
       wall: new ContextWallClock(),
       clock: rig.clock,
       director: new ShowDirector(DEFAULT_DIRECTOR_CONFIG, null, 7),
@@ -305,6 +315,22 @@ describe('ShowPipeline stream handling', () => {
     await intake.idle();
     // 5 quanta up to the held frame, then at most the 8 newest.
     expect(rig.envs.length).toBeLessThanOrEqual(13);
+  });
+
+  it('fills the slow feel fields on the beat features', async () => {
+    const rig = makeRig();
+    script(rig, 1, 0.5, 8);
+    await run(rig, 0, 5);
+    const withFeel = rig.mods.filter((m) => m.msg.feel !== undefined);
+    expect(withFeel.length).toBeGreaterThan(0);
+    const feel = withFeel[withFeel.length - 1].msg.feel!;
+    for (const value of [feel.valence, feel.arousal, feel.energy, feel.pulseClarity, feel.syncopation]) {
+      expect(Number.isFinite(value)).toBe(true);
+      expect(value).toBeGreaterThanOrEqual(0);
+      expect(value).toBeLessThanOrEqual(1);
+    }
+    expect(Number.isFinite(feel.key)).toBe(true);
+    expect(Number.isFinite(feel.novelty)).toBe(true);
   });
 });
 

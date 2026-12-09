@@ -2,7 +2,7 @@ import { WledCard } from './WledCard';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useSyncExternalStore } from 'react';
 import { DIRECTOR_STATES, STYLE_ALL, STYLE_AUTO, STYLE_DUALITY, styleName, styleOrder, styleSetById } from '@autovj/core';
-import type { DirectorState } from '@autovj/core';
+import type { DirectorState, FeelMsg } from '@autovj/core';
 import { detectParams, wrapScene } from '@autovj/visuals';
 import type { SceneSpec } from '@autovj/visuals';
 import type { ControlEngine } from './engine';
@@ -14,6 +14,14 @@ import { NextUp } from './NextUp';
 import { ScenesCard } from './ScenesCard';
 import { TransitionsCard } from './TransitionsCard';
 import { Row, Slider, Toggle } from './widgets';
+
+const KEY_NAMES = ['C', 'C#', 'D', 'D#', 'E', 'F', 'F#', 'G', 'G#', 'A', 'A#', 'B'];
+
+function feelLabel(feel: FeelMsg | undefined): string {
+  if (!feel) return '--';
+  const key = feel.key >= 0 ? `${KEY_NAMES[feel.key]} ${feel.mode === 'minor' ? 'min' : 'maj'}` : '--';
+  return `${key} · ${Math.round(feel.energy * 100)}%`;
+}
 
 function compileCheck(source: string): string | null {
   const canvas = document.createElement('canvas');
@@ -265,6 +273,16 @@ export function App({ engine }: { engine: ControlEngine }) {
             <div className="bar">
               <i style={{ width: `${Math.round((state.mod?.tension ?? 0) * 100)}%` }} />
             </div>
+          </div>
+          <div className="feel wide">
+            <span>mood</span>
+            <div className="bar" title="valence">
+              <i style={{ width: `${Math.round((state.mod?.feel?.valence ?? 0.5) * 100)}%` }} />
+            </div>
+            <div className="bar" title="arousal">
+              <i style={{ width: `${Math.round((state.mod?.feel?.arousal ?? 0.5) * 100)}%` }} />
+            </div>
+            <small>{feelLabel(state.mod?.feel)}</small>
           </div>
         </div>
         <div className="chips states">
