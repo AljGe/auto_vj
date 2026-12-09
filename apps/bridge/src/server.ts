@@ -1,5 +1,7 @@
 import { timingSafeEqual } from 'node:crypto';
-import { readFile } from 'node:fs/promises';
+import { createReadStream } from 'node:fs';
+import type { Stats } from 'node:fs';
+import { stat } from 'node:fs/promises';
 import http from 'node:http';
 import type { AddressInfo } from 'node:net';
 import os from 'node:os';
@@ -9,6 +11,10 @@ import { fileURLToPath } from 'node:url';
 import osc from 'osc';
 import { WebSocketServer, WebSocket } from 'ws';
 import { OscMap } from './oscMap.js';
+import { startWled } from './wled.js';
+import type { Wled, WledOptions } from './wled.js';
+import { WledControl, isWledControl } from './wledControl.js';
+import type { WledControlOptions } from './wledControl.js';
 
 const MIME: Record<string, string> = {
   '.html': 'text/html; charset=utf-8',
@@ -22,6 +28,8 @@ const MIME: Record<string, string> = {
   '.map': 'application/json; charset=utf-8',
   '.svg': 'image/svg+xml',
   '.png': 'image/png',
+  '.jpg': 'image/jpeg',
+  '.jpeg': 'image/jpeg',
   '.ico': 'image/x-icon',
 };
 
@@ -50,6 +58,10 @@ export interface BridgeOptions {
   allowedOrigins?: string[];
   /** When set, the WebSocket URL must carry `?token=<value>`. */
   token?: string;
+  /** A WLED controller to stream the LED bar to (DDP); the HUD may pick one when absent. */
+  wled?: WledOptions | null;
+  /** Test hooks for finding and checking WLED devices. */
+  wledControl?: Omit<WledControlOptions, 'fromCli'>;
 }
 
 export interface Bridge {
@@ -200,6 +212,20 @@ export async function startBridge(options: BridgeOptions = {}): Promise<Bridge> 
     }
   };
   const oscMap = new OscMap({ send: sendOsc });
+  let wled: Wled;
+  try {
+    wled = await startWled(options.wled ?? null, () => performance.now(), log);
+  } catch (err) {
+    udpReady = false;
+    udp.close();
+    throw new Error(`WLED socket: ${err instanceof Error ? err.message : String(err)}`);
+  }
+  const wledControl = new WledControl(wled, {
+    ...options.wledControl,
+    fromCli: Boolean(options.wled),
+    brightness: options.wled?.brightness,
+    gamma: options.wled?.gamma,
+  });
 
   const serve = async (req: http.IncomingMessage, res: http.ServerResponse): Promise<void> => {
     for (const [key, value] of Object.entries(CROSS_ORIGIN_HEADERS)) res.setHeader(key, value);
@@ -216,15 +242,86 @@ export async function startBridge(options: BridgeOptions = {}): Promise<Bridge> 
     const filePath = resolveStaticPath(staticDir, req.url ?? '/');
     if (filePath === 400) return reply(400, 'bad request');
     if (filePath === 403) return reply(403, 'forbidden');
-    let data: Buffer;
+    let st: Stats;
     try {
-      data = await readFile(filePath);
+      st = await stat(filePath);
     } catch {
       return reply(404, 'not found');
     }
+    if (!st.isFile()) return reply(404, 'not found');
+    const etag = `W/"${st.size.toString(16)}-${Math.trunc(st.mtimeMs).toString(16)}"`;
+    // Vite content-hashes everything under assets/, so those never change.
+    const relative = path.relative(staticDir, filePath);
+    const cacheControl = path.extname(filePath) === '.html'
+      ? 'no-cache'
+      : relative.startsWith(`assets${path.sep}`)
+        ? 'public, max-age=31536000, immutable'
+        : 'public, max-age=3600';
+    res.setHeader('ETag', etag);
+    res.setHeader('Cache-Control', cacheControl);
+    const inm = req.headers['if-none-match'];
+    if (inm !== undefined) {
+      const tags = inm.split(',').map((tag) => tag.trim());
+      if (tags.includes('*') || tags.includes(etag)) {
+        res.statusCode = 304;
+        res.end();
+        return;
+      }
+    }
     res.setHeader('Content-Type', MIME[path.extname(filePath)] ?? 'application/octet-stream');
-    res.setHeader('Content-Length', data.byteLength);
-    res.end(req.method === 'HEAD' ? undefined : data);
+    res.setHeader('Accept-Ranges', 'bytes');
+    // One byte range, as a media element or a resumable download asks for it.
+    // Multi-range requests fall back to the whole file, which is legal.
+    const range = req.headers.range;
+    let start = 0;
+    let end = st.size - 1;
+    let partial = false;
+    if (range !== undefined && st.size > 0) {
+      const m = /^bytes=(\d*)-(\d*)$/.exec(range.trim());
+      if (m && (m[1] !== '' || m[2] !== '')) {
+        if (m[1] === '') {
+          const suffix = Number(m[2]);
+          if (suffix > 0) {
+            start = Math.max(0, st.size - suffix);
+            partial = true;
+          }
+        } else {
+          start = Number(m[1]);
+          end = m[2] === '' ? st.size - 1 : Math.min(Number(m[2]), st.size - 1);
+          partial = start <= end;
+        }
+        if (!partial || start >= st.size) {
+          res.statusCode = 416;
+          res.setHeader('Content-Range', `bytes */${st.size}`);
+          res.end();
+          return;
+        }
+      }
+    }
+    const length = end - start + 1;
+    res.setHeader('Content-Length', String(length));
+    if (partial) {
+      res.statusCode = 206;
+      res.setHeader('Content-Range', `bytes ${start}-${end}/${st.size}`);
+    }
+    if (req.method === 'HEAD') {
+      if (!partial) res.statusCode = 200;
+      res.end();
+      return;
+    }
+    const stream = createReadStream(filePath, partial ? { start, end } : undefined);
+    res.on('close', () => stream.destroy());
+    stream.on('error', () => {
+      if (!res.headersSent) {
+        res.removeHeader('Content-Length');
+        res.removeHeader('ETag');
+        res.removeHeader('Cache-Control');
+        reply(404, 'not found');
+      } else {
+        res.destroy();
+      }
+    });
+    stream.pipe(res);
   };
 
   const server = http.createServer((req, res) => {
@@ -258,6 +355,7 @@ export async function startBridge(options: BridgeOptions = {}): Promise<Bridge> 
   } catch (err) {
     udpReady = false;
     udp.close();
+    await wled.close();
     if (isListening) server.close();
     throw err;
   }
@@ -298,8 +396,29 @@ export async function startBridge(options: BridgeOptions = {}): Promise<Bridge> 
     ws.on('message', (data, isBinary) => {
       if (isBinary) return;
       const text = data.toString();
+      // Device control from the HUD is answered to its sender and never relayed.
+      if (text.includes('"wled"')) {
+        let parsed: unknown = null;
+        try {
+          parsed = JSON.parse(text);
+        } catch {
+          // not control; falls through to the show path and its error
+        }
+        if (isWledControl(parsed)) {
+          wledControl
+            .handle(parsed)
+            .then((replies) => {
+              for (const reply of replies) {
+                if (ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify(reply));
+              }
+            })
+            .catch((err: unknown) => log(`bridge: WLED control failed: ${err instanceof Error ? err.message : String(err)}`));
+          return;
+        }
+      }
       try {
         oscMap.onMessage(text, performance.now());
+        wled.show.onMessage(text, performance.now());
       } catch {
         log('bridge: ignoring invalid message');
         return;
@@ -326,6 +445,7 @@ export async function startBridge(options: BridgeOptions = {}): Promise<Bridge> 
     async close() {
       clearInterval(phaseTimer);
       oscMap.close();
+      await wled.close();
       for (const client of wss.clients) client.terminate();
       const wssClosed = Promise.withResolvers<void>();
       wss.close(() => wssClosed.resolve());

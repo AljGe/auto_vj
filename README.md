@@ -69,8 +69,13 @@ Render scale sets the resolution of the scenes and bloom; the final composite al
 runs at the display's native size. With Adaptive resolution on (the default) the scale
 is a ceiling: the output window lowers the scene resolution, down to 0.5, when frames
 would miss the display refresh (from GPU timer queries where the browser has them, else
-from frame times), and raises it again between transitions. The HUD shows the scale in
-use under Output.
+from frame times), and raises it again between transitions. A 24 or 30 Hz projector is
+recognised after a few seconds and its whole, longer frame is used as the budget. The
+HUD shows the scale in use and the display refresh the output measured under Output.
+**Frame-rate cap** (off, 60, 30, 24) draws fewer frames than the display shows: on a
+laptop it saves GPU and battery and gives every frame more time, so the scale can stay
+higher. The HUD warns when the output, the beat model or the beat timing is falling
+behind and says what to change.
 
 Both settings apply on reload ("Reload to apply"). Without a WebGPU adapter, or when a
 model was never exported, the worker falls back to wasm / the Zero model and the card
@@ -108,6 +113,11 @@ Connect.
 | `--static <dir>` | built app | directory to serve |
 | `--allow-origin <origin>` | | extra allowed WebSocket origin; repeatable or comma-separated |
 | `--token <secret>` | | require `ws://<host>:8787/ws?token=<secret>` |
+| `--wled <host[:port]>` | off | stream the LED bar to a WLED controller (DDP, port 4048; IPv6 in brackets); the HUD can also pick one |
+| `--wled-leds <n>` | `60` | pixels on the bar (up to 2048) |
+| `--wled-fps <n>` | `40` | frames per second, 10-60 |
+| `--wled-brightness <0..1>` | `1` | master brightness |
+| `--wled-gamma <1..3>` | `2.2` | gamma applied before sending; `1` if WLED corrects gamma itself |
 
 Security: the bridge listens on loopback only unless `--host` says otherwise. A WebSocket
 is accepted from the bridge's own origin and from the localhost dev/preview ports
@@ -116,6 +126,45 @@ Origin need the token. Messages over 16 KiB close the socket. Keep the control p
 `localhost` even when the bridge is reachable on the LAN: `http://<lan-ip>:8787` is not
 a secure context, so the browser offers no audio capture there. A token typed into the
 bridge URL is stored with the other settings in this browser's `localStorage`.
+
+### WLED LED bar
+
+Pick the controller in the HUD's **LED bar (WLED)** card once the bridge is connected:
+type its address or name (`192.168.1.50`, `wled-bar.local`) or press **Scan network** and
+click a device. The LED count comes from the device and can be changed there, with
+brightness and gamma. The HUD remembers the bar and asks a freshly started bridge for it.
+Or set it when starting the bridge, which then shows in the card:
+
+```sh
+pnpm build && pnpm bridge -- --wled 192.168.1.50 --wled-leds 144
+```
+
+Before streaming to a device named in the HUD, the bridge resolves it, requires a private
+LAN address (10/8, 172.16/12, 192.168/16, 169.254/16, fc00::/7, fe80::/10; never loopback
+or public) and asks its `http://<ip>/json/info` for `"brand":"WLED"`. Only then does it
+send DDP, to that address and port 4048. A scan sends an mDNS question for `_wled._tcp`
+and asks `/json/info` of every address in the /24 of each private network the bridge
+machine is on (about 3 s). Under WSL2 in its default NAT mode that network is WSL's own,
+so the scan finds nothing: type the address instead (or use mirrored networking).
+
+The bridge renders one strip of pixels from the show (beats, kick and snare,
+director state and palette, Duality side, forecast, cues) and streams it to a WLED
+controller as DDP over UDP. WLED switches to realtime mode by itself when DDP arrives and
+returns to its own effect about 2.5 s after the stream stops; the bridge stops sending when
+the control page has been silent for 5 s. The bar is drawn left to right as WLED
+numbers its pixels.
+
+| Show | Bar |
+|---|---|
+| dark side (breakdowns, cooldowns) | dim palette dusk drifting along the bar, breathing over two bars, a white beam a few pixels wide in the middle |
+| groove | the palette rolls along the bar once a bar; each beat pushes a wave of light out from the centre |
+| build | lights from both ends towards the centre with the tension and the forecast; pulses on the beat |
+| count-in (forecast at least 50 % sure, last two bars) | the lit part closes in on the centre beat by beat; white in the last bar |
+| drop, peak | four palette blocks moving on by one each beat, hit by the kick, sparkled by the snare |
+| dark-side build near the drop | white grows out from the centre, as on the screen |
+| cut into the dark | black but for the beam for a beat, then the dark side fades up |
+| cut into the light | white, receding over a beat through Aero cyan and lime |
+| flash, strobe, blackout | as on the screen; a strobe never runs faster than its cue's cap (3 Hz with flash safety) |
 
 OSC messages, sent to the target UDP port:
 
@@ -128,6 +177,9 @@ OSC messages, sent to the target UDP port:
 | state | `/autovj/state` | `string AMBIENT \| GROOVE \| BUILDUP \| DROP \| COOLDOWN \| PEAK` |
 | tension | `/autovj/tension` | `float 0..1` |
 | style | `/autovj/style` | `string` style set id, on change (empty: all scenes) |
+| world | `/autovj/world` | `string light \| dark`, on change, in Duality mode (empty otherwise) |
+| transition | `/autovj/transition` | `string effect id, float ms`, with each crossfading `cut` cue, and with a hard cut into the light side that carries the blowout (played over one beat) |
+| cross | `/autovj/cross` | `string light \| dark`, on the beat of the cut that changes Duality side (`glass-drain` into the dark, `blowout` into the light) |
 | forecast | `/autovj/forecast` | `float beatsToDrop, float confidence` (64 and 0 when no drop is forecast) |
 | cue | `/autovj/cue` | `string name, string detail` (name up to 64 chars, detail up to 256) |
 | phase | `/autovj/phase` | `float 0..1` at 50 Hz |
@@ -135,7 +187,8 @@ OSC messages, sent to the target UDP port:
 Cue names are `cut` (detail: scene id), `flash` (amplitude), `strobe`
 (`on|off:subdivision:maxHz`), `blackout` (`on|off`) and `sting` (the section event:
 `drop`, `predrop`, `buildup`, `breakdown`, `peak`, `groove`, `phrase`, or `manual` for a
-sting fired by hand).
+sting fired by hand; `countin` is raised by the output itself and never sent). A cut cue
+that changes Duality side also sends `/autovj/cross`.
 
 Beats and cues are sent after their `leadMs` (clamped to +-2000 ms), so an engine that
 reacts on receipt lands on the beat.
@@ -185,11 +238,12 @@ dithers it, so HDR highlights roll off instead of clipping.
 Every crossfade runs through a transition effect: modern VJ ones (dissolve, luma fade,
 film burn, ripple, swirl, kaleidoscope, glitch, whip pan, zoom punch, slices, pixelate,
 iris, light wipe), classic slideware ones (cube, flip, doors, page curl, crumpled
-paper, shatter, blinds, checkerboard) and extinct novelty ones, the **Donk** family (star
-wipe, heart wipe, newspaper spin, tube off, dial-up, goo, meteor, hypno spiral, jelly). The director picks smooth ones for its bar-long
-crossfades (breakdowns, cooldowns, style changes) by state, and avoids repeating the last
+paper, shatter, blinds, checkerboard), **Extinct Futures** wipes (Aero water wipe,
+Vectorhearts ink, Alegria arm, auto-picked in Extinct Futures) and extinct novelty ones,
+the **Donk** family (star wipe, heart wipe, newspaper spin, tube off, dial-up, goo,
+meteor, hypno spiral, jelly), which the director scopes to **Fossil Record** (or uses if
+all other transitions are switched off). The director picks smooth ones for its bar-long
 three. With **Beat transitions on phrase cuts** on (the default), groove and peak phrase
-cuts become one-beat punch transitions that start on the bar line; drops always cut
 hard. In the Transitions card, click a name to cut to the next scene through it now,
 over the **Fire length**, and untick it to keep the director from picking it; **all** and
 **none** under a family name do that for the whole family.
@@ -213,12 +267,12 @@ each declared `uParamN` becomes a slider bound to exactly that element. A scene 
 shader fails to compile in the preview or the output window is flagged **shader failed**
 in the list instead of silently rendering black.
 
-Twenty-four built-in scenes cover ambient drift, grooves, builds, drops and peaks, from 2D
+Twenty-six built-in scenes cover ambient drift, grooves, builds, drops and peaks, from 2D
 feedback and flow fields to raymarched tunnels, column fields and mirror surfaces, plus
-five style pieces (`mercury`, `hyperbloom`, `acid-wave`, `y2k`, `aero`) and three night
-landscapes (`portal`, `lumen-stag`, `omen`). Feedback scenes read their own previous
-frame through `iChannel0`. Slider values persist per scene; a slider that was renamed or
-moved by an update starts from its new default.
+seven style pieces (`mercury`, `hyperbloom`, `acid-wave`, `y2k`, `aero`, `vectorhearts`,
+`pixel-plaza`) and three night landscapes (`portal`, `lumen-stag`, `omen`). Feedback scenes
+read their own previous frame through `iChannel0`. Slider values persist per scene; a slider
+that was renamed or moved by an update starts from its new default.
 
 ### Style sets
 
@@ -228,29 +282,111 @@ from the current set and pulls the palette towards the set's own colours.
 
 | Set | Scenes | Look |
 |---|---|---|
-| Inner Landscape | `portal`, `lumen-stag`, `omen`, `deep` | biospiritual night photography: a radiant opening in the clouds over a suburban treeline, a stag made of light, a forest fire under meteors |
-| Extinct Futures | `aero`, `y2k`, `hyperbloom`, `mercury`, `plasma`, `acid-wave`, `horizon`, `optik` | Frutiger Aero, Y2K chrome, hyperbloom, acid house, outrun, op-art |
+| Inner Landscape | `portal`, `lumen-stag`, `omen`, `deep`, and the depthscapes `forest-moon`, `rainbow-stag`, `barren`, `megalodon`, `fallen-rex`, `suburb-portal`, `ridge-omen` | biospiritual night photography: a radiant opening in the clouds over a suburban treeline, a stag made of light, a forest fire under meteors; still photographs turned into slow 2.5D shots |
+| Extinct Futures | `aero`, `vectorhearts`, `pixel-plaza`, `y2k`, `hyperbloom`, `mercury`, `plasma`, `acid-wave`, `horizon`, `optik` | Frutiger Aero (with caustic water and 2007-style equalizer bars), Vectorhearts / Metro Grunge silhouette dancer, Pixel Plaza (2000s Flash isometric club/icy plaza with BPM-dancing pixel avatars and melody speech bubbles), Y2K chrome, hyperbloom, acid house, outrun, op-art |
 | Fossil Record | `meteor-season`, `memphis`, `homepage` | dinosaurs under a meteor shower, Memphis confetti, a Web 1.0 page with a beat hit counter |
 | Light Lab | `nebula`, `kaleido-feedback`, `ink-flow`, `optik`, `deep`, `ridgeline`, `plasma`, `burst-particles` | abstract; director palette untouched |
 | Warehouse | `tunnel`, `corridor`, `laser-fans`, `fracture`, `starfield-warp`, `riser-rings`, `burst-particles`, `blocks`, `ridgeline` | club geometry in red, amber and UV |
 
-**Style** in the Show card: **Auto** moves to the next set at a breakdown once the set has
+**Depthscapes** are photographs with a depth map (`apps/web/public/landscapes/`), drawn by
+one shared shader in `scenes/inner.ts`: layered parallax from a camera that drifts
+glacially and cuts to a new angle (shifted eye, dolly, a little roll) on downbeats, every
+fourth bar and some bars between, winds a vertigo dolly into a forecast drop and slams in
+on it (the **Drift** slider sets how far it moves),
+fog banks at two depths that nearer trees cover, a light behind the foreground throwing
+rays through the gaps (it swells with the drop forecast and flares on the drop), ash
+in front of the lens, and laser episodes. Lasers come in on some four-bar blocks (the
+**Lasers** slider sets how many; always in the build before a drop and just after it),
+from a far point outside the picture, in the colour of the lights already in the photo.
+The photo is treated as a 3D surface (each pixel at its depth): beam fans are traced to
+the first surface they meet and land there as sharp, blown-out spots with light spilling
+onto the surface around them; scan fans cut the landscape along a line that follows its
+contours and sweeps across it. In the haze they show only in front of things. They play on the dark side (ambient, cooldown, build-up). To add
+one, make a depth map with [Depth Pro 2](https://github.com/apple-aiml-research/ml-depth-pro-2)
+(`uv run depth-pro-2 predict -i PHOTO -o OUT --save-png16` in its checkout; a CUDA GPU
+takes seconds a picture, and the model licence is research-only, non-commercial), then turn
+the photo and its `-depth16.png` (or an older Depth Pro map in the matplotlib `Spectral`
+colours, white for sky) into a photo and a 16-bit depth PNG with
+`uv run tools/landscapes/prepare.py PHOTO DEPTH ID`; if the photo has laser beams
+painted into it, lift them onto their own layer with `uv run tools/landscapes/beams.py ID
+R,G,B` (the beam colour; it prints the depth where they land, which goes in as
+`depthscape`'s `beams` option) so they move with what they hit instead of with the
+background behind them; make its background plate with
+`uv run tools/landscapes/plate.py ID` (below), then add a `depthscape(ID, name,
+light, tint, laser)` line to `DEPTHSCAPE_SCENES`, where `light` is the light's uv (v up) and
+depth (0 sky, 1 nearest) and `laser` the beam colour (x < 0: a rainbow hue per beam).
+A depthscape can also carry an **actor**: GLSL for whatever moves in the picture (a portal
+in the clouds, a fire behind a ridge, meteors), drawn after the photo and before the
+shared light, fog and ash. Each part sits on a layer at a depth and shows only where the
+photo lies behind it, so real trees, wires and hills cover it. `suburb-portal` and
+`ridge-omen` are the procedural `portal` and `omen` rebuilt this way on fog-free photos;
+for such photos, generate the landscape without fog, haze or visible light and let the
+scene add them. An actor scene that paints a new sky also wants a soft sky matte:
+`uv run tools/landscapes/matte.py ID` (after prepare.py and plate.py) writes
+`<id>-matte.png` and redraws the sky's edge in the depth map along it, so treelines and
+wires keep their soft edges and move with their own depth; pass `matte: true` to
+`depthscape`. Prepare such photos at their full size (`prepare.py ... --width 2752`): the
+camera magnifies the picture up to about 2x.
+A camera move uncovers what the photo never saw behind its near edges. The **background
+plate** (`<id>-plate.jpg`, its depth in the depth PNG's blue channel) has those strips
+painted in by LaMa (big-lama, Apache-2.0), and the shader shows it, on its own parallax,
+wherever the photo would smear across an uncovered gap; where even the plate runs out
+it shows a soft blur of it. At rest the photo is untouched. `plate.py` fetches CUDA
+PyTorch (about 2.5 GB, once) and the LaMa weights (about 200 MB, once, into the torch hub
+cache); it runs on an NVIDIA GPU when there is one (about 13 s a scene, mostly the mask)
+and falls back to the CPU (about 30-45 s). A scene without a plate renders as before. Scene `images` load into `iChannel1..3`; they are black until
+loaded.
+
+LaMa fills a large hole with a blurry continuation of the foreground, which reads as a
+ghost of the displaced edge. For a foreground too large for that (`suburb`, `ridge`,
+`barren`, `fallen-rex`) the plate is instead a clean background generated by Flux Fill
+(`flux1-fill-dev`, run through the local ComfyUI stack at `~/comfy`): the model
+regenerates the scene without the foreground, and the shader samples it the same way.
+The hole mask is the same one `plate.py` computes; the prompt describes the scene
+without the foreground. The plate's depth still comes from `plate.py`'s far-side fill.
+
+**Style** in the Show card: **Duality** (the default) swings between the two sides of
+the Extinct show with the music. Breakdowns and cooldowns are the **dark side** (Inner
+Landscape); grooves, drops and peaks the **light side** (Extinct Futures and Fossil
+Record, taking turns on each return). A build stays on the side it began on, so a build
+out of a breakdown rises in the dark and its drop snaps to the light. On the dark side the
+director only uses slow transitions (dissolve, luma, film burn, ripple, swirl, iris, light
+wipe); on the light side it uses everything else plus dissolve, iris and light wipe.
+The change of side has its own transitions, never drawn at random: into the dark,
+**Glass shatter** (`glass-drain`): the light scene's glass cracks, the shards drain off
+the bottom with wet streaks, and a single white beam stands in black mist while the dark
+scene fades up. Into the light, **Exposure blowout** (`blowout`): as a dark-side build
+nears a confident drop, a central beam of light widens until the picture whites out; the
+drop is still a hard cut on its beat, and over the beat after it the white recedes
+through an Aero sunbeam and lens flare. Either can be switched off in the Transitions card. Stings play only
+on their own side (the **Side** field in the sting editor), and the HUD shows the side
+next to the set. Without enabled scenes on both sides Duality behaves like Auto.
+**Auto** moves to the next set at a breakdown once the set has
 run 32 bars, or at a groove, cooldown or ambient phrase cut after 64 bars; never inside a
 build, drop or peak, so a build and its drop share one look. **All** ignores the sets;
-a set's name pins it. **Next style** (`Y`) steps on at once in Auto. Imported scenes
+a set's name pins it. **Next style** (`Y`) steps on at once in Auto, and within the side on screen in Duality. Imported scenes
 form their own set, `imported`. Sets with no enabled scene are skipped.
 
 ## Stings
 
-A sting is a small SVG animation that plays over the picture on a section event. The
-Stings card lists them: enable, **Test** (now), **Fire** (next beat), **S** (select for
-the hotkey), and **edit** for triggers, preset, length in beats, size and position,
-blend, glow, colour, kick pulse, every-Nth and probability.
+A sting is a small SVG animation or a line of text that plays over the picture on a
+section event. The Stings card lists them: enable, **Test** (now), **Fire** (next beat),
+**S** (select for the hotkey), and **edit** for triggers, preset, length in beats, size
+and position, blend, glow, colour, side (Duality mode), kick pulse, every-Nth and
+probability, and for text stings and the countdown the font and the look.
+
+**New text sting** makes a phrase into a sting (up to 120 characters; a newline or
+` / ` breaks a line). The phrase is shown as live text, never parsed as markup, so every
+word and letter can move on its own; it is sized to the sting's box. Looks: `plain`,
+`chrome`, `slime`, `gloss` (Aero), `hazard`, `rainbow`, `bubblegum`, `gold`, `whisper`
+(lowercase, subtitle-sized). With **Kick pulse** above 0 a text sting in `slam`, `chant`
+or `type-on` also jolts on the snare.
 
 | Trigger | Fires |
 |---|---|
 | `drop` | on the drop; replaces whatever sting is running |
 | `predrop` | one bar before a predicted drop |
+| `countin` | two bars before a forecast drop once the forecast is at least 50 % sure (raised by the output from the forecast); a `predrop` while a count-in runs starts nothing |
 | `buildup`, `breakdown`, `peak`, `groove` | when that section starts |
 | `phrase` | on every phrase boundary |
 | `manual` | only by button or hotkey |
@@ -259,7 +395,7 @@ blend, glow, colour, kick pulse, every-Nth and probability.
 |---|---|
 | `stamp` | scale 1.4 to 1 within an eighth, hold, fade over two beats |
 | `draw-on` | strokes trace on one after another, then the fill fades in |
-| `countdown` | numerals on the beats (4-3-2-1 over the pre-drop bar); needs no SVG |
+| `countdown` | numerals on the beats, growing towards the drop: 8 to 1 over two bars for a count-in, 4-3-2-1 over the pre-drop bar. The last bar is hot: each numeral slams in with a turn, shakes on the sixteenths and splits red/cyan, harder every beat; "1" hits again on the off-beat and flies through the screen into the drop. Started by `countin` or `predrop` it follows the live forecast (holding still or running up to twice as fast, never backwards). Needs no SVG |
 | `drift` | slow float, rotate and fade |
 | `pulse` | scale and opacity kick on every beat |
 | `spin` | one turn per four beats |
@@ -269,6 +405,15 @@ blend, glow, colour, kick pulse, every-Nth and probability.
 | `bounce` | hops on every beat, squashed on the beat and stretched on the way up |
 | `pop-in` | each top-level element of the SVG pops in after the last, with an overshoot |
 | `newspaper` | spins in from a dot over up to two beats, holds, then drops away |
+| `whisper` | a subtitle breathing in and out: slow fade, slight rise, nothing else |
+| `progress` | pops open; the last shape of the SVG (a progress bar) fills in uneven steps to 99 %, on the drop itself when fired by `predrop` or `countin` (and follows the forecast like the countdown) |
+| `widen` | pops in, holds so the face reads, then scales the SVG's last top-level part until it fills the frame |
+| `deflate` | pops in, waves articulated parts (legs, torso, shoulder-pivoted arm, head) on the beat, then suddenly jolts and deflates into part 5's crumpled balloon puddle (marks with fewer than 6 parts squash as a whole) |
+| `streak` | zips left to right with a beat-synced hop while stepping top-level SVG parts as crisp `steps(1, end)` sprite frames |
+| `slam` | text: each word alone, huge and centred, slams in on its own beat (half or quarter beats for long phrases); then the whole phrase lands, squashes on every beat and whip-pans out |
+| `chant` | text: the phrase stays up and every beat punches the next word while the others duck |
+| `type-on` | text: letters drop in one per sixteenth and squash as they land, the line bounces on the beats, and the letters fall away at the end |
+| `breathe` | text: words surface one after another out of a blur while the line slowly tracks out, then sink back; nothing on the beat (the dark side's mantras) |
 
 Stings are DOM above the canvas, in the output window and the preview. Their animations
 never run by themselves: each frame the show clock sets their position in beats since
@@ -278,20 +423,30 @@ the event, so they follow tempo changes and land on the beat; with no tempo a be
 (**tint** recolours the whole mark). Several stings on one trigger take turns; at most
 three play at once.
 
-Three mantra stings (`Mantra: door`, `held`, `sky`) ship disabled: enable them for a line
-of text drifting in on breakdowns, taking turns with the other breakdown stings.
+Six mantra stings (`Mantra: inner landscape`, `nothing disappears`, `ash`, `door`, `held`,
+`sky`) breathe a lowercase line in a slowly tracking serif in the lower third on
+breakdowns, dark side only.
+
+Built-in stings carry a revision. When a built-in is redesigned its revision goes up, and
+a browser's saved settings for an older revision are dropped except its on/off state
+(this happened to the countdown, the installer, the mantras and the Extinct phrases in
+December 2026).
 
 The **Extinct pack** (`apps/web/src/stings/extinct.ts`, ids `ext-*`) ships enabled:
-dead slang, lost manners, faded affirmations and Web 1.0 lines (Talk to the hand, As if!,
-Much obliged, Live Laugh Love, Under construction, Best viewed in 800x600, a visitor
-counter...), a sauropod, a meteor and a tombstone, spread over every section event, set
-in Comic Sans, Papyrus, Impact, Courier New, Brush Script, Jokerman and friends. The
+dead slang, lost manners, faded affirmations, Web 1.0 lines and 2010s mascots (Talk to
+the hand, EPIC FAIL, As if!, ROFLCOPTER, Much obliged, Live Laugh Love, Under
+construction, Best viewed in 800x600, a visitor counter, a 2010s twee owl/mustache
+stamp, a widening CalArts bean smile, a deflating Corporate Memphis startup wave, a
+sprite-stepped 8-bit Nyan rainbow streak...), a sauropod, a meteor and a tombstone, spread over
+(`slam` on drops and peaks, `chant` and `type-on` on grooves, builds and phrases). The
 fonts are local font stacks only: where a font is not installed (Comic Sans and Papyrus
 usually are not on Linux) the browser's cursive, fantasy or serif fallback is used, and
 `textLength` keeps every line its designed width. **All on** / **All off** above the list
-switches the whole pack.
+switches the whole pack. It plays on the light side only in Duality mode; its
+pre-drop mark is a 2007 installer, "Installing Extinction_v2.0...", whose bar reaches
+99 % on the drop.
 
-Eight original marks are built in: Burst (drop), Countdown (pre-drop), Rings (build-up),
+Eight original marks are built in: Burst (drop), Countdown (count-in and pre-drop), Rings (build-up),
 Prism (breakdown), Bolt (peak), Chevrons (manual), and Wave (groove) and Diamond
 (phrase), which start disabled.
 
@@ -309,7 +464,7 @@ before the sheet is dropped. The card reports what was removed. Imports persist 
 | Key | Action |
 |---|---|
 | `N` | next scene |
-| `Y` | next style set (Auto only) |
+| `Y` | next style set (Auto; Duality within the side) |
 | `B` | blackout |
 | `S` | fire the selected sting on the next beat |
 | `Space` | auto director on/off |
@@ -317,7 +472,7 @@ before the sheet is dropped. The card reports what was removed. Imports persist 
 | `Up` / `Down` | intensity +/- 0.05 |
 | `O` | open the output window |
 | `F` | fullscreen the control window |
-| `Tab` | hide/show the panels (the monitor column stays) |
+| `H` | hide/show the panels (the monitor column stays) |
 
 ## Sync calibration
 
@@ -325,7 +480,9 @@ The analysis runs ~11-17 ms ahead of the beat at the capture point, but monitor 
 interface buffering add latency the page cannot see. Play a track with a hard kick,
 watch the kick against the beat flash, and move the **Visual offset** slider until they
 line up; the value is applied to every cue, envelope and sting and persists in
-`localStorage`. Enable **Beat border flash** for a border-only calibration pulse. With a
+`localStorage`. The output already draws each frame for the moment it reaches the screen
+(one display refresh ahead), so the offset only covers the audio path and the display's
+own processing; recalibrate when you change displays. Enable **Beat border flash** for a border-only calibration pulse. With a
 file source, calibrate with **Monitor audio** on: the monitor is aligned to the analysis
 copy, so the offset you find is the output latency, as for any other source.
 
@@ -351,7 +508,7 @@ ships next to the model.
 
 ```sh
 pnpm typecheck
-pnpm test                    # core parity + behaviour, visuals, bridge OSC
+pnpm test                    # core parity + behaviour, visuals, bridge OSC and WLED
 pnpm build && pnpm e2e       # Playwright: latency proof, output, stings, source switching
 ```
 

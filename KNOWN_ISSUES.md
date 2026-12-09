@@ -59,7 +59,38 @@ devices in Chromium.
   stills, not in motion.
 - With MIDI clock in, beats reuse stale features; that path was not tested with the new
   director. A rare off-phase re-anchor there bumps the bar index without a bar start.
-- Snare hits (`takeSnareHit()`) are detected and discarded.
+- The `snare` envelope is gated by an onset latch (a jump over its own lagged copy,
+  decaying over 0.12 s), so a steady noise floor no longer reads as a hit. It was
+  measured on synthetic bursts and steady noise only, not on real drums.
+
+## Laptop microphone input
+
+Measured only through `packages/core/test/micSim.ts`: band limits, comb-filter reverb,
+four synthetic talkers plus hiss and a peak level applied to the three fixtures. Never checked
+with a real laptop microphone in a real room. The simulator's crowd is an assumption: an
+earlier version that switched its loudness every 100 ms hurt the director far more.
+
+- `micRobustness.test.ts` asserts what holds. Typical laptop (150 Hz-8 kHz, reverb,
+  crowd at 15 dB SNR): `edm128` beat F 0.91, drop on bar 24. The build is entered at bar
+  22.5 (clean: 18.7), half a bar before the latest point that still arms the drop, so this case is fragile.
+  At -40 dBFS peak the build comes at 19.75 instead: the level changes the features through the
+  relative gates, so results are not level-independent.
+- Bad laptop (250 Hz-6 kHz, -35 dBFS peak, 6 dB SNR): tempo is right once the music is
+  back, but `edm128` shows a false groove in the breakdown and misses its drop (build at
+  bar 23.2, too late to arm).
+- Crowd noise compresses every build marker (roll density reads 2.4 instead of 4 onsets
+  per beat under a 16th roll, brightness and noisiness barely move), so builds are late.
+  There is no noise-floor estimate; subtracting one would also eat sustained bass and pads.
+- In a breakdown that is mostly crowd, the clock loses lock and relocks on noise at a wrong
+  tempo (64, 107, 215 BPM seen). The grid-fit rule in `BeatClock` drops that lock about two
+  bars after the groove returns; until then the grid is wrong.
+- Band-limited input: the breakdown is entered on the two-kickless-bars rule (bar 10
+  instead of 8.5) because the level hardly falls without the low end.
+- The model-input trim (`ShowPipeline`, up to +40 dB, 3 dB/s, never a cut) is not shown
+  in the HUD, and there is no input meter or clipping warning.
+- Clipping was simulated with `tanh` only, not with real converter clipping or the
+  operating system's own processing (Windows audio enhancements, macOS voice isolation),
+  which the browser's capture constraints do not turn off.
 
 ## Timing
 
@@ -82,6 +113,25 @@ devices in Chromium.
   two scrubbed frames, the Fossil Record scenes (`meteor-season` 8.4 ms, `memphis`
   3.3 ms, `homepage` 0.9 ms at 640x360 on lavapipe) on six-frame sheets and a live
   preview frame. None was seen in motion against real audio or on a real GPU.
+- The Extinct Futures additions (December 2026) were judged on software WebGL
+  (lavapipe) stills only, never in motion against real audio or on a real GPU:
+  upgraded `aero` (5.7 ms @640x360) and `vectorhearts` (7.9 ms @640x360) on synthetic
+  groove/snare stills; `aero-wipe` (0.6 ms), `ink-bloom` (0.5 ms) and `alegria-wipe`
+  (0.7 ms) on the 7-step transition contact sheet; `ext-twee` and `ext-bean-mouth`
+  (`widen` preset) on static and widened DOM captures. `ink-bloom` inverts the frame
+  across `p = 0.5` once per cut; this is outside the strobe cap and was not measured
+  against a flash-safety limit. `vectorhearts` shifts its background gradient on
+  `uSnare`, which was judged on synthetic envelope values only. Its dancer was
+  redesigned (beanie instead of a swept ponytail, fist pump clear of the head,
+  cables down the chest) and judged on a 16-phase still sweep at 640x640, not in
+  motion.
+- The backlog additions (December 2026) were judged on software WebGL (lavapipe) stills
+  and Chromium DOM captures only, never in motion against real audio or on a real GPU:
+  `pixel-plaza` (16.7 ms median frame period at 640x360 on lavapipe; isometric Flash
+  virtual world with pixel avatars and melody-triggered speech bubbles), `ext-memphis-subvert` (`deflate` articulated wave-to-puddle preset),
+  and `ext-nyan` (`streak` 4-frame sprite-stepped rainbow zip). Because auto-vj is
+  visual-only, neither sting synthesizes or cuts audio (no synth chord cut-out for
+  Corporate Memphis, no chiptune arpeggio for Nyan Cat).
 - `meteor` and `crt-off` brighten a small area once per transition (impact glow, the
   collapsed line and dot); `memphis` holds a large near-white field; the
   `meteor-season` drop glow fades over about 6 s. None was measured against a
@@ -93,10 +143,41 @@ devices in Chromium.
   fallback to the designed width, which can look squeezed.
 - The nine Donk transitions joined the director's pool, so about a third of cuts
   can now be novelty effects; there is no per-style weighting (e.g. Donk only in
-  Fossil Record). Use **none** under Donk in the Transitions card to exclude them.
+  Fossil Record). Duality mode keeps them off the dark side only. Use **none** under Donk in the Transitions card to exclude them.
 - `pop-in` animates at most 24 top-level elements of an imported SVG; a top-level
   element with a `transform` attribute is wrapped in a group so the animation does not
   replace it.
+
+- Kinetic text stings, the two-bar count-in and the light/dark crossings (December 2026)
+  were judged on Chromium screenshots of the demo with software WebGL (lavapipe), never in
+  motion against real music or on a real GPU. On lavapipe the output already takes 70-90 ms
+  a frame; with a text sting on top it measured 35-90 ms (`slam` with a gradient look up
+  to about 90), the same range as an SVG WordArt sting. Before the slot glow was taken off
+  the loud phrases a `slam` measured about 410 ms a frame: a CSS filter over words scaled
+  for a slam is expensive without GPU raster, so keep `glow` at 0 on big text stings.
+  Gradient looks (`background-clip: text` plus a stroke) are the next largest cost.
+- Text stings use local font stacks; the screenshots show the fallbacks (no Papyrus or
+  Comic Sans installed). The fit is measured once when a sting starts: a font that loads
+  late, or a resize during a sting, keeps the first layout until the next one.
+- The snare jolt of `slam`/`chant`/`type-on` follows the onset-gated snare envelope, which
+  was never looked at on real drums; it may jitter on hi-hat-heavy material. Kick pulse 0
+  turns it off.
+- `countin` comes from the visuals' forecast (`dropAt`, 50 % smoothed confidence, two bars
+  ahead), so it inherits every forecast limit above. A forecast that moves by most of a
+  beat or more restarts the countdown; a smaller move is followed by holding still or
+  running up to twice as fast. The demo raises count-ins of its own, which restart a
+  running countdown (the e2e test fires its countdown with the `manual` trigger only).
+- The pre-drop whiteout on the dark side (`whiteout`, up to a near-white frame) ramps over
+  the last four bars and falls over about half a second; the `blowout` transition then
+  recedes from white over one beat. Neither was measured against a flash-safety limit, and
+  a forecast that is withdrawn late lets a bright frame fall back to the dark scene within
+  about a second.
+- `glass-drain` costs 5.1 ms and `blowout` 0.5 ms at 640x360 on lavapipe. Both were judged
+  on the two-letter contact sheet at seven steps. The crossing transitions are picked only
+  in Duality mode; a breakdown whose cut the build replaces before the bar line passes the
+  crossing on to the build's cut.
+- `/autovj/cross` is sent on the crossing cut; mapping it to a blackout, haze, a single
+  beam or blinders is left to the lighting desk. Nothing drives lasers or fog directly.
 
 - `aero` mixes a fixed aqua and lime half-and-half with the director palette, so it
   follows palette changes less than every other scene. `hyperbloom` is written to
@@ -128,7 +209,8 @@ devices in Chromium.
   cap, and were not measured against a flash-safety limit.
 - Transition picks are random within the state's pool; there is no link yet between the
   effect and the music (e.g. glitch on snare rolls, slower curls at lower energy).
-- OSC `cut` cues still carry only the scene id; the transition id is not sent.
+- OSC `cut` cues still carry only the scene id; the transition goes out separately as
+  `/autovj/transition` (effect id and length) for crossfading cuts, none for hard cuts.
 - `transitionsOff` and `phraseFx` are new `ShowSettings` fields; `pipeline.test.ts`'s
   PEAK phrase-cut check now selects all post-drop cuts instead of hard ones (same timing
   assertion, plus a check that each is a one-beat transition).
@@ -156,12 +238,181 @@ devices in Chromium.
   breaking the Vite dev server and the ONNX wasm loader.
 - The file source is held in memory twice (analysis copy and full-rate monitor copy).
 
+## Duality mode (December 2026)
+
+- The side follows the director's state only: AMBIENT and COOLDOWN are dark, GROOVE, DROP
+  and PEAK light, BUILDUP keeps its side. Covered by director unit tests on synthetic
+  features and one 50 s demo run (Extinct Futures, then Inner Landscape, then Fossil
+  Record). `pipeline.test.ts` runs with an empty catalog, so Duality is not exercised on
+  the fixtures. Never judged on a real set.
+- A COOLDOWN of `cooldownMinBars` followed by a GROOVE swings dark and back to light
+  within a few bars; whether that reads as intended on real tracks is untested.
+- A drop the fast path takes and the features then retract goes back to the old side
+  and set, but its cut to the light side has already been shown.
+- Saved settings keep their old `styleSet`: a browser that ran Auto before gets Auto,
+  not Duality. Duality is the default for fresh settings only.
+- The installer and the new mantras were checked as a static render through the real
+  sanitiser (the installer at 45 % and 99 %), not in motion over a show. The mantra
+  font is the system serif stack (Georgia first); it was rendered with a fallback serif.
+- `/autovj/world` and `/autovj/transition` were tested against the bridge's loopback
+  OSC receiver only, not with a lighting desk.
+
+## Depthscapes (December 2026)
+
+- Five photo scenes from AI-generated stills and Apple Depth Pro maps. The colour-coded maps
+  are decoded by projection onto matplotlib `Spectral`, smoothed with an edge-preserving
+  filter (radius 4, three passes) and spread with a softened equalisation curve, so depth
+  is ordinal, not metric. Output is 16-bit (58-65 k distinct levels a map, against 255
+  before), packed into red and green and recombined in the shader; the packing rules out
+  mipmaps, so the depth texture is sampled without them. Where the source map itself is
+  coarse, the smoothing turns its steps into ramps rather than recovering detail; the
+  flat-neighbour share is still 44 % on Rainbow Stag (large flat areas). Pixels the colour
+  map leaves out (the stag's body is darker than Spectral's first colour) are read as
+  nearest. The depth PNGs grew to 1-2.7 MB each (8 MB for five).
+- Camera shots: the view cuts to a new angle (eye offset, dolly, roll) on the downbeat of
+  every fourth bar and about a third of the others, easing in over about 0.1 bar; the
+  forecast drop winds a vertigo dolly and the drop slams in. Cut bars come from a hash of
+  the bar number, not from the music's phrasing beyond the bar grid, and depend on
+  `uBarTime` being phase-locked to real downbeats. Zoom grows with the move to keep
+  layers inside the picture, so big moves crop tighter. Disoccluded areas behind
+  silhouettes stretch (steep parallax has nothing to show there), most visibly on
+  vertical trunks. Background plates now cover this: the
+  shader detects where the photo smears (a texel covering more than about 1.6 pixels) and
+  shows the plate there, marched on its own depth, and a mip-blur of the plate where the
+  plate would smear too. Judged on 16 stills of the stag and the moon forest with the
+  Drift slider at 1 (software WebGL, 960x540): no smears left. Edges lose their soft
+  halo (the stag's antlers come out thinner and harder than in the photo), the plate's
+  colours near glowing edges carry the glow (a purple cast where the antlers were), and
+  the plate's depth is 8-bit. The plate costs a second parallax march on the pixels near
+  edges during a move; frame cost unmeasured on a real GPU. The side-to-side shot move was
+  reduced by about a third (0.11 to 0.075 of the picture) to keep reveals within the
+  plates' strips. Plates come from `tools/landscapes/plate.py`: the hole is grown from
+  the near side of each depth jump (over 0.1 within 2 px) across depth-continuous pixels,
+  up to 128 px for a jump of 0.4 or more, plus 12 px of halo; 15-60 % of a picture
+  (60 % in the moon forest, whose foliage is all edges). LaMa is deterministic; plates
+  were checked by eye, and the whole landscapes folder is now 11 MB. The parallax march takes 24 to 72 steps, scaled with how far the view slides (about two
+  texels a step); its cost on a real GPU is unmeasured. Checked on stills 0.7 s apart on software WebGL, not in motion on a
+  real display or with real audio.
+- LaMa fills a large hole with a blurry continuation of the foreground, so on a wide
+  foreground (a treeline, a skeleton) the revealed strip shows a ghost of the displaced
+  edge: the "doubled treetops" and the soft shadow behind the wires. `suburb`, `ridge`,
+  `barren` and `fallen-rex` now use a clean background generated by Flux Fill
+  (`flux1-fill-dev-Q4_K.gguf` through the local ComfyUI stack at `~/comfy`, RTX 3080,
+  about 4-7 min a scene at 1920-2752 wide): the model regenerates the scene without the
+  foreground, and the shader samples it exactly as before. The hole mask is the same one
+  `plate.py` computes; the prompt describes the scene without the foreground. The plate's
+  depth still comes from `plate.py`'s far-side fill, so the plate's content is not
+  pixel-aligned with the photo's background; it only shows in the revealed strips, where
+  the photo's content is the foreground, so the mismatch is hidden. The other three
+  depthscapes keep the LaMa plates. Verified on stills of the four scenes at 1280x720
+  (software WebGL, Drift at 1): the treelines, wires, rainbow and rex are sharp and the
+  ghost is gone; not checked in motion, on a real GPU or with real audio.
+- Judged on stills from software WebGL (lavapipe) at 960x540, two frames 3 s apart per
+  scene, not in motion against real audio. Frame cost unmeasured: 24 parallax steps plus
+  14 ray taps on the depth map a pixel; on weak integrated graphics expect to need render
+  scale 0.75. Large camera drift (slider at 1) will show stretched edges behind foreground
+  silhouettes; not checked.
+- The light position and tint of each scene were set by eye from a thumbnail.
+- Lasers: judged on 6 frames per scene with the slider at 1, 2.4 s apart, on software
+  WebGL at render scale 0.5; not in motion, not on a real GPU. The 3D is a pseudo-distance
+  from the equalised (ordinal) depth, not metric, so beam paths and scan lines are
+  plausible rather than true. Beams trace 24 depth samples each to the first place they cross
+  the visible surface, refine it with 6 bisection steps and end exactly on it (up to
+  150 extra taps a pixel in a beam block); cost unmeasured. A crossing counts only within
+  a thin shell behind the surface (12 % + 0.15), so a beam passing behind an object is
+  not stopped by it, and one between two samples can still slip through a twig. Scan lines fade on ragged depth
+  (foliage), and tree outlines they light look jagged at render scale 0.5. Hit spots are
+  HDR 3.2 and not measured against a flash limit (small, never blinking; episodes fade
+  over a quarter bar). The laser episodes are not sent over OSC, so a real laser rig
+  cannot follow them yet.
+- The depth maps are now at the photo's size (1920 wide), upsampled with a joint bilateral
+  filter guided by the photo instead of dilated and blurred; in dark, low-contrast parts
+  the guide is weak and edges follow the 1024-wide source.
+- Painted beams (Megalodon, Fallen Rex): Depth Pro gives a beam in the air the depth of
+  what lies behind it, so under parallax it came loose from the spot it hits.
+  `tools/landscapes/beams.py` finds them by colour (excess of the laser hue over the local
+  tint within about 100 px, grown from bright cores through connected haze, skipping
+  what lies on the subject), paints them out with LaMa into `<id>-clean.jpg` and keeps
+  the light they added as `<id>-beams.jpg`, drawn at one depth (0.70 shark, 0.76 rex) on
+  iChannel0 (a fourth scene image binds there when the scene has no feedback). One depth
+  per scene is an approximation: a beam really recedes towards its source, so its far
+  end moves a little too much. A soft green glow stays in the clean photos at background
+  depth, a faint stub of a rex beam stays near the top edge, and a few beam-lit leaves
+  went onto the beam layer. Checked on 16 stills on software WebGL with Drift at 1: the
+  beams stay on the triangle and the cross.
+- Built-in scenes may now have four sliders (the depthscapes); the test cap was raised
+  from three.
+- The photos (1.6 MB) are served from `apps/web/public/landscapes/`; the renderer loads them
+  on `prepare`. A thumbnail waits up to about 10 s for its images. A lost WebGL context
+  does not reload them (no context-loss handling anywhere in the renderer).
+- Hand-cutting to a depthscape while the director is on the light side keeps light-side
+  stings on top of it (stings follow the director's side, not the scene's set).
+
+- Seven fog-free plates (`clearing`, `ridge`, `suburb`, `kelp`, `reef`, `wasteland`,
+  `outlook`; Gemini stills, Depth Pro 2 H+ depth read from its 16-bit inverse-depth PNG).
+  Their depth is resized and toned, not smoothed or guided. `suburb` and `ridge` carry the
+  actor scenes `suburb-portal` and `ridge-omen`; the other five are not registered yet.
+  The landscapes folder is now 32 MB (the 1920-wide depth PNGs are 1.3-3.5 MB each).
+- The `clearing` plate is unusable for a stag scene: LaMa smears the forest behind the two
+  near trunk pairs (hole 66 %) and leaves dark ghost stumps at their feet. Painting the far
+  layer first and the near trunks second made it worse (LaMa paints a trunk back into a
+  trunk-shaped hole; widening the hole gives flat strips with seams). A plate generated as
+  an edit of the same picture with the near trunks removed is the likely fix. `outlook`'s
+  plate gets a hazy, fog-like sky; it would show in revealed strips.
+- `suburb-portal` and `ridge-omen` were judged on stills: three shots each at 1600x900 and
+  3x crops of the wires and treelines (software WebGL, the demo's synthetic music), not in
+  motion, on a real GPU or with real audio; frame cost unmeasured (a depthscape plus about
+  ten noise octaves a pixel). Positions and lights were set by eye. The ridge impact on the
+  drop (HDR 1.8) and the portal ring were not measured against a flash-safety limit. Their
+  Lasers default to 0 and Drift to 0.15: at the depthscapes' usual 0.5 a big shot smeared
+  the ridge's foreground and doubled treetops from the plate. The drop's dolly slam is not
+  scaled by Drift and may still uncover more than the plates hold.
+- Pixelated edges (wires in dashes, stepped treelines) came from three causes, now addressed
+  for these two photos only: the photos were scaled to 1920 although the camera magnifies up
+  to about 2x (now 2752, the source size); Depth Pro 2 draws silhouettes as a ramp whose
+  in-between texels float on their own under parallax (`prepare.py` now snaps edges to one
+  side, for grayscale input); and the new sky was cut in by depth (now by the soft matte from
+  `matte.py`, counted linearly in the light, fog and layers through `gSky`). Land-against-land
+  edges (a tree in front of the fire) have no matte: their cover is anti-aliased with
+  `fwidth` only, so they stay harder than the photo. A move that uncovers sky behind a treeline used to show
+  the photo's old, dark sky from the plate as a band along the trees; the photo's and the
+  plate's parts of a pixel now take the new sky separately (`putSky`). Checked on three
+  shots per scene with Drift at 1, not in motion. The matte is noisy where tree and sky
+  are close in colour (it is grain-like at 1:1). A thin bright line can show along a gap
+  between two crowns under the portal's beam at its brightest. The five older depthscapes
+  (Depth Pro 1, 1920 wide, no matte) keep their stepped edges; `clearing`, `kelp`, `reef`,
+  `wasteland` and `outlook` were prepared before the snapping and at 1920 and need
+  preparing again.
+- The new suburb and ridge files are larger (depth PNGs 2.7 and 3.3 MB at 2752 wide).
+
+- Depth Pro and Depth Pro 2 weights are under Apple's research-only, non-commercial licence;
+  whether depth maps made with them may be used in a paid show was not checked.
+
 ## Bridge
 
 - A control page served from `http://<lan-ip>:8787` is not a secure context, so audio
   capture does not work there; keep the control page on localhost.
 - OSC goes out as plain messages with `setTimeout` lead compensation, not as bundles
   with time tags.
+- The WLED bar (`--wled`, December 2026) was never seen on a real controller or real LEDs.
+  It was checked with unit tests and a local UDP receiver (DDP header, 30 frames a second
+  of 144 pixels from the CLI). Not checked: WLED's handling of the DDP data type byte
+  (sent as `0x0B`, RGB 8-bit), whether WLED applies its own gamma to realtime data (the
+  bridge applies 2.2 by default; `--wled-gamma 1` turns it off), RGBW strips, a bar
+  mounted the other way round, and Wi-Fi jitter. Frames go out on a timer with no lead
+  compensation, so the bar can lag the screen by up to a frame plus the network.
+- The HUD's device picker (December 2026) was tested against a bridge with faked lookups
+  (Playwright) and a real scan on the WSL2 test machine, which found nothing because WSL's
+  NAT network holds no devices (253 addresses in 2.8 s). Never run against a real WLED:
+  not checked that `/json/info` of current firmware carries `"brand":"WLED"` and
+  `leds.count` as parsed, nor that mDNS answers reach the bridge. The sweep covers only a
+  /24 around each private interface address, so on a wider network a device outside it
+  must be typed in. Anyone the bridge accepts on its WebSocket can switch the bar to
+  another WLED on the LAN or turn it off; the check stops them aiming UDP elsewhere.
+- The bar is a direct light source. Its strobe obeys the cue's cap, and the drop flash
+  and the white crossing are single events, but the kick wave, the snare sparkle and the
+  beat pulse of a build modulate brightness at the beat rate (about 2-3 Hz) and were not
+  measured against a flash-safety limit. The pattern ignores the visual offset.
 
 ## Dedicated GPU mode and the larger models
 
@@ -220,8 +471,45 @@ GPU. Budget 20 ms a step.
   history. Covered by simulated-load unit tests and one e2e run on software WebGL, where
   Chromium exposes timer queries and the scale went to the 0.5 floor. Never run on a real
   GPU, so oscillation, the 300 ms shrink delay and the 2 s grow delay are untuned; the
-  frame-time fallback (no timer queries) was only simulated. The 20 ms refresh cap means
-  a display slower than 50 Hz is read as missed frames.
+  frame-time fallback (no timer queries) was only simulated.
+- Slow displays (24/30 Hz projectors): a steady frame interval above 20 ms is taken for
+  the display's refresh once it is shown not to come from the GPU: with timer queries,
+  by fitting a 60 Hz frame and seeing the cadence stay slow; without, by one shrink to
+  the floor that gains nothing (a CPU-bound frame is treated the same way, which is what
+  it needs). Simulated only: a 2-4 s dip in scale after the output opens, then the full
+  frame budget. A scene too heavy to fit 16.7 ms even at the floor never proves the
+  display slow and stays at the floor. A 50 Hz display whose GPU-bound cadence is 25 fps
+  can be read as a 25 Hz display. Never seen on a real projector; whether rAF follows a
+  24 Hz secondary display (rather than the primary one) depends on OS and browser.
+- The output evaluates each frame one refresh ahead (the time it reaches the screen,
+  17 ms at 60 Hz, 42 ms at 24 Hz). Visual offsets calibrated before this change are
+  about one refresh too large. Display processing on top is the Visual offset's job.
+- Frame-rate cap (off/60/30/24): the output loop wakes on every refresh and draws when
+  the next frame is due, so 24 on a 60 Hz screen alternates 33 and 50 ms frames; the
+  scale controller budgets the capped interval. Simulated in the controller tests only;
+  power saving, smoothness and the interaction with a real compositor are unmeasured.
+  The present lead stays one display refresh with a cap, so a capped frame is evaluated
+  for its first refresh on screen, not the middle of its time there.
+- Performance warnings in the HUD (output below 85 % of its target for 4 s; model p95
+  over the 20 ms step budget or a backlog; beats reported more than 20 ms late). The
+  thresholds are guesses and were checked by unit test only, not against real slow
+  hardware.
+- e2e on software WebGL (lavapipe), December 2026: `output.spec` (scale 1 with adaptive
+  off: after ~12 s the output takes over 2 s a frame, falls silent and the HUD keeps the
+  old scale), `scenes.spec` (29-31 of 34 thumbnails in 30 s), `stings.spec` (4.8 s between
+  sting starts against < 3.4 s) and `nextup.spec` (the poll misses DROP, sees GROOVE or
+  PEAK) fail. `output.spec` fails identically with the output loop and scale controller
+  from before the slow-display work, so it predates it; the other three were not
+  bisected. All four look like frame cost on software rendering.
+- Live and Large report beats about 26 ms after they sound even with no compute cost
+  (`labelShift` 1 against Zero's 3; measured -26 ms against Zero's +14-15 ms on edm128 and
+  dnb174 with ONNX Runtime CPU in Node). In the browser the step time and any backlog
+  come on top. Cues for a beat therefore land late, and a negative Visual offset cannot
+  pull them earlier (a cue whose time has passed applies at once). Announcing beat N+1
+  from the clock's prediction at beat N would fix it; not implemented.
+- Envelopes reach the output at ~172 Hz; a frame keeps the peak kick, snare and air of
+  the samples it covers (mid and energy follow the newest), so transients between
+  frames are not lost at 24-30 fps. Judged by unit test only.
 - The composite now always runs at native resolution, so a render scale below 1 no
   longer shrinks it; on a 4K or HiDPI screen with a weak GPU that fixed cost is
   unmeasured.
@@ -231,32 +519,55 @@ GPU. Budget 20 ms a step.
 - `env` goes to the output window at ~172 Hz against ~60 fps; the mel filterbank
   multiplies a dense 513x128 matrix and the FFT is complex-input (both < 1 % of budget).
 
-## Research directions (December 2026), not implemented
+## Audit findings (December 2026)
 
-- An evaluation set from real music: DJ library exports (rekordbox/Serato beat grids,
-  downbeats and hot cues on drops), EDM-98 section labels, Harmonix/GTZAN beats; score
-  beat/downbeat F, boundary hit rate within a bar and drop latency in beats.
-- Tempo inside the filter (a full bar-pointer model over tempo and position at frame
-  rate, as in BeatNet), with CASM-style local tempo constraints, instead of the EMA clock.
-- A phrase (hypermeter) layer in the same filter, with novelty at bar lines as evidence,
-  to replace the anchor rules and the guessed anchor at track start.
-- A small causal structure model (labels intro/build-up/drop/breakdown/outro, "change in
-  k bars") trained on pseudo-labels from offline All-In-One/SongFormer/EDMFormer and
-  run per bar in the worker, to replace the forecast rule.
-- Bar embeddings and self-similarity, so a second build is expected to last as long as
-  the first.
-- Kick/snare/hat heads on the Beat This! Live backbone, so bass notes stop counting as
-  kicks and snare hits are used; real-time stem separation (HS-TasNet, RT-STT) as a
-  dedicated-GPU option.
+The correctness items from the audit are fixed; what is left is listed below.
 
-## Tests and tooling
+### Fixed
 
-- The root vitest config does not include `apps/web`; its pure-logic tests run inside
-  Playwright (`e2e/stings-unit.spec.ts`).
-- e2e needs `AUTOVJ_CHROMIUM` on NixOS/WSL (see README).
-- `e2e/control.spec.ts` "microphone input tracks the synthetic EDM track" is flaky on
-  software WebGL: the tempo did not settle within 0.8 BPM in 45 s in 4 of 5 runs
-  (2 of 2 with the previous scene set, 2 of 3 with the current one). The output and
-  source-switching specs each failed once in a full run and passed when re-run.
-  With the style scenes added it failed 2 of 3 more runs, once on the step-time bound
-  (median p95 23.3 ms against 23.2 ms).
+- `ShowDirector`: a kickless build's fast-path drop now retracts against the groove
+  level (`buildConfirmDb`, a new `DirectorConfig` field that `featuresConfirm` also
+  reads instead of a hardcoded 6 dB); a second onset inside the probe window no longer
+  replaces the armed probe; a probe whose window crosses `onBeat` completes instead of
+  being orphaned by `onBeat` clearing `this.armed`; the gapless drop path needs a build
+  peak, so a build that never had a kick goes through the armed path with its margin.
+- `ShowState.cues` is capped at 512 (oldest dropped), like `envQueue`.
+- `importShaders.wrapScene` strips comments before `PARAM_DECLARATION` and matches
+  declarations with initializers.
+- WebGPU: a pipeline whose device buffers cannot be made now falls back to wasm and
+  says so, instead of aborting init.
+- `capture-processor.js` origin: not a bug. `ShowPipeline.reset()` keeps the origin and
+  the wall clock re-measures from the next quanta, so a source switch needs no
+  re-announcement (checked against `resetAll`/`restartStream`).
+- Web: `StingsCard` beats slider uses `STING_LIMITS.maxBeats`; `WledCard` keeps the
+  address/LED text while it is being typed; an output window that never reports is
+  closed after 8 s; `watchOutput` runs every preview tick (a background tab throttles
+  the timer, so a closed window is still noticed within seconds); `loadPersisted` falls
+  back to the v1 blob when the v2 JSON is corrupt; `engine.ts` keeps the requested model
+  and GPU; `engine.dispose()` is wired to `pagehide`; `GpuCard` says Live reports beats
+  ~26 ms after they sound.
+- Bridge: `startWled` settles the socket on bind or the first `error`, so a machine
+  without IPv6 no longer hangs; the send path picks the family with `net.isIP` and falls
+  back to the other socket; `WledControl` remembers the typed host so a repeat `set`
+  does not re-resolve and re-probe; static serving answers `Range` with 206/416.
+- Hot paths: `measureTick` sorts a reused scratch array; the output loop resizes only
+  when the viewport changed; `runner.ts` reuses one `BigInt64Array` for the int64 feeds;
+  `ContextWallClock` keeps its minimum incrementally; `timeline.cancelTag`/`cancel`
+  compact in place.
+- `refreshScenes` sends the 404 KB of shader sources only when a scene is new or its
+  source changed; a toggle or slider reset goes out as a `scenePatch` (8 KB of enabled
+  flags and slider defaults) that the output merges into its list.
+- The analysis worker polls at 10 ms instead of 4 ms; every alarm is scheduled ahead of
+  its due time (MIDI ticks 12 ms, the missed-beat alarm 25 ms) and `pushQuantum` polls
+  after each quantum.
+- The snare band is gated by its onset detector instead of the detector's result being
+  discarded: a hit latches the band to 1 and decays over 0.12 s, so steady noise no
+  longer reads as a hit (0.98 before, under 0.2 after on the test signal).
+- The renderer's image cache no longer evicts an image a live slot shows or one the last
+  frame used, so a decode that finishes between frames cannot cause a reload.
+
+### Open
+
+- `snapshot()` clones up to 1.5 MB of sting SVGs (built-ins stripped, imports whole) on
+  every `hello`/`ready` and on start.
+- `fitText` forces write-then-read synchronous layout inside `rAF` when a text sting starts.

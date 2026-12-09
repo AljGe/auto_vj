@@ -5,7 +5,7 @@ import path from 'node:path';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import osc from 'osc';
 import WebSocket from 'ws';
-import { MAX_LEAD_MS, OscMap, type OscArg } from './oscMap';
+import { MAX_LEAD_MS, OscMap, PHASE_IDLE_MS, type OscArg } from './oscMap';
 import {
   allowedOrigins,
   isInside,
@@ -110,6 +110,33 @@ describe('bridge', () => {
     expect(style?.args[0]).toEqual({ type: 's', value: 'inner-landscape' });
   });
 
+  it('re-exports the Duality side when it changes', async () => {
+    ws.send(JSON.stringify({ t: 'mod', state: 'AMBIENT', tension: 0.1, style: 'inner-landscape', world: 'dark' }));
+    const world = await waitFor('/autovj/world');
+    expect(world?.args[0]).toEqual({ type: 's', value: 'dark' });
+  });
+
+  it('names the transition of a crossfading cut', async () => {
+    received.length = 0;
+    ws.send(JSON.stringify({ t: 'cue', leadMs: 0, name: 'cut', detail: 'portal', fx: 'luma', ms: 3750 }));
+    const fx = await waitFor('/autovj/transition');
+    expect(fx?.args[0]).toEqual({ type: 's', value: 'luma' });
+    expect(fx?.args[1].value).toBeCloseTo(3750, 3);
+    received.length = 0;
+  });
+
+  it('names the side a crossing cut enters, and ignores anything else', async () => {
+    received.length = 0;
+    ws.send(JSON.stringify({ t: 'cue', leadMs: 0, name: 'cut', detail: 'aero', fx: 'blowout', ms: 469, cross: 'light' }));
+    const cross = await waitFor('/autovj/cross');
+    expect(cross?.args[0]).toEqual({ type: 's', value: 'light' });
+    received.length = 0;
+    ws.send(JSON.stringify({ t: 'cue', leadMs: 0, name: 'cut', detail: 'x', cross: 'sideways' }));
+    await waitFor('/autovj/cue');
+    expect(received.some((m) => m.address === '/autovj/cross')).toBe(false);
+    received.length = 0;
+  });
+
   it('re-exports the drop forecast', async () => {
     ws.send(JSON.stringify({ t: 'mod', state: 'BUILDUP', tension: 0.9, dropIn: 7.5, dropConf: 0.8 }));
     const forecast = await waitFor('/autovj/forecast');
@@ -175,6 +202,27 @@ function get(
   return promise;
 }
 
+function request(
+  port: number,
+  target: string,
+  method = 'GET',
+  headers: Record<string, string> = {},
+): Promise<{ status: number; headers: http.IncomingHttpHeaders; body: Buffer }> {
+  const { promise, resolve, reject } = Promise.withResolvers<{
+    status: number;
+    headers: http.IncomingHttpHeaders;
+    body: Buffer;
+  }>();
+  const req = http.request({ host: '127.0.0.1', port, path: target, method, headers }, (res) => {
+    const chunks: Buffer[] = [];
+    res.on('data', (chunk: Buffer) => chunks.push(chunk));
+    res.on('end', () => resolve({ status: res.statusCode ?? 0, headers: res.headers, body: Buffer.concat(chunks) }));
+  });
+  req.on('error', reject);
+  req.end();
+  return promise;
+}
+
 describe('static files', () => {
   let bridge: Bridge;
   let root: string;
@@ -184,6 +232,11 @@ describe('static files', () => {
     await mkdir(path.join(root, 'dist'));
     await mkdir(path.join(root, 'dist-secret'));
     await writeFile(path.join(root, 'dist', 'index.html'), '<p>app</p>');
+    await writeFile(path.join(root, 'dist', 'photo.jpg'), Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10]));
+    await mkdir(path.join(root, 'dist', 'assets'));
+    await writeFile(path.join(root, 'dist', 'assets', 'app-abc123.js'), 'console.log(1);');
+    await writeFile(path.join(root, 'dist', 'notes.txt'), 'plain');
+    await mkdir(path.join(root, 'dist', 'folder'));
     await writeFile(path.join(root, 'dist-secret', 'secret.txt'), 'secret');
     await writeFile(path.join(root, 'outside.txt'), 'outside');
     bridge = await startBridge({ port: 0, oscPort: 9, staticDir: path.join(root, 'dist') });
@@ -234,6 +287,79 @@ describe('static files', () => {
     expect((await get(bridge.port, '/', 'POST')).status).toBe(405);
     const head = await get(bridge.port, '/', 'HEAD');
     expect(head).toEqual({ status: 200, body: '' });
+  });
+
+  it('tags static files with an ETag and a cache policy', async () => {
+    const html = await request(bridge.port, '/');
+    expect(html.status).toBe(200);
+    expect(html.headers.etag).toMatch(/^W\/"[0-9a-f]+-[0-9a-f]+"$/);
+    expect(html.headers['cache-control']).toBe('no-cache');
+    expect(html.headers['content-length']).toBe(String(html.body.length));
+
+    const asset = await request(bridge.port, '/assets/app-abc123.js');
+    expect(asset.status).toBe(200);
+    expect(asset.headers['cache-control']).toBe('public, max-age=31536000, immutable');
+    expect(asset.body.toString()).toBe('console.log(1);');
+
+    const other = await request(bridge.port, '/notes.txt');
+    expect(other.headers['cache-control']).toBe('public, max-age=3600');
+    expect(other.body.toString()).toBe('plain');
+  });
+
+  it('answers 304 to a matching If-None-Match and 200 to a stale one', async () => {
+    const first = await request(bridge.port, '/notes.txt');
+    const etag = String(first.headers.etag);
+    const cached = await request(bridge.port, '/notes.txt', 'GET', { 'If-None-Match': etag });
+    expect(cached.status).toBe(304);
+    expect(cached.body).toHaveLength(0);
+    expect(cached.headers.etag).toBe(etag);
+    expect(cached.headers['cache-control']).toBe('public, max-age=3600');
+    expect(cached.headers['cross-origin-opener-policy']).toBe('same-origin');
+
+    const list = await request(bridge.port, '/notes.txt', 'GET', { 'If-None-Match': `"nope", ${etag}` });
+    expect(list.status).toBe(304);
+    const star = await request(bridge.port, '/notes.txt', 'GET', { 'If-None-Match': '*' });
+    expect(star.status).toBe(304);
+    const stale = await request(bridge.port, '/notes.txt', 'GET', { 'If-None-Match': 'W/"0-0"' });
+    expect(stale.status).toBe(200);
+    expect(stale.body.toString()).toBe('plain');
+  });
+
+  it('serves a jpeg with its type and streams the body', async () => {
+    const res = await request(bridge.port, '/photo.jpg');
+    expect(res.status).toBe(200);
+    expect(res.headers['content-type']).toBe('image/jpeg');
+    expect(res.headers['content-length']).toBe('6');
+    expect([...res.body]).toEqual([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10]);
+  });
+
+  it('answers a byte range with 206 and the requested slice', async () => {
+    const whole = await request(bridge.port, '/photo.jpg');
+    expect(whole.headers['accept-ranges']).toBe('bytes');
+    const part = await request(bridge.port, '/photo.jpg', 'GET', { Range: 'bytes=2-3' });
+    expect(part.status).toBe(206);
+    expect(part.headers['content-range']).toBe('bytes 2-3/6');
+    expect(part.headers['content-length']).toBe('2');
+    expect([...part.body]).toEqual([0xff, 0xe0]);
+    const tail = await request(bridge.port, '/photo.jpg', 'GET', { Range: 'bytes=-2' });
+    expect(tail.status).toBe(206);
+    expect([...tail.body]).toEqual([0x00, 0x10]);
+    const open = await request(bridge.port, '/photo.jpg', 'GET', { Range: 'bytes=4-' });
+    expect(open.status).toBe(206);
+    expect([...open.body]).toEqual([0x00, 0x10]);
+    const past = await request(bridge.port, '/photo.jpg', 'GET', { Range: 'bytes=9-' });
+    expect(past.status).toBe(416);
+    expect(past.headers['content-range']).toBe('bytes */6');
+    // A range the server does not parse is answered with the whole file.
+    const multi = await request(bridge.port, '/photo.jpg', 'GET', { Range: 'bytes=0-1,3-4' });
+    expect(multi.status).toBe(200);
+    expect(multi.body).toHaveLength(6);
+  });
+
+  it('answers 404 for directories and missing files', async () => {
+    expect((await request(bridge.port, '/folder')).status).toBe(404);
+    expect((await request(bridge.port, '/folder/')).status).toBe(404);
+    expect((await request(bridge.port, '/nope.jpg')).status).toBe(404);
   });
 
   it('checks containment by path segment', () => {
@@ -404,6 +530,28 @@ describe('OscMap', () => {
     expect(String(sent[1].args[0].value)).toHaveLength(64);
     expect(sent[1].args[1].value).toBe('ab');
     expect(sent[2].args.map((a) => a.value)).toEqual(['', '']);
+  });
+
+  it('stops the phase after PHASE_IDLE_MS of silence and recovers on the next beat', () => {
+    map.onMessage(beat({ leadMs: 0, beatIndex: 1, bpm: 120 }), 1000);
+    expect(map.phase(1000)).toBeCloseTo(0, 6);
+    expect(map.phase(1000 + PHASE_IDLE_MS)).not.toBeNull();
+    expect(map.phase(1000 + PHASE_IDLE_MS + 1)).toBeNull();
+    // The idle state sticks until a beat arrives.
+    expect(map.phase(1000 + PHASE_IDLE_MS + 2)).toBeNull();
+    map.onMessage(beat({ leadMs: 0, beatIndex: 2, bpm: 120 }), 10_000);
+    expect(map.phase(10_000)).toBeCloseTo(0, 6);
+    expect(map.phase(10_000 + 250)).toBeCloseTo(0.5, 6);
+  });
+
+  it('does not let a delayed older beat rewind the clock', () => {
+    map.onMessage(beat({ leadMs: 0, beatIndex: 5, bpm: 120 }), 2000);
+    expect(map.phase(2000)).toBeCloseTo(0, 6);
+    // A beat due at 1000 arrives late, after the one at 2000.
+    map.onMessage(beat({ leadMs: -1000, beatIndex: 4, bpm: 60 }), 2000);
+    expect(sent.filter((m) => m.address === '/autovj/beat')).toHaveLength(2);
+    expect(map.phase(2000)).toBeCloseTo(0, 6);
+    expect(map.phase(2250)).toBeCloseTo(0.5, 6);
   });
 
   it('rejects anything that is not a message object', () => {

@@ -13,6 +13,8 @@ export interface OscSink {
 export const MAX_LEAD_MS = 2000;
 /** Scheduled sends kept at once; anything beyond is dropped. */
 export const MAX_PENDING = 1024;
+/** Silence after which `/autovj/phase` stops broadcasting, in milliseconds. */
+export const PHASE_IDLE_MS = 5000;
 const MAX_NAME_LENGTH = 64;
 const MAX_DETAIL_LENGTH = 256;
 const MAX_BPM = 1000;
@@ -31,6 +33,7 @@ const lead = (value: unknown): number =>
 export class OscMap {
   private lastBpm = 0;
   private lastStyle: string | null = null;
+  private lastWorld: string | null = null;
   private lastBeatMs = 0;
   private period = 0.5;
   private beatSeen = false;
@@ -67,15 +70,17 @@ export class OscMap {
         this.later(() => {
           this.sink.send('/autovj/beat', [beatIndex]);
           if (barIndex) this.sink.send('/autovj/downbeat', [barIndex]);
-          if (bpm > 0 && bpm <= MAX_BPM) {
-            if (Math.abs(bpm - this.lastBpm) > 0.005) {
-              this.lastBpm = bpm;
-              this.sink.send('/autovj/bpm', [f(bpm)]);
-            }
-            this.period = 60 / bpm;
+          const validBpm = bpm > 0 && bpm <= MAX_BPM;
+          if (validBpm && Math.abs(bpm - this.lastBpm) > 0.005) {
+            this.lastBpm = bpm;
+            this.sink.send('/autovj/bpm', [f(bpm)]);
           }
-          this.lastBeatMs = beatMs;
-          this.beatSeen = true;
+          // A delayed timer for an older beat must not rewind the clock.
+          if (!this.beatSeen || beatMs >= this.lastBeatMs) {
+            this.lastBeatMs = beatMs;
+            this.beatSeen = true;
+            if (validBpm) this.period = 60 / bpm;
+          }
         }, leadMs);
         break;
       }
@@ -90,6 +95,11 @@ export class OscMap {
           this.lastStyle = msg.style;
           this.sink.send('/autovj/style', [s(msg.style, MAX_NAME_LENGTH)]);
         }
+        // Duality side, on a change; empty outside Duality mode.
+        if (typeof msg.world === 'string' && msg.world !== this.lastWorld) {
+          this.lastWorld = msg.world;
+          this.sink.send('/autovj/world', [s(msg.world, MAX_NAME_LENGTH)]);
+        }
         // Beats to the forecast drop (as of sending) and its confidence; 0 confidence: none.
         if (typeof msg.dropConf === 'number') {
           this.sink.send('/autovj/forecast', [f(Math.max(0, num(msg.dropIn, 64))), f(msg.dropConf)]);
@@ -98,7 +108,15 @@ export class OscMap {
       case 'cue': {
         // Any cue kind passes through: the name and detail are opaque here.
         const args = [s(msg.name, MAX_NAME_LENGTH), s(msg.detail, MAX_DETAIL_LENGTH)];
-        this.later(() => this.sink.send('/autovj/cue', args), lead(msg.leadMs));
+        // A crossfading cut also names its transition effect and length.
+        const fx = typeof msg.fx === 'string' && msg.fx !== '' ? [s(msg.fx, MAX_NAME_LENGTH), f(msg.ms)] : null;
+        // The cut that changes Duality side names the side it enters, on the cut's beat (stage blackout, haze, beams...).
+        const cross = msg.cross === 'light' || msg.cross === 'dark' ? [s(msg.cross, MAX_NAME_LENGTH)] : null;
+        this.later(() => {
+          this.sink.send('/autovj/cue', args);
+          if (fx) this.sink.send('/autovj/transition', fx);
+          if (cross) this.sink.send('/autovj/cross', cross);
+        }, lead(msg.leadMs));
         break;
       }
       default:
@@ -109,6 +127,10 @@ export class OscMap {
   /** Beat phase 0..1 from the last beat and the current tempo, or null. */
   phase(nowMs: number): number | null {
     if (!this.beatSeen) return null;
+    if (nowMs - this.lastBeatMs > PHASE_IDLE_MS) {
+      this.beatSeen = false;
+      return null;
+    }
     const beats = (nowMs - this.lastBeatMs) / 1000 / this.period;
     const phase = beats - Math.floor(beats);
     return Number.isFinite(phase) ? phase : null;
