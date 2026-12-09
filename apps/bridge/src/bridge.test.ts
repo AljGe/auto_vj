@@ -1,5 +1,7 @@
 import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises';
+import { createSocket } from 'node:dgram';
 import http from 'node:http';
+import type { AddressInfo } from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -582,6 +584,32 @@ describe('OscMap', () => {
     expect(byAddress.get('/autovj/section')).toEqual([0.1]);
   });
 
+  it('re-exports the palette and visual modulators', () => {
+    map.onMessage(
+      JSON.stringify({
+        t: 'mod',
+        state: 'GROOVE',
+        tension: 0.2,
+        palette: [
+          [0, 0, 0],
+          [1, 0, 0],
+          [0, 1, 0],
+          [0, 0, 1],
+        ],
+        zoom: 1.1,
+        contrast: 1.2,
+        saturation: 0.9,
+        bloom: 1.3,
+      }),
+      0,
+    );
+    const palette = sent.find((m) => m.address === '/autovj/palette');
+    expect(palette?.args).toHaveLength(12);
+    expect(palette?.args[3].value).toBe(1);
+    const mod = sent.find((m) => m.address === '/autovj/mod');
+    expect(mod?.args.map((a) => a.value)).toEqual([1.1, 1.2, 0.9, 1.3]);
+  });
+
   it('rejects anything that is not a message object', () => {
     for (const text of ['', 'null', '[]', '"beat"', '{"t":1}', '{']) {
       expect(() => map.onMessage(text, 0), text).toThrow();
@@ -589,4 +617,78 @@ describe('OscMap', () => {
     expect(() => map.onMessage('{"t":"future-kind"}', 0)).not.toThrow();
     expect(sent).toEqual([]);
   });
+});
+
+describe('WLED output', () => {
+  it('sends realtime packets for the show messages', async () => {
+    const receiver = createSocket('udp4');
+    const first = Promise.withResolvers<Buffer>();
+    receiver.once('message', (msg) => first.resolve(Buffer.from(msg)));
+    const bound = Promise.withResolvers<void>();
+    receiver.bind(0, '127.0.0.1', () => bound.resolve());
+    await bound.promise;
+    const port = (receiver.address() as AddressInfo).port;
+    const bridge = await startBridge({
+      port: 0,
+      staticDir: null,
+      wled: { host: '127.0.0.1', port, leds: 8 },
+    });
+    const ws = new WebSocket(`ws://127.0.0.1:${bridge.port}/ws`);
+    // A watchdog only guards the failure path; success is event-driven.
+    const watchdog = setTimeout(() => first.reject(new Error('no WLED packet')), 1500);
+    watchdog.unref?.();
+    try {
+      const opened = Promise.withResolvers<void>();
+      ws.on('open', () => opened.resolve());
+      ws.on('error', (err) => opened.reject(err));
+      await opened.promise;
+      ws.send(JSON.stringify({ t: 'beat', leadMs: 0, beatIndex: 1, bpm: 120, downbeat: true }));
+      ws.send(JSON.stringify({ t: 'env', kick: 1, snare: 0, mid: 0.5, air: 0.2 }));
+      const packet = await first.promise;
+      expect(packet[0]).toBe(2);
+      expect(packet.length).toBe(2 + 8 * 3);
+    } finally {
+      clearTimeout(watchdog);
+      ws.close();
+      await bridge.close();
+      receiver.close();
+    }
+  }, 10_000);
+
+  it('applies the WLED brightness message', async () => {
+    const receiver = createSocket('udp4');
+    const zero = Promise.withResolvers<Buffer>();
+    receiver.on('message', (msg) => {
+      const packet = Buffer.from(msg);
+      if (packet.subarray(2).every((value) => value === 0)) zero.resolve(packet);
+    });
+    const bound = Promise.withResolvers<void>();
+    receiver.bind(0, '127.0.0.1', () => bound.resolve());
+    await bound.promise;
+    const port = (receiver.address() as AddressInfo).port;
+    const bridge = await startBridge({
+      port: 0,
+      staticDir: null,
+      wled: { host: '127.0.0.1', port, leds: 8 },
+    });
+    const ws = new WebSocket(`ws://127.0.0.1:${bridge.port}/ws`);
+    // A watchdog only guards the failure path; success is event-driven.
+    const watchdog = setTimeout(() => zero.reject(new Error('no dark WLED packet')), 1500);
+    watchdog.unref?.();
+    try {
+      const opened = Promise.withResolvers<void>();
+      ws.on('open', () => opened.resolve());
+      ws.on('error', (err) => opened.reject(err));
+      await opened.promise;
+      ws.send(JSON.stringify({ t: 'wled', brightness: 0 }));
+      const packet = await zero.promise;
+      expect(packet[0]).toBe(2);
+      expect(packet.subarray(2).every((value) => value === 0)).toBe(true);
+    } finally {
+      clearTimeout(watchdog);
+      ws.close();
+      await bridge.close();
+      receiver.close();
+    }
+  }, 10_000);
 });

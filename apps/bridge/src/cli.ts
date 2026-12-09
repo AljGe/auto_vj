@@ -1,7 +1,6 @@
 import { existsSync } from 'node:fs';
-import { DEFAULT_HOST, defaultStaticDir, isLoopbackHost, startBridge } from './server.js';
-import { MAX_LEDS } from './wled.js';
-import type { WledOptions } from './wled.js';
+import { DEFAULT_HOST, defaultStaticDir, isLoopbackHost, startBridge, type WledOptions } from './server.js';
+import { detectWled } from './wled.js';
 
 function flag(name: string): string | undefined {
   const index = process.argv.indexOf(name);
@@ -25,7 +24,8 @@ function parsePort(value: string, what: string, min: number): number {
   return port;
 }
 
-function parseTarget(value: string | undefined, fallback = { host: '127.0.0.1', port: 9000 }, what = 'OSC port'): { host: string; port: number } {
+function parseTarget(value: string | undefined): { host: string; port: number } {
+  const fallback = { host: '127.0.0.1', port: 9000 };
   if (!value) return fallback;
   // The port follows the last colon, so a bracketed IPv6 host keeps its own.
   const split = value.lastIndexOf(':');
@@ -33,29 +33,40 @@ function parseTarget(value: string | undefined, fallback = { host: '127.0.0.1', 
   const port = split >= 0 ? value.slice(split + 1) : '';
   return {
     host: host || fallback.host,
-    port: port ? parsePort(port, what, 1) : fallback.port,
+    port: port ? parsePort(port, 'OSC port', 1) : fallback.port,
   };
 }
 
-function parseNumber(value: string | undefined, what: string, min: number, max: number, fallback: number): number {
-  if (value === undefined) return fallback;
-  const n = Number(value);
-  if (!Number.isFinite(n) || n < min || n > max) throw new Error(`invalid ${what}: ${value}`);
-  return n;
-}
-
-/** `--wled <host[:port]>` (IPv6 in brackets) plus `--wled-leds`, `--wled-fps`, `--wled-brightness`, `--wled-gamma`. */
-function parseWled(value: string): WledOptions & { port: number; leds: number; fps: number } {
-  const { host, port } = parseTarget(value, { host: '', port: 4048 }, 'WLED port');
-  if (!host) throw new Error(`invalid WLED host: ${value}`);
+/** `--wled host[:httpPort]`; the port is the device's HTTP port for detection. */
+function parseWledTarget(value: string): { host: string; httpPort: number } {
+  const split = value.lastIndexOf(':');
+  const host = (split >= 0 ? value.slice(0, split) : value).replace(/^\[|\]$/g, '');
+  const port = split >= 0 ? value.slice(split + 1) : '';
   return {
-    host,
-    port,
-    leds: Math.round(parseNumber(flag('--wled-leds'), 'LED count', 1, MAX_LEDS, 60)),
-    fps: Math.round(parseNumber(flag('--wled-fps'), 'WLED frame rate', 10, 60, 40)),
-    brightness: parseNumber(flag('--wled-brightness'), 'WLED brightness', 0, 1, 1),
-    gamma: parseNumber(flag('--wled-gamma'), 'WLED gamma', 1, 3, 2.2),
+    host: host || '127.0.0.1',
+    httpPort: port ? parsePort(port, 'WLED HTTP port', 1) : 80,
   };
+}
+
+function parseCount(value: string, what: string, min: number, max: number): number {
+  const count = Number(value);
+  if (!Number.isInteger(count) || count < min || count > max) {
+    throw new Error(`invalid ${what}: ${value}`);
+  }
+  return count;
+}
+
+async function wledOptions(value: string | undefined): Promise<WledOptions | undefined> {
+  if (!value) return undefined;
+  const { host, httpPort } = parseWledTarget(value);
+  const detected = await detectWled(host, httpPort);
+  const leds = parseCount(flag('--wled-leds') ?? String(detected?.leds ?? 30), 'WLED LED count', 1, 4096);
+  const port = parsePort(flag('--wled-udp') ?? String(detected?.udpPort ?? 21324), 'WLED UDP port', 1);
+  const fps = flag('--wled-fps') ? parsePort(flag('--wled-fps')!, 'WLED fps', 1) : undefined;
+  console.log(
+    `WLED -> ${host}:${port} (${leds} LEDs${detected ? '' : ', device not detected; using defaults'})`,
+  );
+  return { host, port, leds, fps };
 }
 
 async function main(): Promise<void> {
@@ -63,12 +74,11 @@ async function main(): Promise<void> {
   const host = flag('--host') ?? DEFAULT_HOST;
   const target = parseTarget(flag('--osc'));
   const token = flag('--token');
-  const wledFlag = flag('--wled');
-  const wled = wledFlag ? parseWled(wledFlag) : null;
   const requestedStatic = flag('--static');
   const staticDir = requestedStatic ?? defaultStaticDir();
   const haveStatic = existsSync(staticDir);
   if (!haveStatic) console.log('Static folder not found; run pnpm build');
+  const wled = await wledOptions(flag('--wled'));
 
   const bridge = await startBridge({
     host,
@@ -89,7 +99,6 @@ async function main(): Promise<void> {
   const shown = host.includes(':') ? `[${host}]` : host;
   console.log(`http://${isLoopbackHost(host) ? 'localhost' : shown}:${bridge.port}`);
   console.log(`OSC -> ${target.host}:${target.port}`);
-  if (wled) console.log(`WLED -> ${wled.host}:${wled.port} (DDP), ${wled.leds} LEDs at ${wled.fps} fps`);
   if (!isLoopbackHost(host)) {
     console.log(
       token

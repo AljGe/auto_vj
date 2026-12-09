@@ -1,5 +1,9 @@
 /** Waves-to-OSC translation for the auto-vj bridge. */
 
+import { MAX_LEAD_MS, parseBridgeMessage, type BridgeMessage } from './messages.js';
+
+export { MAX_LEAD_MS } from './messages.js';
+
 export interface OscArg {
   type: string;
   value: number | string;
@@ -8,9 +12,6 @@ export interface OscArg {
 export interface OscSink {
   send(address: string, args: OscArg[]): void;
 }
-
-/** Longest lead (either direction) a beat or cue may carry, in milliseconds. */
-export const MAX_LEAD_MS = 2000;
 /** Scheduled sends kept at once; anything beyond is dropped. */
 export const MAX_PENDING = 1024;
 /** Silence after which `/autovj/phase` stops broadcasting, in milliseconds. */
@@ -30,6 +31,18 @@ const s = (value: unknown, maxLength: number): OscArg => ({
 const lead = (value: unknown): number =>
   Math.min(MAX_LEAD_MS, Math.max(-MAX_LEAD_MS, num(value)));
 
+/** Twelve floats for four RGB stops, or null when the palette is malformed. */
+function paletteArgs(value: unknown): OscArg[] | null {
+  if (!Array.isArray(value) || value.length < 4) return null;
+  const args: OscArg[] = [];
+  for (let i = 0; i < 4; i++) {
+    const stop = value[i];
+    if (!Array.isArray(stop) || stop.length < 3) return null;
+    args.push(f(stop[0]), f(stop[1]), f(stop[2]));
+  }
+  return args;
+}
+
 export class OscMap {
   private lastBpm = 0;
   private lastStyle: string | null = null;
@@ -47,17 +60,11 @@ export class OscMap {
    * Throws when the text is not a JSON object with a string `t`.
    */
   onMessage(text: string, nowMs: number): void {
-    let parsed: unknown;
-    try {
-      parsed = JSON.parse(text);
-    } catch {
-      throw new Error('invalid JSON');
-    }
-    if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
-      throw new Error('not a message object');
-    }
-    const msg = parsed as Record<string, unknown>;
-    if (typeof msg.t !== 'string') throw new Error('missing message type');
+    this.handle(parseBridgeMessage(text), nowMs);
+  }
+
+  /** Handles an already parsed message; the bridge parses once for every sink. */
+  handle(msg: BridgeMessage, nowMs: number): void {
     switch (msg.t) {
       case 'beat': {
         // A negative lead means the beat already happened; it is sent at once
@@ -87,9 +94,21 @@ export class OscMap {
       case 'env':
         this.sink.send('/autovj/env', [f(msg.kick), f(msg.snare), f(msg.mid), f(msg.air)]);
         break;
-      case 'mod':
+      case 'mod': {
         this.sink.send('/autovj/state', [s(msg.state, MAX_NAME_LENGTH)]);
         this.sink.send('/autovj/tension', [f(msg.tension)]);
+        // Four RGB stops (0..1) the scenes are tinted with.
+        const palette = paletteArgs(msg.palette);
+        if (palette) this.sink.send('/autovj/palette', palette);
+        // Visual modulators: zoom, contrast, saturation, bloom.
+        if (
+          typeof msg.zoom === 'number' ||
+          typeof msg.contrast === 'number' ||
+          typeof msg.saturation === 'number' ||
+          typeof msg.bloom === 'number'
+        ) {
+          this.sink.send('/autovj/mod', [f(msg.zoom), f(msg.contrast), f(msg.saturation), f(msg.bloom)]);
+        }
         // Only on a change: the style set lasts for minutes.
         if (typeof msg.style === 'string' && msg.style !== this.lastStyle) {
           this.lastStyle = msg.style;
@@ -112,6 +131,7 @@ export class OscMap {
           this.sink.send('/autovj/section', [f(feel.novelty)]);
         }
         break;
+      }
       case 'cue': {
         // Any cue kind passes through: the name and detail are opaque here.
         const args = [s(msg.name, MAX_NAME_LENGTH), s(msg.detail, MAX_DETAIL_LENGTH)];

@@ -6,8 +6,6 @@ import { STING_LIMITS, normalizeSting } from '../stings/types';
 import type { StingDef } from '../stings/types';
 import { DEFAULT_SETTINGS, FPS_CAPS, MODEL_FILES } from './store';
 import type { AppSettings } from './store';
-import { DEFAULT_WLED, loadWledChoice } from './wled';
-import type { WledChoice } from './wled';
 
 /**
  * Persisted settings. v2 adds scene slider values and stings; v1 (settings,
@@ -27,8 +25,6 @@ export interface Persisted {
   midiInDeviceId: string | null;
   midiOutDeviceId: string | null;
   bridgeUrl: string;
-  /** The WLED bar the HUD asks the bridge for. */
-  wled: WledChoice;
   customScenes: SceneSpec[];
   sceneEnabled: Record<string, boolean>;
   sceneParams: SceneParamValues;
@@ -43,7 +39,6 @@ export const DEFAULT_PERSISTED: Persisted = {
   midiInDeviceId: null,
   midiOutDeviceId: null,
   bridgeUrl: 'ws://127.0.0.1:8787/ws',
-  wled: DEFAULT_WLED,
   customScenes: [],
   sceneEnabled: {},
   sceneParams: {},
@@ -95,6 +90,8 @@ function loadSettings(raw: unknown): AppSettings {
   // A pinned set that no longer exists simply falls back to auto in the director.
   if (typeof settings.styleSet !== 'string' || settings.styleSet === '') settings.styleSet = DEFAULT_SETTINGS.styleSet;
   settings.visualOffsetMs = Math.min(400, Math.max(-150, settings.visualOffsetMs));
+  settings.wledOffsetMs = Math.min(500, Math.max(-500, settings.wledOffsetMs));
+  settings.wledBrightness = Math.min(1, Math.max(0, settings.wledBrightness));
   settings.intensity = Math.min(1, Math.max(0, settings.intensity));
   settings.transitionsOff = Array.isArray(settings.transitionsOff)
     ? settings.transitionsOff.filter((id): id is string => typeof id === 'string').slice(0, 64)
@@ -208,7 +205,6 @@ export function loadPersisted(): Persisted {
       midiInDeviceId: str(parsed.midiInDeviceId),
       midiOutDeviceId: str(parsed.midiOutDeviceId),
       bridgeUrl: str(parsed.bridgeUrl) ?? DEFAULT_PERSISTED.bridgeUrl,
-      wled: loadWledChoice(parsed.wled),
       customScenes: loadScenes(parsed.customScenes),
       sceneEnabled,
       // v1 never stored slider values or stings.

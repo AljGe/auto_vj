@@ -1,161 +1,274 @@
-/** WLED LED bar: DDP framing, the show pattern rules and flash safety, and a real UDP send. */
-import dgram from 'node:dgram';
-import { describe, expect, it } from 'vitest';
-import { IDLE_MS, WledShow, ddpPackets, startWled } from './wled';
+import { createServer } from 'node:http';
+import type { AddressInfo } from 'node:net';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import {
+  DRGB_MAX_LEDS,
+  detectWled,
+  encodeDnrgb,
+  encodeDrgb,
+  encodeRealtime,
+  initialWledState,
+  renderBar,
+  WledSink,
+  type Rgb,
+  type WledState,
+} from './wled';
 
-const BPM = 120;
-const BEAT_MS = 60_000 / BPM;
-const msg = (m: Record<string, unknown>) => JSON.stringify(m);
-
-/** A show at 120 BPM with beats from t = 0 and the given director state. */
-function show(state: string, world = '', extra: Record<string, unknown> = {}, leds = 60): WledShow {
-  const s = new WledShow(leds, 1, 1);
-  s.onMessage(msg({ t: 'beat', leadMs: 0, beatIndex: 0, bpm: BPM, meter: 4 }), 0);
-  s.onMessage(msg({ t: 'mod', state, tension: 0.5, world, dropConf: 0, dropIn: 64, ...extra }), 0);
-  return s;
+function state(overrides: Partial<WledState> = {}): WledState {
+  return { ...initialWledState(), mid: 0.5, air: 0.2, ...overrides };
 }
 
-const mean = (f: Uint8Array) => f.reduce((a, b) => a + b, 0) / f.length;
-const pixel = (f: Uint8Array, i: number) => [f[i * 3], f[i * 3 + 1], f[i * 3 + 2]];
+const RED: Rgb[] = [
+  [0.4, 0.0, 0.0],
+  [0.8, 0.0, 0.0],
+  [1.0, 0.0, 0.0],
+  [1.0, 0.2, 0.2],
+];
+const BLUE: Rgb[] = [
+  [0.0, 0.0, 0.4],
+  [0.0, 0.0, 0.8],
+  [0.0, 0.0, 1.0],
+  [0.2, 0.2, 1.0],
+];
 
-describe('DDP', () => {
-  it('splits a frame into packets of 480 pixels, push flag on the last', () => {
-    const frame = new Uint8Array(600 * 3).map((_, i) => i % 251);
-    const packets = ddpPackets(frame, 3);
+describe('WLED packets', () => {
+  it('encodes DRGB with the realtime header and timeout', () => {
+    const packet = encodeDrgb(new Uint8Array([1, 2, 3, 4, 5, 6]), 2);
+    expect(packet[0]).toBe(2);
+    expect(packet[1]).toBe(2);
+    expect(packet.length).toBe(2 + 6);
+    expect([...packet.subarray(2)]).toEqual([1, 2, 3, 4, 5, 6]);
+  });
+
+  it('refuses a DRGB packet past 490 LEDs', () => {
+    expect(() => encodeDrgb(new Uint8Array((DRGB_MAX_LEDS + 1) * 3))).toThrow(/490/);
+  });
+
+  it('chunks DNRGB at 490 LEDs with the start index', () => {
+    const leds = DRGB_MAX_LEDS + 10;
+    const packets = encodeDnrgb(new Uint8Array(leds * 3).fill(7), 2);
     expect(packets).toHaveLength(2);
-    expect(packets.map((p) => [p[0], p[1], p[2], p[3], p.readUInt32BE(4), p.readUInt16BE(8), p.length])).toEqual([
-      [0x40, 4, 0x0b, 1, 0, 1440, 1450],
-      [0x41, 4, 0x0b, 1, 1440, 360, 370],
-    ]);
-    expect(Buffer.concat(packets.map((p) => p.subarray(10)))).toEqual(Buffer.from(frame));
-    // sequence numbers run 1..15, never 0 (0 means "unused")
-    expect(new Set(Array.from({ length: 30 }, (_, k) => ddpPackets(frame, k)[0][1]))).toEqual(new Set(Array.from({ length: 15 }, (_, k) => k + 1)));
+    expect(packets[0][0]).toBe(4);
+    expect(packets[0][2]).toBe(0);
+    expect(packets[0][3]).toBe(0);
+    expect(packets[0].length).toBe(4 + DRGB_MAX_LEDS * 3);
+    expect(packets[1][2]).toBe(Math.floor(DRGB_MAX_LEDS / 256));
+    expect(packets[1][3]).toBe(DRGB_MAX_LEDS % 256);
+    expect(packets[1].length).toBe(4 + 10 * 3);
+  });
+
+  it('picks DRGB for a small bar and DNRGB for a large one', () => {
+    expect(encodeRealtime(new Uint8Array(42 * 3))[0][0]).toBe(2);
+    expect(encodeRealtime(new Uint8Array((DRGB_MAX_LEDS + 1) * 3))[0][0]).toBe(4);
   });
 });
 
-describe('WledShow', () => {
-  it('is live only while the show talks, and ignores junk', () => {
-    const s = new WledShow(10);
-    expect(s.live(0)).toBe(false);
-    s.onMessage('not json', 0);
-    s.onMessage(JSON.stringify([1, 2]), 0);
-    expect(s.live(0)).toBe(false);
-    s.onMessage(msg({ t: 'env', kick: 0.5 }), 1000);
-    expect(s.live(1000 + IDLE_MS - 1)).toBe(true);
-    expect(s.live(1000 + IDLE_MS)).toBe(false);
-    expect(s.render(0)).toHaveLength(30);
+describe('renderBar', () => {
+  it('is black during a blackout', () => {
+    const rgb = renderBar(state({ blackout: true }), 0, 8);
+    expect(rgb.every((value) => value === 0)).toBe(true);
   });
 
-  it('the dark side is dim with a white beam in the middle; the light side groove is bright', () => {
-    const dark = show('AMBIENT', 'dark').render(1000);
-    const light = show('GROOVE', 'light').render(1000);
-    expect(mean(dark)).toBeLessThan(mean(light) / 2);
-    const centre = pixel(dark, 30);
-    expect(Math.min(...centre)).toBeGreaterThan(150);
-    expect(Math.max(...pixel(dark, 5))).toBeLessThan(80);
+  it('moves the chase head with the beat phase', () => {
+    const at = state({ beatDueMs: 0, periodMs: 1000, bpm: 60 });
+    const start = renderBar(at, 0, 42);
+    const middle = renderBar(at, 500, 42);
+    // Green carries the GROOVE palette; the head is the brightest point.
+    expect(start[1]).toBeGreaterThan(start[41 * 3 + 1]);
+    expect(middle[20 * 3 + 1]).toBeGreaterThan(middle[1]);
   });
 
-  it('blackout takes the bar dark; a flash whites it out and decays', () => {
-    const s = show('GROOVE', 'light');
-    s.render(0);
-    s.onMessage(msg({ t: 'cue', leadMs: 0, name: 'blackout', detail: 'on' }), 0);
-    for (let t = 0; t <= 300; t += 20) s.render(t);
-    expect(mean(s.render(320))).toBe(0);
-
-    const f = show('DROP', 'light');
-    f.onMessage(msg({ t: 'cue', leadMs: 100, name: 'flash', detail: '1.00' }), 0);
-    expect(mean(f.render(99))).toBeLessThan(240); // not before its time
-    expect(Math.min(...f.render(100))).toBeGreaterThan(250);
-    expect(mean(f.render(600))).toBeLessThan(200);
+  it('gates a strobe at its capped rate', () => {
+    const strobe = state({ bpm: 120, strobe: { on: true, subdivision: 1, maxHz: 3 } });
+    expect(renderBar(strobe, 0, 4)[2]).toBe(230);
+    expect(renderBar(strobe, 250, 4)[2]).toBe(0);
+    expect(renderBar(strobe, 500, 4)[2]).toBe(230);
   });
 
-  it('a cut into the light blows out white over a beat; into the dark it goes black but for the beam', () => {
-    const light = show('DROP', 'light');
-    light.onMessage(msg({ t: 'cue', leadMs: 0, name: 'cut', detail: 'aero', cross: 'light' }), 1000);
-    expect(Math.min(...light.render(1000))).toBeGreaterThan(250);
-    expect(mean(light.render(1000 + 2.5 * BEAT_MS))).toBeLessThan(250);
-
-    const dark = show('AMBIENT', 'dark');
-    dark.onMessage(msg({ t: 'cue', leadMs: 0, name: 'cut', detail: 'portal', cross: 'dark' }), 1000);
-    const f = dark.render(1000 + 0.5 * BEAT_MS);
-    expect(Math.max(...pixel(f, 2), ...pixel(f, 57))).toBe(0);
-    expect(Math.min(...pixel(f, 30))).toBeGreaterThan(200);
+  it('uses the palette stops for the wash and chase', () => {
+    const red = state({ paletteFrom: RED, paletteTo: RED, paletteDurMs: 0 });
+    const blue = state({ paletteFrom: BLUE, paletteTo: BLUE, paletteDurMs: 0 });
+    expect(renderBar(red, 0, 4)[0]).toBeGreaterThan(renderBar(blue, 0, 4)[0]);
   });
 
-  it('counts in: over the last two bars the lit part closes in on the centre', () => {
-    const at = (dropIn: number) => {
-      const s = show('BUILDUP', 'light', { tension: 1, dropConf: 0.9, dropIn });
-      return s.render(0);
-    };
-    const lit = (f: Uint8Array) => Array.from({ length: 60 }, (_, i) => Math.max(...pixel(f, i)) > 128);
-    const early = lit(at(7.5));
-    const late = lit(at(2.5));
-    // 7.5 of 8 beats to go: nearly the whole bar; 2.5: under a third, round the centre
-    expect(early.filter(Boolean).length).toBeGreaterThan(50);
-    expect(late.filter(Boolean).length).toBeLessThan(20);
-    expect(late[29] && late[30]).toBe(true);
-    expect(late[0] || late[59]).toBe(false);
+  it('crossfades the palette over the transition window', () => {
+    const s = state({ paletteFrom: BLUE, paletteTo: RED, paletteStartMs: 0, paletteDurMs: 1000 });
+    const start = renderBar(s, 0, 4);
+    const end = renderBar(s, 1000, 4);
+    expect(end[0]).toBeGreaterThan(start[0]);
   });
 
-  it('a strobe never flashes faster than its cap, whatever the subdivision', () => {
-    const s = show('PEAK', 'light');
-    s.onMessage(msg({ t: 'cue', leadMs: 0, name: 'strobe', detail: 'on:16:3.00' }), 0);
-    let flashes = 0;
-    let lit = true;
-    for (let t = 0; t < 4000; t += 5) {
-      const now = mean(s.render(t)) > 20;
-      if (now && !lit) flashes += 1;
-      lit = now;
-    }
-    expect(flashes).toBeGreaterThan(4);
-    expect(flashes).toBeLessThanOrEqual(3 * 4);
+  it('changes the motion with the pattern family', () => {
+    const chase = renderBar(state({ pattern: 'chase', beatDueMs: 0, periodMs: 1000 }), 250, 16);
+    const bars = renderBar(state({ pattern: 'bars', beatDueMs: 0, periodMs: 1000 }), 250, 16);
+    expect([...chase]).not.toEqual([...bars]);
   });
 
-  it('caps rising edges at maxHz even when the phase jumps back and forth', () => {
-    const s = show('PEAK', 'light');
-    s.onMessage(msg({ t: 'cue', leadMs: 0, name: 'strobe', detail: 'on:1:3.00' }), 0);
-    let flashes = 0;
-    let lit = true;
-    let lastEdge = Number.NEGATIVE_INFINITY;
-    let minGap = Number.POSITIVE_INFINITY;
-    for (let t = 0; t < 4000; t += 50) {
-      // Alternate the beat between now and half a beat ago: the phase flips
-      // between 0 (lit) and 0.5 (dark) every 50 ms, a 10 Hz flash unguarded.
-      const leadMs = (t / 50) % 2 === 0 ? 0 : -250;
-      s.onMessage(msg({ t: 'beat', leadMs, beatIndex: Math.floor(t / 50), bpm: 120, meter: 4 }), t);
-      const now = mean(s.render(t)) > 20;
-      if (now && !lit) {
-        flashes += 1;
-        minGap = Math.min(minGap, t - lastEdge);
-        lastEdge = t;
-      }
-      lit = now;
-    }
-    expect(flashes).toBeGreaterThan(0);
-    expect(flashes).toBeLessThanOrEqual(3 * 4);
-    expect(minGap).toBeGreaterThanOrEqual(1000 / 3 - 50);
+  it('marks a cut with its transition effect', () => {
+    const s = state({ cut: { fx: 'wipe', dueMs: 0 } });
+    const atCut = renderBar(s, 0, 16);
+    const after = renderBar(s, 400, 16);
+    expect(atCut.some((value) => value > 200)).toBe(true);
+    expect([...atCut]).not.toEqual([...after]);
   });
 });
 
-describe('startWled', () => {
-  it('streams DDP to the controller once the show talks, and not before', async () => {
-    const receiver = dgram.createSocket('udp4');
-    const got: Buffer[] = [];
-    receiver.on('message', (m) => got.push(m));
-    await new Promise<void>((resolve) => receiver.bind(0, '127.0.0.1', resolve));
-    const port = receiver.address().port;
-    const wled = await startWled({ host: '127.0.0.1', port, leds: 8, fps: 50, gamma: 1 }, () => performance.now(), () => {});
+describe('WledSink', () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it('turns a beat and envelopes into a DRGB packet', () => {
+    const sent: Buffer[] = [];
+    const sink = new WledSink({ leds: 8, send: (packet) => sent.push(packet), now: () => 0 });
+    sink.handle({ t: 'beat', leadMs: 0, bpm: 120, downbeat: true }, 0);
+    sink.handle({ t: 'env', kick: 1, snare: 0, mid: 0.5, air: 0.2 }, 0);
+    const packets = sink.packets(0);
+    expect(packets).toHaveLength(1);
+    expect(packets[0][0]).toBe(2);
+    expect(packets[0].length).toBe(2 + 8 * 3);
+    expect(packets[0].subarray(2).some((value) => value > 0)).toBe(true);
+  });
+
+  it('holds a cue until its lead time', () => {
+    const sink = new WledSink({ leds: 4, send: () => {}, now: () => 0 });
+    sink.handle({ t: 'cue', leadMs: 100, name: 'blackout', detail: 'on' }, 0);
+    expect(sink.packets(50)[0].subarray(2).some((value) => value > 0)).toBe(true);
+    expect(sink.packets(100)[0].subarray(2).every((value) => value === 0)).toBe(true);
+  });
+
+  it('applies a strobe cue', () => {
+    const sink = new WledSink({ leds: 4, send: () => {}, now: () => 0 });
+    sink.handle({ t: 'cue', leadMs: 0, name: 'strobe', detail: 'on:1:3' }, 0);
+    expect(sink.packets(0)[0][2]).toBe(230);
+    expect(sink.packets(250)[0][2]).toBe(0);
+  });
+
+  it('takes the palette and modulators from a mod message', () => {
+    const sink = new WledSink({ leds: 4, send: () => {}, now: () => 0 });
+    sink.handle(
+      {
+        t: 'mod',
+        state: 'PEAK',
+        tension: 0.5,
+        palette: RED,
+        zoom: 1.1,
+        contrast: 1.2,
+        saturation: 1.1,
+        bloom: 1.2,
+      },
+      0,
+    );
+    expect(sink.state.paletteTo[2][0]).toBeCloseTo(1, 5);
+    expect(sink.state.zoom).toBeCloseTo(1.1, 5);
+    expect(sink.state.contrast).toBeCloseTo(1.2, 5);
+    expect(sink.state.bloom).toBeCloseTo(1.2, 5);
+  });
+
+  it('switches the pattern and marks the cut on a cut cue', () => {
+    const sink = new WledSink({ leds: 4, send: () => {}, now: () => 0 });
+    sink.handle(
+      {
+        t: 'cue',
+        leadMs: 0,
+        name: 'cut',
+        detail: 'tunnel',
+        scene: 'tunnel',
+        style: 'warehouse',
+        fx: 'wipe',
+        transition: 'xfade',
+      },
+      0,
+    );
+    sink.packets(0);
+    expect(sink.state.pattern).toBe('bars');
+    expect(sink.state.cut?.fx).toBe('wipe');
+  });
+
+  it('shifts the render clock by the WLED offset', () => {
+    const sink = new WledSink({ leds: 8, send: () => {}, now: () => 0 });
+    sink.handle({ t: 'beat', leadMs: 0, bpm: 120, downbeat: true }, 0);
+    sink.handle({ t: 'env', kick: 0, snare: 0, mid: 0.5, air: 0.2 }, 0);
+    const noOffset = sink.frame(250);
+    sink.handle({ t: 'wled', offsetMs: 250 }, 0);
+    const offset = sink.frame(250);
+    expect([...noOffset]).not.toEqual([...offset]);
+    expect(offset[1]).toBeGreaterThan(offset[7 * 3 + 1]);
+  });
+
+  it('samples the envelopes at the shifted time', () => {
+    const sink = new WledSink({ leds: 8, send: () => {}, now: () => 0 });
+    sink.handle({ t: 'env', kick: 1, snare: 0, mid: 0.5, air: 0.2 }, 0);
+    sink.handle({ t: 'env', kick: 0, snare: 0, mid: 0.5, air: 0.2 }, 100);
+    const latest = sink.frame(100);
+    sink.handle({ t: 'wled', offsetMs: 100 }, 0);
+    const shifted = sink.frame(100);
+    expect([...latest]).not.toEqual([...shifted]);
+    expect(shifted[3]).toBeGreaterThan(latest[3]);
+  });
+
+  it('scales the frame with the WLED brightness', () => {
+    const sink = new WledSink({ leds: 4, send: () => {}, now: () => 0 });
+    const dim: Rgb[] = [
+      [0.1, 0.1, 0.1],
+      [0.2, 0.2, 0.2],
+      [0.3, 0.3, 0.3],
+      [0.4, 0.4, 0.4],
+    ];
+    sink.state.paletteFrom = dim;
+    sink.state.paletteTo = dim;
+    sink.state.paletteDurMs = 0;
+    sink.handle({ t: 'env', kick: 0, snare: 0, mid: 0.5, air: 0.2 }, 0);
+    const full = sink.frame(0);
+    sink.handle({ t: 'wled', brightness: 0.5 }, 0);
+    const half = sink.frame(0);
+    expect(half[1]).toBeLessThan(full[1]);
+    expect(half[1]).toBeCloseTo(Math.round(full[1] * 0.5), 0);
+  });
+
+  it('sends frames on its own timer and stops on close', () => {
+    vi.useFakeTimers();
+    const sent: Buffer[] = [];
+    let now = 0;
+    const sink = new WledSink({ leds: 4, fps: 40, send: (packet) => sent.push(packet), now: () => now });
+    sink.start();
+    now = 25;
+    vi.advanceTimersByTime(25);
+    expect(sent).toHaveLength(1);
+    now = 50;
+    vi.advanceTimersByTime(25);
+    expect(sent).toHaveLength(2);
+    sink.close();
+    now = 75;
+    vi.advanceTimersByTime(25);
+    expect(sent).toHaveLength(2);
+  });
+
+  it('rejects text that is not a message object', () => {
+    const sink = new WledSink({ leds: 4, send: () => {}, now: () => 0 });
+    expect(() => sink.onMessage('{"t":1}', 0)).toThrow();
+    expect(() => sink.onMessage('[]', 0)).toThrow();
+  });
+});
+
+describe('detectWled', () => {
+  it('reads the LED count and UDP port from /json/info', async () => {
+    const server = createServer((_req, res) => {
+      res.setHeader('Content-Type', 'application/json');
+      res.end(JSON.stringify({ leds: { count: 42 }, udpport: 21324 }));
+    });
+    const listening = Promise.withResolvers<void>();
+    server.listen(0, '127.0.0.1', () => listening.resolve());
+    await listening.promise;
+    const port = (server.address() as AddressInfo).port;
     try {
-      await new Promise((r) => setTimeout(r, 150));
-      expect(got).toHaveLength(0);
-      wled.show.onMessage(msg({ t: 'mod', state: 'GROOVE', world: 'light', tension: 0.5 }), performance.now());
-      await new Promise((r) => setTimeout(r, 200));
-      expect(got.length).toBeGreaterThan(3);
-      expect(got[0].length).toBe(10 + 8 * 3);
-      expect(got[0][0]).toBe(0x41);
+      expect(await detectWled('127.0.0.1', port)).toEqual({ leds: 42, udpPort: 21324 });
     } finally {
-      await wled.close();
-      receiver.close();
+      server.close();
     }
+  });
+
+  it('returns null when the device is unreachable', async () => {
+    expect(await detectWled('127.0.0.1', 1, 200)).toBeNull();
   });
 });

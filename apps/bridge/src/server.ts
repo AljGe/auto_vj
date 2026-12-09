@@ -1,4 +1,5 @@
 import { timingSafeEqual } from 'node:crypto';
+import { createSocket, type Socket } from 'node:dgram';
 import { createReadStream } from 'node:fs';
 import type { Stats } from 'node:fs';
 import { stat } from 'node:fs/promises';
@@ -10,11 +11,9 @@ import { performance } from 'node:perf_hooks';
 import { fileURLToPath } from 'node:url';
 import osc from 'osc';
 import { WebSocketServer, WebSocket } from 'ws';
+import { parseBridgeMessage, type BridgeMessage } from './messages.js';
 import { OscMap } from './oscMap.js';
-import { startWled } from './wled.js';
-import type { Wled, WledOptions } from './wled.js';
-import { WledControl, isWledControl } from './wledControl.js';
-import type { WledControlOptions } from './wledControl.js';
+import { WledSink } from './wled.js';
 
 const MIME: Record<string, string> = {
   '.html': 'text/html; charset=utf-8',
@@ -47,6 +46,17 @@ const LOOPBACK_NAMES = ['localhost', '127.0.0.1', '[::1]'];
 const DEV_PORTS = [5173, 4173];
 const LOG_INTERVAL_MS = 5000;
 
+export interface WledOptions {
+  /** Device address for the realtime UDP packets. */
+  host: string;
+  /** WLED realtime UDP port (`udpport`, 21324 by default). */
+  port: number;
+  /** LEDs to drive; the device ignores indices past its own count. */
+  leds: number;
+  /** Frames per second; WLED's own limit is about 43. */
+  fps?: number;
+}
+
 export interface BridgeOptions {
   /** Interface to listen on; loopback unless set. */
   host?: string;
@@ -58,10 +68,8 @@ export interface BridgeOptions {
   allowedOrigins?: string[];
   /** When set, the WebSocket URL must carry `?token=<value>`. */
   token?: string;
-  /** A WLED controller to stream the LED bar to (DDP); the HUD may pick one when absent. */
-  wled?: WledOptions | null;
-  /** Test hooks for finding and checking WLED devices. */
-  wledControl?: Omit<WledControlOptions, 'fromCli'>;
+  /** When set, the show is also rendered to a WLED bar over UDP realtime. */
+  wled?: WledOptions;
 }
 
 export interface Bridge {
@@ -212,20 +220,29 @@ export async function startBridge(options: BridgeOptions = {}): Promise<Bridge> 
     }
   };
   const oscMap = new OscMap({ send: sendOsc });
-  let wled: Wled;
-  try {
-    wled = await startWled(options.wled ?? null, () => performance.now(), log);
-  } catch (err) {
-    udpReady = false;
-    udp.close();
-    throw new Error(`WLED socket: ${err instanceof Error ? err.message : String(err)}`);
+  let wled: WledSink | null = null;
+  let wledSocket: Socket | null = null;
+  if (options.wled) {
+    const target = options.wled;
+    const socket = createSocket('udp4');
+    wledSocket = socket;
+    socket.on('error', (err) => log(`bridge: WLED socket error: ${err.message}`));
+    wled = new WledSink({
+      leds: target.leds,
+      fps: target.fps,
+      send: (packet) => {
+        try {
+          socket.send(packet, target.port, target.host, (err) => {
+            if (err) log(`bridge: WLED send failed: ${err.message}`);
+          });
+        } catch (err) {
+          log(`bridge: WLED send failed: ${err instanceof Error ? err.message : String(err)}`);
+        }
+      },
+      log,
+    });
+    wled.start();
   }
-  const wledControl = new WledControl(wled, {
-    ...options.wledControl,
-    fromCli: Boolean(options.wled),
-    brightness: options.wled?.brightness,
-    gamma: options.wled?.gamma,
-  });
 
   const serve = async (req: http.IncomingMessage, res: http.ServerResponse): Promise<void> => {
     for (const [key, value] of Object.entries(CROSS_ORIGIN_HEADERS)) res.setHeader(key, value);
@@ -355,7 +372,8 @@ export async function startBridge(options: BridgeOptions = {}): Promise<Bridge> 
   } catch (err) {
     udpReady = false;
     udp.close();
-    await wled.close();
+    wled?.close();
+    wledSocket?.close();
     if (isListening) server.close();
     throw err;
   }
@@ -396,31 +414,19 @@ export async function startBridge(options: BridgeOptions = {}): Promise<Bridge> 
     ws.on('message', (data, isBinary) => {
       if (isBinary) return;
       const text = data.toString();
-      // Device control from the HUD is answered to its sender and never relayed.
-      if (text.includes('"wled"')) {
-        let parsed: unknown = null;
-        try {
-          parsed = JSON.parse(text);
-        } catch {
-          // not control; falls through to the show path and its error
-        }
-        if (isWledControl(parsed)) {
-          wledControl
-            .handle(parsed)
-            .then((replies) => {
-              for (const reply of replies) {
-                if (ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify(reply));
-              }
-            })
-            .catch((err: unknown) => log(`bridge: WLED control failed: ${err instanceof Error ? err.message : String(err)}`));
-          return;
-        }
-      }
+      let msg: BridgeMessage;
       try {
-        oscMap.onMessage(text, performance.now());
-        wled.show.onMessage(text, performance.now());
+        msg = parseBridgeMessage(text);
       } catch {
         log('bridge: ignoring invalid message');
+        return;
+      }
+      const now = performance.now();
+      try {
+        oscMap.handle(msg, now);
+        wled?.handle(msg, now);
+      } catch (err) {
+        log(`bridge: message failed: ${err instanceof Error ? err.message : String(err)}`);
         return;
       }
       for (const client of wss.clients) {
@@ -445,7 +451,8 @@ export async function startBridge(options: BridgeOptions = {}): Promise<Bridge> 
     async close() {
       clearInterval(phaseTimer);
       oscMap.close();
-      await wled.close();
+      wled?.close();
+      wledSocket?.close();
       for (const client of wss.clients) client.terminate();
       const wssClosed = Promise.withResolvers<void>();
       wss.close(() => wssClosed.resolve());

@@ -28,6 +28,10 @@ devices in Chromium.
 - Fullscreen on a second display, the blocked-pop-up path, browsers other than
   Chromium.
 - Sting blend modes (`plus-lighter`, `screen`) and palette tint were not judged by eye.
+- WLED output was verified on one 42-LED ESP8266 bar (WLED 16.0.1): the device reports
+  `live: true` with `lm: UDP` while packets arrive and reverts after the timeout. The
+  palette crossfade, pattern families and cut markers are tuned by eye on that bar;
+  other LED counts, RGBW strips and large DNRGB bars are unverified.
 - The output/control clock fallback to ping/pong (only the `timeOrigin` path was seen).
 - The worker/page clock-origin correction was inferred from the spec, not measured.
 
@@ -394,25 +398,10 @@ earlier version that switched its loudness every 100 ms hurt the director far mo
   capture does not work there; keep the control page on localhost.
 - OSC goes out as plain messages with `setTimeout` lead compensation, not as bundles
   with time tags.
-- The WLED bar (`--wled`, December 2026) was never seen on a real controller or real LEDs.
-  It was checked with unit tests and a local UDP receiver (DDP header, 30 frames a second
-  of 144 pixels from the CLI). Not checked: WLED's handling of the DDP data type byte
-  (sent as `0x0B`, RGB 8-bit), whether WLED applies its own gamma to realtime data (the
-  bridge applies 2.2 by default; `--wled-gamma 1` turns it off), RGBW strips, a bar
-  mounted the other way round, and Wi-Fi jitter. Frames go out on a timer with no lead
-  compensation, so the bar can lag the screen by up to a frame plus the network.
-- The HUD's device picker (December 2026) was tested against a bridge with faked lookups
-  (Playwright) and a real scan on the WSL2 test machine, which found nothing because WSL's
-  NAT network holds no devices (253 addresses in 2.8 s). Never run against a real WLED:
-  not checked that `/json/info` of current firmware carries `"brand":"WLED"` and
-  `leds.count` as parsed, nor that mDNS answers reach the bridge. The sweep covers only a
-  /24 around each private interface address, so on a wider network a device outside it
-  must be typed in. Anyone the bridge accepts on its WebSocket can switch the bar to
-  another WLED on the LAN or turn it off; the check stops them aiming UDP elsewhere.
 - The bar is a direct light source. Its strobe obeys the cue's cap, and the drop flash
   and the white crossing are single events, but the kick wave, the snare sparkle and the
   beat pulse of a build modulate brightness at the beat rate (about 2-3 Hz) and were not
-  measured against a flash-safety limit. The pattern ignores the visual offset.
+  measured against a flash-safety limit.
 
 ## Dedicated GPU mode and the larger models
 
@@ -566,17 +555,13 @@ The correctness items from the audit are fixed; what is left is listed below.
 - `capture-processor.js` origin: not a bug. `ShowPipeline.reset()` keeps the origin and
   the wall clock re-measures from the next quanta, so a source switch needs no
   re-announcement (checked against `resetAll`/`restartStream`).
-- Web: `StingsCard` beats slider uses `STING_LIMITS.maxBeats`; `WledCard` keeps the
-  address/LED text while it is being typed; an output window that never reports is
+- Web: `StingsCard` beats slider uses `STING_LIMITS.maxBeats`; an output window that never reports is
   closed after 8 s; `watchOutput` runs every preview tick (a background tab throttles
   the timer, so a closed window is still noticed within seconds); `loadPersisted` falls
   back to the v1 blob when the v2 JSON is corrupt; `engine.ts` keeps the requested model
   and GPU; `engine.dispose()` is wired to `pagehide`; `GpuCard` says Live reports beats
   ~26 ms after they sound.
-- Bridge: `startWled` settles the socket on bind or the first `error`, so a machine
-  without IPv6 no longer hangs; the send path picks the family with `net.isIP` and falls
-  back to the other socket; `WledControl` remembers the typed host so a repeat `set`
-  does not re-resolve and re-probe; static serving answers `Range` with 206/416.
+- Bridge: static serving answers `Range` with 206/416.
 - Hot paths: `measureTick` sorts a reused scratch array; the output loop resizes only
   when the viewport changed; `runner.ts` reuses one `BigInt64Array` for the int64 feeds;
   `ContextWallClock` keeps its minimum incrementally; `timeline.cancelTag`/`cancel`

@@ -11,7 +11,7 @@ for usage and `KNOWN_ISSUES.md` before claiming something works.
 | `packages/core` | Pure TS, no DOM: mel front end, model step, beat clock, features, Show Director, `ShowPipeline` |
 | `packages/visuals` | `ShowState` (pure per-frame state), WebGL2 `Renderer`, built-in scenes, shader import |
 | `apps/web` | Control HUD (React), analysis worker, audio capture, output window, stings overlay |
-| `apps/bridge` | Node WebSocket → OSC bridge, serves the built app |
+| `apps/bridge` | Node WebSocket → OSC + WLED bridge, serves the built app |
 | `tools/model`, `tools/fixtures` | Model export (Python/uv) and synthetic test tracks with ground truth |
 
 `packages/core/src/director/types.ts` is the message protocol shared by every package.

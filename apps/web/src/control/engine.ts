@@ -19,8 +19,6 @@ import type { ChannelMessage, OutputSettings } from './bus';
 import { MidiPorts } from './midi';
 import { PerfWatch } from './perfWatch';
 import { ScenePreviews } from './scenePreviews';
-import { parseWledReply, restoreRequest } from './wled';
-import type { WledChoice } from './wled';
 import { loadPersisted, loadStings, paramKey, savePersisted, storedStings, withSavedParams } from './settings';
 import type { SceneParamValues } from './settings';
 import { EngineStore, MODEL_FILES } from './store';
@@ -76,8 +74,6 @@ export class ControlEngine {
   private lastMod: ModMsg | null = null;
   private lastEnv: EnvMsg | null = null;
   private lastBridgeEnv = 0;
-  private wledRestored = false;
-  private wledTimer: number | null = null;
   private pending: Partial<AppState> = {};
   private pendingTimer: number | null = null;
   private started = false;
@@ -116,7 +112,6 @@ export class ControlEngine {
       selectedSting: stings[0]?.id ?? null,
       monitorAudio: persisted.monitorAudio,
       bridge: { url: persisted.bridgeUrl, connected: false },
-      wled: { status: null, devices: null, scanning: false, choice: persisted.wled },
       midi: {
         enabled: false,
         inputs: [],
@@ -642,75 +637,18 @@ export class ControlEngine {
       this.bridge = ws;
       ws.onopen = () => {
         this.store.set({ bridge: { url: this.bridgeUrl, connected: true } });
-        this.wledRestored = false;
-        this.sendBridge({ t: 'wled', op: 'get' });
+        const settings = this.store.get().settings;
+        this.sendBridge({
+          t: 'wled',
+          offsetMs: settings.wledOffsetMs,
+          brightness: settings.wledBrightness,
+        });
       };
-      ws.onmessage = (event) => {
-        if (ws === this.bridge && typeof event.data === 'string') this.onBridgeMessage(event.data);
-      };
-      ws.onclose = () => {
-        this.store.set({ bridge: { url: this.bridgeUrl, connected: false } });
-        if (ws === this.bridge) this.store.set({ wled: { ...this.store.get().wled, status: null, scanning: false } });
-      };
+      ws.onclose = () => this.store.set({ bridge: { url: this.bridgeUrl, connected: false } });
       ws.onerror = () => this.store.set({ bridge: { url: this.bridgeUrl, connected: false } });
     } catch {
       this.store.set({ bridge: { url: this.bridgeUrl, connected: false } });
     }
-  }
-
-  /** Look for WLED controllers on the bridge's network. */
-  wledScan(): void {
-    this.store.set({ wled: { ...this.store.get().wled, scanning: true } });
-    this.sendBridge({ t: 'wled', op: 'scan' });
-  }
-
-  /**
-   * Change the LED bar: a new `host` is checked by the bridge at once ('' turns
-   * the bar off); LEDs, brightness and gamma go out at most every 100 ms.
-   */
-  wledSet(patch: Partial<WledChoice>): void {
-    const wled = this.store.get().wled;
-    const choice = { ...wled.choice, ...patch };
-    this.store.set({ wled: { ...wled, choice } });
-    this.persist();
-    // Without a host the bridge keeps its device and only takes the numbers;
-    // a new device brings its own LED count.
-    const send = (host?: string): void => {
-      this.wledTimer = null;
-      const c = this.store.get().wled.choice;
-      const leds = host === undefined ? c.leds : undefined;
-      this.sendBridge({ t: 'wled', op: 'set', host, leds, brightness: c.brightness, gamma: c.gamma });
-    };
-    if (patch.host !== undefined) {
-      if (this.wledTimer !== null) window.clearTimeout(this.wledTimer);
-      send(patch.host);
-    } else if (this.wledTimer === null) {
-      this.wledTimer = window.setTimeout(send, 100);
-    }
-  }
-
-  private onBridgeMessage(text: string): void {
-    const reply = parseWledReply(text);
-    if (!reply) return;
-    const wled = this.store.get().wled;
-    if (reply.t === 'wled-devices') {
-      this.store.set({ wled: { ...wled, devices: reply.devices } });
-      return;
-    }
-    const status = reply.status;
-    let choice = wled.choice;
-    if (!this.wledRestored) {
-      this.wledRestored = true;
-      const request = restoreRequest(status, choice);
-      if (request) this.sendBridge(request);
-    }
-    // A device the bridge took (from its command line, or a host the HUD typed) becomes the HUD's.
-    if (status.host !== null && !status.error && this.wledTimer === null) {
-      const host = status.source === 'hud' && choice.host ? choice.host : status.host;
-      choice = { host, leds: status.leds, brightness: status.brightness, gamma: status.gamma };
-    }
-    this.store.set({ wled: { ...wled, status, scanning: status.scanning, choice } });
-    this.persist();
   }
 
   disconnectBridge(): void {
@@ -722,7 +660,6 @@ export class ControlEngine {
   }
 
   dispose(): void {
-    if (this.wledTimer !== null) window.clearTimeout(this.wledTimer);
     if (this.settingsPushTimer !== null) window.clearTimeout(this.settingsPushTimer);
     if (this.previewSyncTimer !== null) window.clearTimeout(this.previewSyncTimer);
     for (const timer of this.sceneParamTimers.values()) window.clearTimeout(timer);
@@ -785,13 +722,17 @@ export class ControlEngine {
           tension: msg.tension,
           style: msg.style ?? '',
           world: msg.world ?? '',
-          palette: msg.palette,
           feel: msg.feel,
           dropConf: msg.dropConf ?? 0,
           dropIn:
             msg.dropAt !== undefined && this.lastGrid && this.lastGrid.period > 0
               ? (msg.dropAt - performance.now() / 1000) / this.lastGrid.period
               : 64,
+          palette: msg.palette,
+          zoom: msg.zoom,
+          contrast: msg.contrast,
+          saturation: msg.saturation,
+          bloom: msg.bloom,
         });
         break;
       case 'cue':
@@ -839,29 +780,36 @@ export class ControlEngine {
 
   private cueForBridge(msg: CueMsg): Record<string, unknown> {
     const cue = msg.cue;
+    const base = {
+      t: 'cue',
+      leadMs: Math.round((msg.at - performance.now() / 1000) * 1000),
+      name: String(cue.kind).slice(0, 64),
+    };
+    if (cue.kind === 'cut') {
+      // The scene's own style set picks the bar's motion family; the cut's
+      // transition effect becomes a short marker on the bar.
+      const scene = this.store.get().scenes.find((s) => s.id === cue.sceneId);
+      return {
+        ...base,
+        detail: cue.sceneId.slice(0, 256),
+        scene: cue.sceneId.slice(0, 64),
+        style: (this.lastMod?.style || scene?.styles?.[0] || '').slice(0, 64),
+        fx: (cue.fx ?? '').slice(0, 64),
+        transition: cue.transition,
+        ms:
+          cue.transition === 'xfade'
+            ? cue.xfadeMs
+            : Math.round((this.lastGrid && this.lastGrid.period > 0 ? this.lastGrid.period : 0.5) * 1000),
+        ...(cue.cross ? { cross: cue.cross } : {}),
+      };
+    }
     // Not exhaustive on purpose: a cue kind core adds later goes out by name.
     let detail = '';
-    if (cue.kind === 'cut') detail = cue.sceneId;
-    else if (cue.kind === 'strobe') detail = `${cue.on ? 'on' : 'off'}:${cue.subdivision}:${cue.maxHz.toFixed(2)}`;
+    if (cue.kind === 'strobe') detail = `${cue.on ? 'on' : 'off'}:${cue.subdivision}:${cue.maxHz.toFixed(2)}`;
     else if (cue.kind === 'flash') detail = cue.amp.toFixed(2);
     else if (cue.kind === 'blackout') detail = cue.on ? 'on' : 'off';
     else if (cue.kind === 'sting') detail = cue.trigger;
-    const out: Record<string, unknown> = {
-      t: 'cue',
-      leadMs: Math.round((msg.at - performance.now() / 1000) * 1000),
-      name: String((cue as { kind: string }).kind).slice(0, 64),
-      detail: detail.slice(0, 256),
-    };
-    if (cue.kind === 'cut' && cue.transition === 'xfade') {
-      out.fx = cue.fx ?? 'dissolve';
-      out.ms = cue.xfadeMs;
-    } else if (cue.kind === 'cut' && cue.fx) {
-      // A dressed hard cut: the output plays the effect over one beat.
-      out.fx = cue.fx;
-      out.ms = Math.round((this.lastGrid && this.lastGrid.period > 0 ? this.lastGrid.period : 0.5) * 1000);
-    }
-    if (cue.kind === 'cut' && cue.cross) out.cross = cue.cross;
-    return out;
+    return { ...base, detail: detail.slice(0, 256) };
   }
 
   private sendBridge(payload: Record<string, unknown>): void {
@@ -995,6 +943,11 @@ export class ControlEngine {
     this.worker?.postMessage({ type: 'settings', ...settings });
     this.channel.post({ t: 'settings', ...OUTPUT_SETTINGS(settings) });
     this.preview.onSettings(OUTPUT_SETTINGS(settings));
+    this.sendBridge({
+      t: 'wled',
+      offsetMs: settings.wledOffsetMs,
+      brightness: settings.wledBrightness,
+    });
   }
 
   private sendCatalog(): void {
@@ -1099,7 +1052,6 @@ export class ControlEngine {
       midiInDeviceId: state.midi.inputId,
       midiOutDeviceId: state.midi.outputId,
       bridgeUrl: this.bridgeUrl,
-      wled: state.wled.choice,
       customScenes: state.customScenes,
       sceneEnabled: state.sceneEnabled,
       sceneParams: this.sceneParams,
