@@ -57,6 +57,7 @@ import type {
   DirectorCommand,
   DirectorOutput,
   DirectorState,
+  FeelMsg,
   ModMsg,
   ShowSettings,
   StingTrigger,
@@ -161,6 +162,7 @@ export class ShowDirector {
   private styleSince = 0;
   private tension = 0;
   private lastLevel = -60;
+  private feel: FeelMsg | null = null;
 
   /** Own count of announced beats; every "since" below is in these beats. */
   private beat = 0;
@@ -244,6 +246,7 @@ export class ShowDirector {
     this.stateValue = 'GROOVE';
     this.tension = 0;
     this.lastLevel = -60;
+    this.feel = null;
     this.beat = 0;
     this.lastClockBeat = null;
     this.beatWall = 0;
@@ -369,6 +372,31 @@ export class ShowDirector {
     }
 
     const f: BeatFeatures | null = input.features;
+    if (f && (f.valence !== undefined || f.arousal !== undefined)) {
+      this.feel = {
+        valence: f.valence ?? 0.5,
+        arousal: f.arousal ?? 0.5,
+        confidence: f.moodConfidence ?? 0,
+        energy: f.energy ?? 0.5,
+        pulseClarity: f.pulseClarity ?? 0.5,
+        syncopation: f.syncopation ?? 0.5,
+        key: f.key ?? -1,
+        mode: f.mode ?? 'unknown',
+        keyConfidence: f.keyConfidence ?? 0,
+        novelty: f.novelty ?? 0,
+      };
+    }
+    // A bar-level novelty peak is a section change the tension heuristic may
+    // miss; move the phrase anchor there, but never inside a build or drop.
+    if (
+      input.barStart &&
+      f?.boundary === true &&
+      this.stateValue !== 'BUILDUP' &&
+      this.stateValue !== 'DROP' &&
+      this.beat - this.anchor >= 4 * this.unit
+    ) {
+      this.setAnchor(this.beat);
+    }
     const kick = f?.kickPresent ?? false;
     const level = f?.levelDb ?? this.lastLevel;
     this.lastLevel = level;
@@ -529,15 +557,29 @@ export class ShowDirector {
     // The build's look follows the tension, pushed further as the build escalates.
     const drive = this.stateValue === 'BUILDUP' ? this.tension * (0.5 + 0.25 * this.buildStage) : this.tension;
     const m = modFor(this.stateValue, drive, this.settings.intensity);
+    const feel = this.feel;
+    if (feel) {
+      // Arousal opens the image; energy adds contrast. Both are gentle so the
+      // state tables still define the look.
+      m.saturation *= 0.9 + 0.2 * feel.arousal;
+      m.bloom *= 0.9 + 0.2 * feel.arousal;
+      m.contrast *= 0.95 + 0.1 * feel.energy;
+      m.zoom *= 0.98 + 0.04 * feel.energy;
+    }
+    // Key tints the palette hue on the circle of fifths, weighted by confidence.
+    const keyHue = feel && feel.key >= 0 ? ((feel.key * 7) % 12) / 12 : null;
+    const keyWeight = feel ? 0.3 * feel.keyConfidence : 0;
+    const hue = keyHue !== null && keyWeight > 0 ? (this.hue * (1 - keyWeight) + keyHue * keyWeight) % 1 : this.hue;
     const msg: ModMsg = {
       type: 'mod',
       state: this.stateValue,
       tension: this.tension,
       ...m,
-      palette: tintPalette(paletteFor(this.stateValue, this.hue, this.tension), this.style),
+      palette: tintPalette(paletteFor(this.stateValue, hue, this.tension), this.style),
       dropConf: 0,
     };
     if (this.style !== '') msg.style = this.style;
+    if (feel) msg.feel = feel;
     if (this.forecastBeat >= this.beat && this.stateValue !== 'DROP') {
       msg.dropAt = this.beatWall + (this.forecastBeat - this.beat) * this.period;
       msg.dropConf = this.forecastConf;
@@ -887,6 +929,8 @@ export class ShowDirector {
   private wantedStrobe(): StrobeState {
     const { intensity, flashSafety, autoDirector } = this.settings;
     if (!autoDirector) return STROBE_OFF;
+    // A pulse the model cannot find is not a pulse to strobe on.
+    if (this.feel && this.feel.pulseClarity < 0.12) return STROBE_OFF;
     const maxHz = flashSafety ? 3 : 8;
     let top = STROBE_RATES.findIndex((r) => r / this.period <= maxHz);
     if (top < 0) return STROBE_OFF;

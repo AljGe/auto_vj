@@ -231,6 +231,33 @@ GPU. Budget 20 ms a step.
 - `env` goes to the output window at ~172 Hz against ~60 fps; the mel filterbank
   multiplies a dense 513x128 matrix and the FFT is complex-input (both < 1 % of budget).
 
+## Feel features (December 2026)
+
+Implemented in `packages/core/src/features/` and wired through the pipeline and the
+director: EBU R128 loudness (`loudness.ts`), chroma and key (`chroma.ts`), groove
+(`groove.ts`), bar novelty (`novelty.ts`) and a valence/arousal proxy (`mood.ts`).
+The director uses them only for slow changes: palette hue from the key, saturation and
+bloom from arousal, contrast and zoom from energy, a phrase anchor on a novelty peak,
+and a strobe gate when pulse clarity is very low.
+
+- Verified only by unit tests on synthetic signals and by the three fixtures through
+  the real model. No real-music evaluation set yet; thresholds are not tuned on
+  techno, house, DnB, trance or acoustic material.
+- Key detection is profile-based (Krumhansl-Schmuckler). Relative major/minor and
+  octave errors are expected; the estimate is smoothed over ~8 s, switches after two
+  beats, and reports unknown when the chroma is flat or the margin is small.
+- Mood is a feature proxy, not a trained model. Valence is the weak axis; treat it as
+  a slow prior. A small embedding model (MusiCNN/OpenL3/YAMNet) or MERT/MusicFM at low
+  cadence is the next step if the proxy is too coarse.
+- Novelty is a causal bar-level self-similarity check, normalised against the track's
+  own history. It is not a trained boundary detector; All-in-One/SongFormer remain
+  offline-only options for file mode.
+- Groove syncopation is a 16-step metric-weight proxy, not the full LHL index. Swing
+  and microtiming are read from onset phases and beat-period spread.
+- Loudness runs on the 22.05 kHz analysis copy; the monitor's full-rate copy is not
+  metered separately.
+- Meter is still restricted to 3/4 and 4/4; 5/4, 6/8 and 7/8 are not handled.
+
 ## Research directions (December 2026), not implemented
 
 - An evaluation set from real music: DJ library exports (rekordbox/Serato beat grids,
@@ -238,13 +265,13 @@ GPU. Budget 20 ms a step.
   beat/downbeat F, boundary hit rate within a bar and drop latency in beats.
 - Tempo inside the filter (a full bar-pointer model over tempo and position at frame
   rate, as in BeatNet), with CASM-style local tempo constraints, instead of the EMA clock.
-- A phrase (hypermeter) layer in the same filter, with novelty at bar lines as evidence,
-  to replace the anchor rules and the guessed anchor at track start.
+- A phrase (hypermeter) layer in the same filter. Bar novelty is now evidence for the
+  anchor, but the anchor rules and the guessed anchor at track start remain.
 - A small causal structure model (labels intro/build-up/drop/breakdown/outro, "change in
   k bars") trained on pseudo-labels from offline All-In-One/SongFormer/EDMFormer and
   run per bar in the worker, to replace the forecast rule.
-- Bar embeddings and self-similarity, so a second build is expected to last as long as
-  the first.
+- Bar embeddings and self-similarity beyond the current novelty check, so a second
+  build is expected to last as long as the first.
 - Kick/snare/hat heads on the Beat This! Live backbone, so bass notes stop counting as
   kicks and snare hits are used; real-time stem separation (HS-TasNet, RT-STT) as a
   dedicated-GPU option.

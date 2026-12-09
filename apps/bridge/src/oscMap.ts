@@ -94,6 +94,13 @@ export class OscMap {
         if (typeof msg.dropConf === 'number') {
           this.sink.send('/autovj/forecast', [f(Math.max(0, num(msg.dropIn, 64))), f(msg.dropConf)]);
         }
+        if (typeof msg.feel === 'object' && msg.feel !== null) {
+          const feel = msg.feel as Record<string, unknown>;
+          this.sink.send('/autovj/feel', [f(feel.valence), f(feel.arousal), f(feel.energy), f(feel.confidence)]);
+          this.sink.send('/autovj/key', [f(feel.key), s(feel.mode, 8), f(feel.keyConfidence)]);
+          this.sink.send('/autovj/groove', [f(feel.pulseClarity), f(feel.syncopation)]);
+          this.sink.send('/autovj/section', [f(feel.novelty)]);
+        }
         break;
       case 'cue': {
         // Any cue kind passes through: the name and detail are opaque here.

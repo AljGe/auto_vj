@@ -221,7 +221,8 @@ h2 {
 
 .tension .bar,
 .nextup .bar,
-.progress .bar {
+.progress .bar,
+.feel .bar {
   height: 6px;
   background: var(--line);
   border-radius: 3px;
@@ -231,11 +232,25 @@ h2 {
 
 .tension .bar i,
 .nextup .bar i,
-.progress .bar i {
+.progress .bar i,
+.feel .bar i {
   display: block;
   height: 100%;
   background: var(--accent);
   transition: width 0.12s linear;
+}
+
+.feel {
+  display: grid;
+  grid-template-columns: auto 1fr 1fr auto;
+  gap: 6px;
+  align-items: center;
+}
+
+.feel small {
+  font-size: 11px;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
 }
 
 .nextup strong {
@@ -434,6 +449,7 @@ p {
   }
   .monitor .states,
   .monitor .tension,
+  .monitor .feel,
   .monitor .preview-label em {
     display: none;
   }

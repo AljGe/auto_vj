@@ -30,6 +30,11 @@ import type {
 } from './director/types';
 import { DEFAULT_SHOW_SETTINGS } from './director/types';
 import type { BandEnvelopes } from './features/envelopes';
+import type { ChromaKey } from './features/chroma';
+import type { GrooveFeatures } from './features/groove';
+import type { LoudnessMeter } from './features/loudness';
+import type { MoodFeatures } from './features/mood';
+import type { BarNovelty } from './features/novelty';
 import type { SpectralFeatures } from './features/spectral';
 import type { BeatFeatures, StructureFeatures } from './features/structure';
 import { HOP, MAX_GAP, SAMPLE_RATE, type MelFrontend } from './mel/frontend';
@@ -52,6 +57,11 @@ export interface PipelineParts {
   envelopes: BandEnvelopes;
   spectral: SpectralFeatures;
   structure: StructureFeatures;
+  loudness: LoudnessMeter;
+  chroma: ChromaKey;
+  groove: GrooveFeatures;
+  novelty: BarNovelty;
+  mood: MoodFeatures;
   wall: ContextWallClock;
   clock: BeatClock;
   director: ShowDirector;
@@ -179,6 +189,7 @@ export class ShowPipeline {
     const endContext = this.contextTime(local + samples.length);
     wall.onQuantum(endContext, recvMs ?? this.now() * 1000);
     envelopes.push(samples);
+    this.parts.loudness.push(samples);
     const kickHit = envelopes.takeKickHit();
     if (kickHit) structure.noteKick();
     envelopes.takeSnareHit();
@@ -211,6 +222,8 @@ export class ShowPipeline {
       const frame = frames[i];
       const frameWall = wall.wall(this.contextTime(k * HOP));
       const spec = spectral.push(mel.magnitude, frame);
+      this.parts.chroma.push(mel.magnitude);
+      this.parts.groove.onFrame(frameWall, spec.onset);
       structure.onFrame(frameWall, { rms: v.rms }, spec);
       const t0 = this.now();
       const [beat, downbeat] = await model.step(frame, k);
@@ -329,6 +342,11 @@ export class ShowPipeline {
     this.parts.model.reset();
     this.parts.sclm.reset();
     this.parts.spectral.reset();
+    this.parts.loudness.reset();
+    this.parts.chroma.reset();
+    this.parts.groove.reset();
+    this.parts.novelty.reset();
+    this.parts.mood.reset();
     // A forward hole keeps the position-to-context-time line; a restarted
     // sample count does not, so the wall mapping has to be measured again.
     if (rewound) this.parts.wall.reset();
@@ -402,18 +420,65 @@ export class ShowPipeline {
 
     if (this.clockInActive) {
       // The MIDI tick grid defines the beats; the model only says where bars start.
+      this.applyFeel(features, wallTime, evt.downbeat, 1);
       if (evt.downbeat) clock.markDownbeat(wallTime);
       return;
     }
 
     const hit = clock.onBeat({ wallTime, downbeat: evt.downbeat, detected: true, downbeatLogit: evt.downbeatLogit });
     const confidence = 1 / (1 + Math.exp(-(beatLogit - 1)));
+    this.applyFeel(features, wallTime, hit.barStart, confidence);
     this.announceBeat(wallTime, hit, { detected: true, downbeat: evt.downbeat, confidence, features });
     if (hit.advanced > 0) {
       this.parts.timeline.cancelTag('grid');
       this.scheduleMissedBeat(wallTime + clock.period + MISSED_BEAT_GRACE);
     }
     this.syncMidiClock(hit, true);
+  }
+
+  /**
+   * Fill the slow feel fields on the beat's features. Key, groove, loudness,
+   * novelty and mood all run here, once per beat, so the fast path stays
+   * untouched.
+   */
+  private applyFeel(features: BeatFeatures, wallTime: number, barStart: boolean, confidence: number): void {
+    const { chroma, groove, loudness, novelty, mood, clock } = this.parts;
+    const key = chroma.onBeat(clock.period);
+    const g = groove.onBeat(wallTime, clock.period, confidence);
+    const l = loudness.value;
+    const n = novelty.onBeat(features, key.chroma, l, barStart);
+    const m = mood.onBeat({
+      loud: features.loud,
+      levelDb: features.levelDb,
+      centroid: features.centroid,
+      flatness: features.flatness,
+      onsetRate: features.onsetRate,
+      lowRatio: features.lowRatio ?? 0,
+      mode: key.mode,
+      keyConfidence: key.confidence,
+      pulseClarity: g.pulseClarity,
+      syncopation: g.syncopation,
+      bpm: clock.period > 0 ? 60 / clock.period : 0,
+    });
+    features.key = key.key;
+    features.mode = key.mode;
+    features.keyConfidence = key.confidence;
+    features.pulseClarity = g.pulseClarity;
+    features.syncopation = g.syncopation;
+    features.swing = g.swing;
+    features.microtiming = g.microtiming;
+    features.bpmDrift = g.bpmDrift;
+    features.lufsMomentary = l.momentary;
+    features.lufsShort = l.shortTerm;
+    features.lufsIntegrated = l.integrated;
+    features.lra = l.lra;
+    features.plr = l.plr;
+    features.energy = l.energy;
+    features.novelty = n.novelty;
+    features.boundary = n.boundary;
+    features.valence = m.valence;
+    features.arousal = m.arousal;
+    features.moodConfidence = m.confidence;
   }
 
   private gridMsg(

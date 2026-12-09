@@ -611,6 +611,7 @@ export class ControlEngine {
           state: msg.state,
           tension: msg.tension,
           style: msg.style ?? '',
+          feel: msg.feel,
           dropConf: msg.dropConf ?? 0,
           dropIn:
             msg.dropAt !== undefined && this.lastGrid && this.lastGrid.period > 0
