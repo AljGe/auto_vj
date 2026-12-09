@@ -13,22 +13,25 @@ interface Sim {
   busy?: (t: number) => boolean;
   /** Timer results arrive this many frames late. */
   lag?: number;
+  /** Display refresh interval, ms (default 60 Hz). */
+  vsync?: number;
 }
 
 /** Run a vsynced display for `seconds`; returns the scale and whether each frame missed vsync. */
 function simulate(c: RenderScaleController, sim: Sim, seconds: number, start = 1000) {
   const log: { t: number; scale: number; slow: boolean }[] = [];
   const pending: { scaledMs: number; fixedMs: number; scale: number }[] = [];
+  const vsync = sim.vsync ?? VSYNC;
   let t = start;
-  let dt = VSYNC;
+  let dt = vsync;
   while (t < start + seconds * 1000) {
     const s = c.scale;
     const work = Math.max(sim.scaled(s) + (sim.fixed ?? 0), sim.cpu ?? 0);
     pending.push({ scaledMs: sim.scaled(s), fixedMs: sim.fixed ?? 0, scale: s });
     const gpu = sim.timed && pending.length > (sim.lag ?? 3) ? pending.shift()! : null;
     c.update({ dtMs: dt, gpu, busy: sim.busy?.(t) ?? false }, t);
-    dt = Math.max(1, Math.ceil(work / VSYNC - 1e-9)) * VSYNC;
-    log.push({ t, scale: s, slow: dt > VSYNC * 1.5 });
+    dt = Math.max(1, Math.ceil(work / vsync - 1e-9)) * vsync;
+    log.push({ t, scale: s, slow: dt > vsync * 1.5 });
     t += dt;
   }
   return log;
@@ -90,6 +93,63 @@ describe('RenderScaleController', () => {
     c.configure(0.4, true);
     simulate(c, { scaled: (s) => 200 * s * s, timed: true }, 1, 12000);
     expect(c.scale).toBe(0.4);
+  });
+
+  it('with GPU timings, uses the whole frame of a 30 Hz display', () => {
+    const c = new RenderScaleController();
+    // sqrt((26.67 - 1) / 40) = 0.80 fits a 30 Hz frame; the 50 Hz budget gave 0.6.
+    const log = simulate(c, { scaled: (s) => 40 * s * s, fixed: 1, timed: true, vsync: 1000 / 30 }, 20);
+    expect(c.slowDisplayMs).toBeCloseTo(1000 / 30, 3);
+    expect(c.refreshMs()).toBeCloseTo(1000 / 30, 3);
+    expect(c.scale).toBeCloseTo(0.8, 5);
+    expect(slowShare(log.filter((f) => f.t > 8000))).toBe(0);
+  });
+
+  it('with GPU timings, a light scene on a 24 Hz display stays at full scale', () => {
+    const c = new RenderScaleController();
+    const log = simulate(c, { scaled: (s) => 12 * s * s, fixed: 1, timed: true, vsync: 1000 / 24 }, 10);
+    expect(c.slowDisplayMs).toBeCloseTo(1000 / 24, 3);
+    expect(log.every((f) => f.scale === 1)).toBe(true);
+  });
+
+  it('with GPU timings, does not take a GPU-bound 60 Hz display for a 30 Hz one', () => {
+    const c = new RenderScaleController();
+    // 20 ms at full scale misses every 60 Hz vsync: a steady 33 ms cadence caused by the GPU.
+    simulate(c, { scaled: (s) => 19 * s * s, fixed: 1, timed: true }, 8);
+    expect(c.slowDisplayMs).toBe(0);
+    expect(c.scale).toBeLessThan(1);
+  });
+
+  it('without timings, learns a 30 Hz display once and then holds full scale', () => {
+    const c = new RenderScaleController();
+    const log = simulate(c, { scaled: (s) => 10 * s * s, fixed: 1, timed: false, vsync: 1000 / 30 }, 60);
+    expect(c.slowDisplayMs).toBeCloseTo(1000 / 30, 3);
+    // One descent to the floor at start, then full scale with no further probing.
+    const settled = log.filter((f) => f.t > 6000);
+    expect(settled.every((f) => f.scale === 1)).toBe(true);
+  });
+
+  it('forgets a learned slow display when the window moves to a 60 Hz one', () => {
+    const c = new RenderScaleController();
+    simulate(c, { scaled: (s) => 12 * s * s, fixed: 1, timed: true, vsync: 1000 / 24 }, 6);
+    expect(c.slowDisplayMs).toBeGreaterThan(0);
+    simulate(c, { scaled: (s) => 30 * s * s, fixed: 1, timed: true }, 6, 9000);
+    expect(c.slowDisplayMs).toBe(0);
+    expect(c.refreshMs()).toBeCloseTo(VSYNC, 3);
+    expect(c.scale).toBeCloseTo(0.6, 5);
+  });
+
+  it('with a 30 fps cap on a 60 Hz display, budgets the capped frame and never counts it as slow', () => {
+    const c = new RenderScaleController();
+    c.configure(1, true, 1000 / 30);
+    // The loop draws every second refresh; 22 ms of GPU fits 80 % of 33 ms.
+    const log = simulate(c, { scaled: (s) => 22 * s * s, fixed: 1, timed: true, vsync: 1000 / 30 }, 10);
+    expect(log.every((f) => f.scale === 1)).toBe(true);
+    expect(c.slowDisplayMs).toBe(0);
+    const untimed = new RenderScaleController();
+    untimed.configure(1, true, 1000 / 30);
+    const log2 = simulate(untimed, { scaled: (s) => 22 * s * s, fixed: 1, timed: false, vsync: 1000 / 30 }, 20);
+    expect(log2.every((f) => f.scale === 1)).toBe(true);
   });
 
   it('treats a long gap as a pause, not a slow frame', () => {

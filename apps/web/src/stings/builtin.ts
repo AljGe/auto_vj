@@ -50,27 +50,23 @@ const DIAMOND = `${HEAD} stroke-width="4">
 <path d="M50 32 68 50 50 68 32 50Z" fill="currentColor" stroke="none"/>
 </svg>`;
 
-/** Short mantras for the Inner Landscape set: a line of spaced serif capitals between two hairlines. */
-function mantra(text: string): string {
-  return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 60" fill="currentColor" stroke="currentColor">
-<path d="M60 10H260M60 50H260" stroke-width="0.6" stroke-opacity="0.6"/>
-<text x="160" y="36" text-anchor="middle" font-family="Georgia, 'Times New Roman', serif" font-size="15" letter-spacing="3" stroke="none">${text}</text>
-</svg>`;
-}
-
 function builtin(id: string, name: string, svg: string, patch: Partial<StingDef>): StingDef {
   return { ...DEFAULT_STING, id, name, svg, builtin: true, ...patch };
 }
 
 export const BUILT_IN_STINGS: readonly StingDef[] = [
-  builtin('burst', 'Burst', BURST, { triggers: ['drop'], preset: 'stamp', durBeats: 4, scale: 0.8, glow: 0.6, react: 0.5 }),
+  builtin('burst', 'Burst', BURST, { triggers: ['drop'], preset: 'stamp', durBeats: 4, scale: 0.8, glow: 0.6, react: 0.5, world: 'light' }),
   builtin('countdown', 'Countdown', '', {
-    triggers: ['predrop'],
+    rev: 1,
+    triggers: ['predrop', 'countin'],
     preset: 'countdown',
     durBeats: 4,
     scale: 0.7,
-    glow: 0.5,
+    blend: 'normal',
+    glow: 0.3,
     colour: 'original',
+    font: 'impact',
+    look: 'chrome',
     react: 0,
   }),
   builtin('rings', 'Rings', RINGS, { triggers: ['buildup'], preset: 'draw-on', durBeats: 8, scale: 0.7, tintSlot: 3, react: 0.15 }),
@@ -83,8 +79,9 @@ export const BUILT_IN_STINGS: readonly StingDef[] = [
     glow: 0.3,
     tintSlot: 1,
     react: 0,
+    world: 'dark',
   }),
-  builtin('bolt', 'Bolt', BOLT, { triggers: ['peak'], preset: 'glitch-in', durBeats: 4, scale: 0.6, glow: 0.5, react: 0.4 }),
+  builtin('bolt', 'Bolt', BOLT, { triggers: ['peak'], preset: 'glitch-in', durBeats: 4, scale: 0.6, glow: 0.5, react: 0.4, world: 'light' }),
   builtin('wave', 'Wave', WAVE, {
     triggers: ['groove'],
     preset: 'draw-on',
@@ -93,6 +90,7 @@ export const BUILT_IN_STINGS: readonly StingDef[] = [
     scale: 0.6,
     enabled: false,
     tintSlot: 3,
+    world: 'light',
   }),
   builtin('chevrons', 'Chevrons', CHEVRONS, { triggers: ['manual'], preset: 'pulse', durBeats: 4, scale: 0.45, react: 0 }),
   builtin('diamond', 'Diamond', DIAMOND, {
@@ -105,24 +103,34 @@ export const BUILT_IN_STINGS: readonly StingDef[] = [
     enabled: false,
     react: 0,
   }),
+  // Mantras for the dark side: a whispered lowercase subtitle in a serif that
+  // slowly tracks out, word by word in the empty lower third.
   ...(
     [
-      ['mantra-door', 'Mantra: door', 'EVERY FOREST IS A DOOR'],
-      ['mantra-held', 'Mantra: held', 'I AM HELD BY THE LIGHT'],
-      ['mantra-sky', 'Mantra: sky', 'BREATHE. THE SKY IS OPEN'],
+      ['mantra-landscape', 'Mantra: inner landscape', 'i protect my inner landscape from all harm'],
+      ['mantra-nothing', 'Mantra: nothing disappears', 'nothing truly disappears'],
+      ['mantra-ash', 'Mantra: ash', 'breathe in the ash'],
+      ['mantra-door', 'Mantra: door', 'every forest is a door'],
+      ['mantra-held', 'Mantra: held', 'i am held by the light'],
+      ['mantra-sky', 'Mantra: sky', 'breathe. the sky is open'],
     ] as const
   ).map(([id, name, text]) =>
-    builtin(id, name, mantra(text), {
+    builtin(id, name, '', {
+      rev: 1,
+      text,
+      font: 'serif',
+      look: 'whisper',
       triggers: ['breakdown'],
-      preset: 'drift',
-      durBeats: 16,
-      y: 0.8,
-      scale: 0.95,
+      preset: 'breathe',
+      durBeats: 24,
+      y: 0.83,
+      scale: 1.35,
       blend: 'screen',
-      glow: 0.4,
+      colour: 'original',
+      glow: 0.25,
       tintSlot: 3,
       react: 0,
-      enabled: false,
+      world: 'dark',
     }),
   ),
   ...EXTINCT_STINGS,

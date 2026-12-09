@@ -7,6 +7,7 @@ const engine = new ControlEngine();
 const root = document.getElementById('root');
 if (root) createRoot(root).render(<App engine={engine} />);
 void engine.start();
+window.addEventListener('pagehide', () => engine.dispose());
 
 if (new URLSearchParams(window.location.search).get('demo') === '1') {
   const unsubscribe = engine.store.subscribe(() => {

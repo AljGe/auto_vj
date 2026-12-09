@@ -1,13 +1,39 @@
 /** Transitions: fire one by hand, choose which the director may pick, phrase cuts as one-beat transitions. */
 
+import { memo } from 'react';
 import { TRANSITIONS, type TransitionDef } from '@autovj/core';
-import type { AppSettings } from './store';
 import type { ControlEngine } from './engine';
 import { Row, Toggle } from './widgets';
 
 const LENGTHS = [1, 2, 4, 8];
 
-function Chip({ engine, t, on, live }: { engine: ControlEngine; t: TransitionDef; on: boolean; live: boolean }) {
+/** The families in display order, with the hint shown beside each label. */
+const FAMILIES: { name: string; hint: string; list: TransitionDef[] }[] = [
+  { name: 'Modern', hint: '', list: TRANSITIONS.filter((t) => t.family === 'modern') },
+  { name: 'Classic', hint: '', list: TRANSITIONS.filter((t) => t.family === 'classic') },
+  {
+    name: 'Extinct Futures',
+    hint: 'Auto-picked in Extinct Futures; click to fire anywhere',
+    list: TRANSITIONS.filter((t) => t.family === 'extinct'),
+  },
+  {
+    name: 'Donk',
+    hint: 'Auto-picked in Fossil Record; click to fire anywhere',
+    list: TRANSITIONS.filter((t) => t.family === 'donk'),
+  },
+];
+
+const Chip = memo(function Chip({
+  engine,
+  t,
+  on,
+  live,
+}: {
+  engine: ControlEngine;
+  t: TransitionDef;
+  on: boolean;
+  live: boolean;
+}) {
   const pace = t.smooth && t.punch ? 'bar or beat' : t.punch ? 'one beat' : 'a bar or more';
   return (
     <span className={['fx', on ? '' : 'off', live ? 'playing' : ''].join(' ').trim()} data-fx={t.id}>
@@ -23,15 +49,22 @@ function Chip({ engine, t, on, live }: { engine: ControlEngine; t: TransitionDef
       />
     </span>
   );
-}
+});
 
-export function TransitionsCard({ engine, settings, liveFx }: { engine: ControlEngine; settings: AppSettings; liveFx: string }) {
-  const off = settings.transitionsOff ?? [];
-  const families: [string, TransitionDef[]][] = [
-    ['Modern', TRANSITIONS.filter((t) => t.family === 'modern')],
-    ['Classic', TRANSITIONS.filter((t) => t.family === 'classic')],
-    ['Donk', TRANSITIONS.filter((t) => t.family === 'donk')],
-  ];
+export const TransitionsCard = memo(function TransitionsCard({
+  engine,
+  transitionsOff,
+  manualFxBeats,
+  phraseFx,
+  liveFx,
+}: {
+  engine: ControlEngine;
+  transitionsOff: readonly string[] | undefined;
+  manualFxBeats: number;
+  phraseFx: boolean;
+  liveFx: string;
+}) {
+  const off = transitionsOff ?? [];
   return (
     <section className="card transitions">
       <div className="card-head">
@@ -40,9 +73,9 @@ export function TransitionsCard({ engine, settings, liveFx }: { engine: ControlE
           {liveFx ? `On air: ${TRANSITIONS.find((t) => t.id === liveFx)?.name ?? liveFx}` : 'click to fire · tick to let the director use it'}
         </span>
       </div>
-      {families.map(([name, list]) => (
+      {FAMILIES.map(({ name, hint, list }) => (
         <div key={name} className="fx-family">
-          <span className="fx-label">
+          <span className="fx-label" title={hint || undefined}>
             {name}
             <span className="fx-all">
               <button type="button" title={`Let the director use every ${name.toLowerCase()} transition`} onClick={() => engine.setTransitionsEnabled(list.map((t) => t.id), true)}>
@@ -67,7 +100,7 @@ export function TransitionsCard({ engine, settings, liveFx }: { engine: ControlE
               <button
                 key={beats}
                 type="button"
-                className={settings.manualFxBeats === beats ? 'chip active' : 'chip'}
+                className={manualFxBeats === beats ? 'chip active' : 'chip'}
                 onClick={() => engine.applySettings({ manualFxBeats: beats })}
               >
                 {beats === 1 ? '1 beat' : beats < 4 ? `${beats} beats` : `${beats / 4} bar${beats > 4 ? 's' : ''}`}
@@ -77,11 +110,11 @@ export function TransitionsCard({ engine, settings, liveFx }: { engine: ControlE
         </Row>
         <Toggle
           label="Beat transitions on phrase cuts"
-          checked={settings.phraseFx !== false}
+          checked={phraseFx}
           onChange={(v) => engine.applySettings({ phraseFx: v })}
           title="Groove and peak phrase cuts become one-beat transitions; off keeps them hard cuts. Drops always cut hard."
         />
       </div>
     </section>
   );
-}
+});

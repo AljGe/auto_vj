@@ -125,7 +125,7 @@ void mainImage(out vec4 outColor, in vec2 fragCoord) {
 
   vec2 crater = vec2(-0.48 + 0.25 * (uCam.y - 0.5), 0.12);
   float vdx = p.x - crater.x;
-  float vol = crater.y - 0.03 * smoothstep(0.05, 0.0, abs(vdx)) - 0.38 * pow(max(abs(vdx) - 0.045, 0.0), 0.7) + 0.015 * gnoise(vec2(p.x * 11.0, 1.0));
+  float vol = crater.y - 0.03 * smoothstep(0.05, 0.0, abs(vdx)) - 0.38 * pow(max(abs(vdx) - 0.045, 1e-6), 0.7) + 0.015 * gnoise(vec2(p.x * 11.0, 1.0));
   vec2 pq = p - crater;
   float rise = t * 0.06 + 0.03 * uFlow;
   float plume = fbm3(vec2(pq.x * 5.0 - pq.y * 1.5, pq.y * 3.0 - rise * 3.0));
@@ -171,7 +171,7 @@ void mainImage(out vec4 outColor, in vec2 fragCoord) {
     col = mix(col, body, smoothstep(aa, -aa, d));
   }
 
-  float fern = -0.43 + 0.03 * gnoise(vec2(p.x * 5.0, 2.0)) + 0.04 * pow(abs(sin(p.x * 34.0 + 2.0 * gnoise(vec2(p.x * 4.0, 7.0)))), 4.0);
+  float fern = -0.43 + 0.03 * gnoise(vec2(p.x * 5.0, 2.0)) + 0.04 * pow(max(abs(sin(p.x * 34.0 + 2.0 * gnoise(vec2(p.x * 4.0, 7.0)))), 1e-6), 4.0);
   float sway = 0.012 * sin(uBarTime * PI);
   float pd = min(palm(p, vec2(-0.5 * asp + 0.12 + 0.1 * uCam.y, -0.5), 1.0, sway), palm(p, vec2(0.5 * asp - 0.1 - 0.08 * uCam.x, -0.5), -1.2, -sway));
   float fg = max(smoothstep(fern + aa, fern - aa, p.y), smoothstep(aa, -aa, pd));
@@ -317,7 +317,7 @@ vec3 globe(vec2 p, vec2 c, float r, float turn, float aa) {
     float land = smoothstep(0.52, 0.56, gnoise(vec2(lon * 1.6, lat * 2.2) + 3.0));
     col = mix(vec3(0.05, 0.25, 0.9), vec3(0.15, 0.8, 0.25), land) * (0.35 + 0.75 * z);
     col += vec3(0.6, 1.0, 1.0) * grid * 0.9;
-    col += vec3(1.5) * pow(max(dot(normalize(vec3(v, z)), normalize(vec3(-0.5, 0.6, 0.6))), 0.0), 30.0);
+    col += vec3(1.5) * pow(max(dot(normalize(vec3(v, z)), normalize(vec3(-0.5, 0.6, 0.6))), 1e-6), 30.0);
   }
   float edge = abs(sqrt(l2) - 1.0) * r;
   return col + vec3(0.4, 0.8, 1.2) * smoothstep(2.0 * aa, 0.0, edge);

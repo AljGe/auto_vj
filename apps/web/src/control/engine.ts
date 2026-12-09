@@ -3,7 +3,7 @@
  * output-window channel, the bridge socket and MIDI into one object the HUD reads.
  */
 
-import type { CueMsg, DirectorCommand, EnvMsg, GridMsg, ModMsg } from '@autovj/core';
+import type { CueMsg, DirectorCommand, EnvMsg, GridMsg, ModMsg, StatMsg } from '@autovj/core';
 import { BUILT_IN_SCENES, Renderer, ShowState } from '@autovj/visuals';
 import type { SceneSpec } from '@autovj/visuals';
 import type { WorkerToControl } from '../analysis/protocol';
@@ -17,7 +17,10 @@ import type { StingDef } from '../stings/types';
 import { ChannelBus, LocalBus } from './bus';
 import type { ChannelMessage, OutputSettings } from './bus';
 import { MidiPorts } from './midi';
+import { PerfWatch } from './perfWatch';
 import { ScenePreviews } from './scenePreviews';
+import { parseWledReply, restoreRequest } from './wled';
+import type { WledChoice } from './wled';
 import { loadPersisted, loadStings, paramKey, savePersisted, storedStings, withSavedParams } from './settings';
 import type { SceneParamValues } from './settings';
 import { EngineStore, MODEL_FILES } from './store';
@@ -25,15 +28,24 @@ import type { AppSettings, AppState } from './store';
 
 /** The output window counts as gone when it has been silent this long (it reports every second). */
 const OUTPUT_SILENCE_MS = 4000;
+/** An output window that has not reported this long after opening failed to load. */
+const OUTPUT_LOAD_MS = 8000;
 const PERSIST_DELAY_MS = 300;
 /** Forecast confidence from which the HUD counts down to the drop. */
 const DROP_HUD_CONF = 0.5;
+/** Trailing delay for slider settings pushed to the worker and the output window. */
+const SETTINGS_PUSH_MS = 50;
+/** Coalescing window for one scene slider's value on the channel. */
+const SCENE_PARAM_MS = 33;
+/** Delay before the thumbnails are re-keyed after a slider move. */
+const PREVIEW_SYNC_MS = 250;
 
 export type StingPatch = Partial<Omit<StingDef, 'id' | 'svg' | 'builtin'>>;
 
 const OUTPUT_SETTINGS = (settings: AppSettings): OutputSettings => ({
   renderScale: settings.renderScale,
   renderAuto: settings.renderAuto,
+  fpsCap: settings.fpsCap,
   calibrationFlash: settings.calibrationFlash,
   visualOffsetMs: settings.visualOffsetMs,
 });
@@ -50,8 +62,11 @@ export class ControlEngine {
   private readonly capture = new AudioCapture();
   private readonly channel = new ChannelBus();
   private readonly local = new LocalBus();
+  /** Shader source last sent per scene id: a full list goes out only when one changes. */
+  private readonly sentSceneSources = new Map<string, string>();
   private readonly preview = new ShowState(() => performance.now() / 1000);
   private readonly midi = new MidiPorts();
+  private readonly perf = new PerfWatch();
   private worker: Worker | null = null;
   private previewRenderer: Renderer | null = null;
   private previewTimer: number | null = null;
@@ -61,11 +76,15 @@ export class ControlEngine {
   private lastMod: ModMsg | null = null;
   private lastEnv: EnvMsg | null = null;
   private lastBridgeEnv = 0;
+  private wledRestored = false;
+  private wledTimer: number | null = null;
   private pending: Partial<AppState> = {};
   private pendingTimer: number | null = null;
   private started = false;
   private outputWindow: Window | null = null;
   private outputSeenAt = 0;
+  /** When the output window was opened; a page that never reports is a failed load. */
+  private outputOpenedAt = 0;
   private outputFailed: string[] = [];
   private previewFailed: string[] = [];
   private previewLayer: StingLayer | null = null;
@@ -73,6 +92,11 @@ export class ControlEngine {
   private previewTicks = 0;
   private sceneParams: SceneParamValues = {};
   private persistTimer: number | null = null;
+  private settingsPushTimer: number | null = null;
+  private previewSyncTimer: number | null = null;
+  /** Latest value per `${id}:${index}` waiting for the channel. */
+  private readonly sceneParamTimers = new Map<string, number>();
+  private readonly sceneParamPending = new Map<string, { id: string; index: number; value: number }>();
   /** Bumped by every source change, so a slow start cannot overwrite a newer choice. */
   private sourceEpoch = 0;
 
@@ -92,6 +116,7 @@ export class ControlEngine {
       selectedSting: stings[0]?.id ?? null,
       monitorAudio: persisted.monitorAudio,
       bridge: { url: persisted.bridgeUrl, connected: false },
+      wled: { status: null, devices: null, scanning: false, choice: persisted.wled },
       midi: {
         enabled: false,
         inputs: [],
@@ -166,7 +191,8 @@ export class ControlEngine {
 
   /** `overlay` is the element stacked on the preview canvas that shows the stings. */
   attachPreview(canvas: HTMLCanvasElement, overlay?: HTMLElement | null): void {
-    this.previewRenderer = new Renderer(canvas);
+    this.previewRenderer?.dispose(true);
+    this.previewRenderer = new Renderer(canvas, { maxImageBytes: 64 * 1024 * 1024, maxImageDim: 1024 });
     this.previewRenderer.resize(480, 270, window.devicePixelRatio || 1);
     this.previewRenderer.prepare(this.store.get().scenes);
     if (overlay) {
@@ -235,7 +261,7 @@ export class ControlEngine {
   stopSource(): void {
     this.sourceEpoch++;
     this.leaveSource();
-    this.store.set({ source: 'none', sourceBusy: false, fileName: null });
+    this.store.set({ source: 'none', sourceBusy: false, fileName: null, predictedDropAt: null });
   }
 
   /**
@@ -247,6 +273,7 @@ export class ControlEngine {
     if (this.store.get().source === 'demo') this.worker?.postMessage({ type: 'demo', on: false });
     this.capture.stop();
     this.worker?.postMessage({ type: 'reset' });
+    if (this.store.get().predictedDropAt !== null) this.store.set({ predictedDropAt: null });
   }
 
   private async startCapture(kind: 'mic' | 'system' | 'file', fileName: string | null, begin: () => Promise<void>): Promise<void> {
@@ -286,7 +313,24 @@ export class ControlEngine {
   applySettings(patch: Partial<AppSettings>): void {
     const settings = { ...this.store.get().settings, ...patch };
     this.store.set({ settings });
-    this.pushSettings();
+    // A slider drag only moves continuous values: push those at most every
+    // SETTINGS_PUSH_MS. Anything else (a toggle, a choice) goes out at once.
+    const keys = Object.keys(patch);
+    const continuous = keys.length > 0 && keys.every((k) => k === 'intensity' || k === 'visualOffsetMs');
+    if (continuous) {
+      if (this.settingsPushTimer === null) {
+        this.settingsPushTimer = window.setTimeout(() => {
+          this.settingsPushTimer = null;
+          this.pushSettings();
+        }, SETTINGS_PUSH_MS);
+      }
+    } else {
+      if (this.settingsPushTimer !== null) {
+        window.clearTimeout(this.settingsPushTimer);
+        this.settingsPushTimer = null;
+      }
+      this.pushSettings();
+    }
     this.persist();
   }
 
@@ -307,10 +351,28 @@ export class ControlEngine {
     if (key === null) return;
     this.sceneParams = { ...this.sceneParams, [id]: { ...this.sceneParams[id], [key]: value } };
     this.store.set({ scenes });
-    // One number, not the whole scene list with every shader source.
-    this.channel.post({ t: 'sceneParam', id, index, value });
-    this.preview.onScenes(scenes);
-    this.scenePreviews?.setScenes(scenes);
+    // The preview follows the slider at once; the output window gets one
+    // number per SCENE_PARAM_MS, not one per pointer event.
+    this.preview.setSceneParam(id, index, value);
+    const paramId = `${id}:${index}`;
+    this.sceneParamPending.set(paramId, { id, index, value });
+    if (!this.sceneParamTimers.has(paramId)) {
+      this.sceneParamTimers.set(
+        paramId,
+        window.setTimeout(() => {
+          this.sceneParamTimers.delete(paramId);
+          const msg = this.sceneParamPending.get(paramId);
+          this.sceneParamPending.delete(paramId);
+          if (msg) this.channel.post({ t: 'sceneParam', ...msg });
+        }, SCENE_PARAM_MS),
+      );
+    }
+    // Re-keying the thumbnails re-renders every still: wait for the drag to settle.
+    if (this.previewSyncTimer !== null) window.clearTimeout(this.previewSyncTimer);
+    this.previewSyncTimer = window.setTimeout(() => {
+      this.previewSyncTimer = null;
+      this.scenePreviews?.setScenes(this.store.get().scenes);
+    }, PREVIEW_SYNC_MS);
     this.persist();
   }
 
@@ -341,6 +403,7 @@ export class ControlEngine {
   }
 
   command(cmd: DirectorCommand): void {
+    if (cmd === 'blackoutOn' || cmd === 'blackoutOff') this.store.set({ blackout: cmd === 'blackoutOn' });
     this.worker?.postMessage({ type: 'command', cmd });
   }
 
@@ -401,6 +464,18 @@ export class ControlEngine {
     return { error: null, removed: clean.removed, id };
   }
 
+  /** Add a text sting: the phrase is shown as live text (never parsed as markup), moved word by word. */
+  addTextSting(text: string): { error: string | null; id: string | null } {
+    const stings = this.store.get().stings;
+    if (stings.length >= STING_LIMITS.count) return { error: `the list is full (${STING_LIMITS.count} stings); delete one first`, id: null };
+    const id = `sting-${Date.now().toString(36)}${Math.floor(Math.random() * 1296).toString(36)}`;
+    const def = normalizeSting({ ...DEFAULT_STING, id, name: text.replace(/\s+/g, ' ').slice(0, 48), svg: '', text, preset: 'slam', durBeats: 8 });
+    if (!def || !def.text) return { error: 'type a phrase first', id: null };
+    this.setStings([...stings, def]);
+    this.store.set({ selectedSting: id });
+    return { error: null, id };
+  }
+
   deleteSting(id: string): void {
     const state = this.store.get();
     const target = state.stings.find((s) => s.id === id);
@@ -449,6 +524,7 @@ export class ControlEngine {
       return;
     }
     this.outputWindow = opened;
+    this.outputOpenedAt = performance.now();
     try {
       opened.focus();
     } catch {
@@ -461,8 +537,11 @@ export class ControlEngine {
   private outputGone(): void {
     this.outputWindow = null;
     this.outputSeenAt = 0;
+    this.outputOpenedAt = 0;
     this.outputFailed = [];
-    this.store.set({ output: { open: false, connected: false, fps: 0, webgl: true, scale: null, gpuTimed: false } });
+    this.store.set({
+      output: { open: false, connected: false, fps: 0, webgl: true, scale: null, gpuTimed: false, refreshHz: null },
+    });
     this.publishFailed();
   }
 
@@ -478,6 +557,23 @@ export class ControlEngine {
     }
     if (closed) {
       this.outputGone();
+      return;
+    }
+    // A window that never reported is a failed load (a stale build, a blocked
+    // script): close it so the next press opens a fresh one.
+    if (
+      this.outputWindow !== null &&
+      !output.connected &&
+      this.outputOpenedAt > 0 &&
+      performance.now() - this.outputOpenedAt > OUTPUT_LOAD_MS
+    ) {
+      try {
+        this.outputWindow.close();
+      } catch {
+        /* already gone */
+      }
+      this.outputGone();
+      this.store.set({ error: 'The output window did not load. Press "Open output window" again.' });
       return;
     }
     // A hidden output window does not render, so it does not report either.
@@ -544,12 +640,77 @@ export class ControlEngine {
     try {
       const ws = new WebSocket(this.bridgeUrl);
       this.bridge = ws;
-      ws.onopen = () => this.store.set({ bridge: { url: this.bridgeUrl, connected: true } });
-      ws.onclose = () => this.store.set({ bridge: { url: this.bridgeUrl, connected: false } });
+      ws.onopen = () => {
+        this.store.set({ bridge: { url: this.bridgeUrl, connected: true } });
+        this.wledRestored = false;
+        this.sendBridge({ t: 'wled', op: 'get' });
+      };
+      ws.onmessage = (event) => {
+        if (ws === this.bridge && typeof event.data === 'string') this.onBridgeMessage(event.data);
+      };
+      ws.onclose = () => {
+        this.store.set({ bridge: { url: this.bridgeUrl, connected: false } });
+        if (ws === this.bridge) this.store.set({ wled: { ...this.store.get().wled, status: null, scanning: false } });
+      };
       ws.onerror = () => this.store.set({ bridge: { url: this.bridgeUrl, connected: false } });
     } catch {
       this.store.set({ bridge: { url: this.bridgeUrl, connected: false } });
     }
+  }
+
+  /** Look for WLED controllers on the bridge's network. */
+  wledScan(): void {
+    this.store.set({ wled: { ...this.store.get().wled, scanning: true } });
+    this.sendBridge({ t: 'wled', op: 'scan' });
+  }
+
+  /**
+   * Change the LED bar: a new `host` is checked by the bridge at once ('' turns
+   * the bar off); LEDs, brightness and gamma go out at most every 100 ms.
+   */
+  wledSet(patch: Partial<WledChoice>): void {
+    const wled = this.store.get().wled;
+    const choice = { ...wled.choice, ...patch };
+    this.store.set({ wled: { ...wled, choice } });
+    this.persist();
+    // Without a host the bridge keeps its device and only takes the numbers;
+    // a new device brings its own LED count.
+    const send = (host?: string): void => {
+      this.wledTimer = null;
+      const c = this.store.get().wled.choice;
+      const leds = host === undefined ? c.leds : undefined;
+      this.sendBridge({ t: 'wled', op: 'set', host, leds, brightness: c.brightness, gamma: c.gamma });
+    };
+    if (patch.host !== undefined) {
+      if (this.wledTimer !== null) window.clearTimeout(this.wledTimer);
+      send(patch.host);
+    } else if (this.wledTimer === null) {
+      this.wledTimer = window.setTimeout(send, 100);
+    }
+  }
+
+  private onBridgeMessage(text: string): void {
+    const reply = parseWledReply(text);
+    if (!reply) return;
+    const wled = this.store.get().wled;
+    if (reply.t === 'wled-devices') {
+      this.store.set({ wled: { ...wled, devices: reply.devices } });
+      return;
+    }
+    const status = reply.status;
+    let choice = wled.choice;
+    if (!this.wledRestored) {
+      this.wledRestored = true;
+      const request = restoreRequest(status, choice);
+      if (request) this.sendBridge(request);
+    }
+    // A device the bridge took (from its command line, or a host the HUD typed) becomes the HUD's.
+    if (status.host !== null && !status.error && this.wledTimer === null) {
+      const host = status.source === 'hud' && choice.host ? choice.host : status.host;
+      choice = { host, leds: status.leds, brightness: status.brightness, gamma: status.gamma };
+    }
+    this.store.set({ wled: { ...wled, status, scanning: status.scanning, choice } });
+    this.persist();
   }
 
   disconnectBridge(): void {
@@ -561,8 +722,18 @@ export class ControlEngine {
   }
 
   dispose(): void {
+    if (this.wledTimer !== null) window.clearTimeout(this.wledTimer);
+    if (this.settingsPushTimer !== null) window.clearTimeout(this.settingsPushTimer);
+    if (this.previewSyncTimer !== null) window.clearTimeout(this.previewSyncTimer);
+    for (const timer of this.sceneParamTimers.values()) window.clearTimeout(timer);
+    this.sceneParamTimers.clear();
+    this.sceneParamPending.clear();
     this.flushPersist();
     this.previewLayer?.destroy();
+    this.previewRenderer?.dispose(true);
+    this.previewRenderer = null;
+    this.scenePreviews?.dispose();
+    this.scenePreviews = null;
     void this.capture.destroy();
     this.worker?.terminate();
     this.channel.close();
@@ -603,14 +774,18 @@ export class ControlEngine {
         this.channel.post({ ...msg, t: 'mod' });
         this.local.post({ ...msg, t: 'mod' });
         this.queueState({ mod: msg });
-        if (msg.dropAt !== undefined && (msg.dropConf ?? 0) >= DROP_HUD_CONF) {
+        if (msg.dropAt !== undefined && (msg.dropConf ?? 0) >= DROP_HUD_CONF && msg.state !== 'DROP') {
           this.store.set({ predictedDropAt: msg.dropAt });
+        } else if (this.store.get().predictedDropAt !== null) {
+          this.store.set({ predictedDropAt: null });
         }
         this.sendBridge({
           t: 'mod',
           state: msg.state,
           tension: msg.tension,
           style: msg.style ?? '',
+          world: msg.world ?? '',
+          palette: msg.palette,
           dropConf: msg.dropConf ?? 0,
           dropIn:
             msg.dropAt !== undefined && this.lastGrid && this.lastGrid.period > 0
@@ -633,22 +808,26 @@ export class ControlEngine {
         break;
       case 'stat':
         this.queueState({ stat: msg, ready: msg.ready });
+        this.checkPerf(msg);
         break;
       case 'progress':
         this.queueState({ progress: msg.value });
         break;
-      case 'analysis':
+      case 'analysis': {
+        // What this page load asked for stays; only what actually runs changes.
+        const prev = this.store.get().analysis;
+        const settings = this.store.get().settings;
         this.store.set({
           analysis: {
-            requestedModel: msg.model,
-            requestedGpu: false,
-            ...this.store.get().analysis,
+            requestedModel: prev?.requestedModel ?? MODEL_FILES[settings.beatModel],
+            requestedGpu: prev?.requestedGpu ?? settings.gpuMode === 'dedicated',
             backend: msg.backend,
             model: msg.model,
             ...(msg.note ? { note: msg.note } : {}),
           },
         });
         break;
+      }
       case 'error':
         this.store.set({ error: msg.message });
         break;
@@ -666,12 +845,22 @@ export class ControlEngine {
     else if (cue.kind === 'flash') detail = cue.amp.toFixed(2);
     else if (cue.kind === 'blackout') detail = cue.on ? 'on' : 'off';
     else if (cue.kind === 'sting') detail = cue.trigger;
-    return {
+    const out: Record<string, unknown> = {
       t: 'cue',
       leadMs: Math.round((msg.at - performance.now() / 1000) * 1000),
       name: String((cue as { kind: string }).kind).slice(0, 64),
       detail: detail.slice(0, 256),
     };
+    if (cue.kind === 'cut' && cue.transition === 'xfade') {
+      out.fx = cue.fx ?? 'dissolve';
+      out.ms = cue.xfadeMs;
+    } else if (cue.kind === 'cut' && cue.fx) {
+      // A dressed hard cut: the output plays the effect over one beat.
+      out.fx = cue.fx;
+      out.ms = Math.round((this.lastGrid && this.lastGrid.period > 0 ? this.lastGrid.period : 0.5) * 1000);
+    }
+    if (cue.kind === 'cut' && cue.cross) out.cross = cue.cross;
+    return out;
   }
 
   private sendBridge(payload: Record<string, unknown>): void {
@@ -699,16 +888,19 @@ export class ControlEngine {
         const webgl = msg.ok !== false;
         const scale = typeof msg.scale === 'number' && Number.isFinite(msg.scale) ? msg.scale : null;
         const gpuTimed = msg.gpuTimed === true;
+        const refreshHz = typeof msg.refreshHz === 'number' && Number.isFinite(msg.refreshHz) ? msg.refreshHz : null;
         if (
           !output.open ||
           !output.connected ||
           output.fps !== msg.value ||
           output.webgl !== webgl ||
           output.scale !== scale ||
-          output.gpuTimed !== gpuTimed
+          output.gpuTimed !== gpuTimed ||
+          output.refreshHz !== refreshHz
         ) {
-          this.store.set({ output: { open: true, connected: true, fps: msg.value, webgl, scale, gpuTimed } });
+          this.store.set({ output: { open: true, connected: true, fps: msg.value, webgl, scale, gpuTimed, refreshHz } });
         }
+        this.checkPerf();
         this.outputFailed = Array.isArray(msg.failed) ? msg.failed.filter((id) => typeof id === 'string') : [];
         this.publishFailed();
         break;
@@ -776,8 +968,10 @@ export class ControlEngine {
   private startPreviewLoop(): void {
     if (this.previewTimer !== null) return;
     this.previewTimer = window.setInterval(() => {
+      // Every tick: a background tab throttles this timer to ~1 Hz, and a
+      // closed output window must still be noticed within seconds.
+      this.watchOutput();
       if (++this.previewTicks % 30 === 0) {
-        this.watchOutput();
         this.previewFailed = this.previewRenderer?.failedScenes ?? [];
         this.publishFailed();
       }
@@ -820,14 +1014,59 @@ export class ControlEngine {
     const state = this.store.get();
     const all = [...BUILT_IN_SCENES, ...state.customScenes];
     const scenes: SceneSpec[] = all.map((scene) =>
-      withSavedParams({ ...scene, enabled: state.sceneEnabled[scene.id] ?? true }, this.sceneParams[scene.id]),
+      withSavedParams({ ...scene, enabled: state.sceneEnabled[scene.id] ?? scene.enabled }, this.sceneParams[scene.id]),
     );
     this.store.set({ scenes });
     this.preview.onScenes(scenes);
     this.previewRenderer?.prepare(scenes);
     this.scenePreviews?.setScenes(scenes);
-    this.channel.post({ t: 'scenes', scenes });
+    this.postScenes(scenes);
     this.sendCatalog();
+  }
+
+  /**
+   * Hand the scene list to the output window. Shader sources are ~400 KB, so a
+   * full list goes out only when a scene is new or its source changed; a
+   * toggle or a slider reset sends the enabled flags and slider defaults only.
+   */
+  private postScenes(scenes: SceneSpec[]): void {
+    let full = scenes.length !== this.sentSceneSources.size;
+    for (const scene of scenes) {
+      if (this.sentSceneSources.get(scene.id) !== (scene.source ?? '')) {
+        full = true;
+        break;
+      }
+    }
+    if (full) {
+      this.sentSceneSources.clear();
+      for (const scene of scenes) this.sentSceneSources.set(scene.id, scene.source ?? '');
+      this.channel.post({ t: 'scenes', scenes });
+      return;
+    }
+    this.channel.post({
+      t: 'scenePatch',
+      scenes: scenes.map((s) => ({ id: s.id, enabled: s.enabled, params: s.params })),
+    });
+  }
+
+  private checkPerf(stat?: StatMsg): void {
+    const s = this.store.get();
+    const st = stat ?? s.stat;
+    const warnings = this.perf.update(
+      {
+        output: s.output,
+        stat: st && st.ready ? st : null,
+        analysing: s.source === 'mic' || s.source === 'system' || s.source === 'file',
+        fpsCap: s.settings.fpsCap,
+        renderAuto: s.settings.renderAuto,
+        beatModel: s.settings.beatModel,
+        gpuMode: s.settings.gpuMode,
+      },
+      performance.now() / 1000,
+    );
+    const same =
+      warnings.length === s.perfWarnings.length && warnings.every((w, i) => w.text === s.perfWarnings[i].text);
+    if (!same) this.store.set({ perfWarnings: warnings });
   }
 
   private queueState(patch: Partial<AppState>): void {
@@ -859,6 +1098,7 @@ export class ControlEngine {
       midiInDeviceId: state.midi.inputId,
       midiOutDeviceId: state.midi.outputId,
       bridgeUrl: this.bridgeUrl,
+      wled: state.wled.choice,
       customScenes: state.customScenes,
       sceneEnabled: state.sceneEnabled,
       sceneParams: this.sceneParams,

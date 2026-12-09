@@ -28,8 +28,10 @@ uniform float uThreshold;
 uniform float uKnee;
 
 vec3 fetch(vec2 uv) {
-  vec3 c = min(max(texture(texA, uv).rgb, 0.0), 64.0);
-  return c * (c * (c * 0.305306011 + 0.682171111) + 0.012522878);
+  vec3 c = clamp(texture(texA, uv).rgb, 0.0, 64.0);
+  vec3 lo = c * (c * (c * 0.305306011 + 0.682171111) + 0.012522878);
+  vec3 hi = 1.0 + (c - 1.0) * 2.292783133;
+  return mix(lo, hi, step(1.0, c));
 }
 
 void main() {
@@ -90,7 +92,8 @@ void main() {
 
 /**
  * Zoom + chromatic offset of the (transitioned) scene image, then in linear light: bloom, vignette
- * (tightened by the drop anticipation), exposure, palette tint, saturation, contrast; filmic tonemap (ACES fit);
+ * (tightened by the drop anticipation), exposure, the dark side's pre-drop whiteout (a central beam
+ * that widens to white), palette tint, saturation, contrast; filmic tonemap (ACES fit);
  * sRGB encode; display-space strobe, flash and blackout; triangular dither.
  */
 export const COMPOSITE = `#version 300 es
@@ -111,13 +114,16 @@ uniform float uBlackout;
 uniform float uPaletteMix;
 uniform float uSeed;
 uniform float uAnticipation;
+uniform float uWhiteout;
 uniform vec3 uPalette[4];
 
 const vec3 LUMA = vec3(0.2126, 0.7152, 0.0722);
 
 vec3 toLinear(vec3 c) {
-  c = min(max(c, 0.0), 64.0);
-  return c * (c * (c * 0.305306011 + 0.682171111) + 0.012522878);
+  c = clamp(c, 0.0, 64.0);
+  vec3 lo = c * (c * (c * 0.305306011 + 0.682171111) + 0.012522878);
+  vec3 hi = 1.0 + (c - 1.0) * 2.292783133;
+  return mix(lo, hi, step(1.0, c));
 }
 
 vec3 sampleScene(sampler2D tex, vec2 uv, vec2 dir) {
@@ -148,7 +154,7 @@ vec3 tonemap(vec3 c) {
 }
 
 vec3 toSrgb(vec3 c) {
-  return mix(c * 12.92, 1.055 * pow(c, vec3(1.0 / 2.4)) - 0.055, step(0.0031308, c));
+  return mix(c * 12.92, 1.055 * pow(max(c, vec3(1e-6)), vec3(1.0 / 2.4)) - 0.055, step(0.0031308, c));
 }
 
 float hash12(vec2 p) {
@@ -166,14 +172,17 @@ void main() {
   vec2 v = vUv - 0.5;
   col *= max(1.0 - (0.7 + 1.5 * uAnticipation) * dot(v, v), 0.0);
   col *= uExposure;
+  float wo = uWhiteout;
+  col += vec3(1.0, 0.98, 0.94) * (3.0 * wo) * exp(-abs(v.x) * mix(40.0, 0.5, wo * wo)) * (0.5 + 0.5 * wo);
+  col *= 1.0 + 2.0 * wo * wo;
 
   float luma = dot(col, LUMA);
   vec3 tint = paletteAt(luma / (0.6 + luma));
   tint *= tint;
-  tint *= luma / max(dot(tint, LUMA), 1e-3);
+  tint *= luma * min(1.0 / max(dot(tint, LUMA), 1e-3), 3.0);
   col = mix(col, tint, uPaletteMix);
   col = max(mix(vec3(luma), col, uSaturation), 0.0);
-  col = 0.18 * pow(col / 0.18, vec3(uContrast));
+  col = 0.18 * pow(max(col / 0.18, vec3(1e-6)), vec3(uContrast));
 
   col = toSrgb(tonemap(col));
   col *= mix(0.15, 1.0, uStrobe);

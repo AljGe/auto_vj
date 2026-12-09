@@ -553,6 +553,50 @@ button.chip {
   border-color: var(--accent);
 }
 
+.sting-pack {
+  margin: 0 0 10px;
+}
+
+.sting-pack-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding: 4px 0;
+  border-bottom: 1px solid var(--line);
+}
+
+.sting-pack-toggle {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 6px;
+  border: 0;
+  background: transparent;
+  padding: 2px 0;
+  color: var(--fg);
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  font-size: 11px;
+}
+
+.sting-pack-toggle:hover {
+  color: var(--accent);
+}
+
+.sting-pack-caret {
+  color: var(--muted);
+  font-size: 10px;
+}
+
+.sting-pack-head .buttons {
+  margin-left: auto;
+}
+
+.sting-pack .stings {
+  margin-top: 8px;
+}
+
 .sting-thumb {
   width: 34px;
   height: 34px;
@@ -564,6 +608,11 @@ button.chip {
   border: 1px solid var(--line);
   border-radius: 6px;
   font-weight: 700;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  font-size: 11px;
+  padding: 0 2px;
 }
 
 .sting-thumb svg {
@@ -833,4 +882,21 @@ button.chip {
 .fx.playing {
   border-color: var(--accent);
   color: var(--accent);
+}
+
+.wled-devices {
+  list-style: none;
+  margin: 8px 0;
+  padding: 0;
+  display: grid;
+  gap: 4px;
+}
+
+.wled-devices button {
+  width: 100%;
+  text-align: left;
+}
+
+.wled-devices button.active {
+  border-color: var(--accent);
 }

@@ -1,6 +1,9 @@
 import { DEFAULT_SHOW_SETTINGS } from '@autovj/core';
+import { DEFAULT_WLED } from './wled';
+import type { WledChoice, WledDevice, WledStatus } from './wled';
 import type { EnvMsg, GridMsg, ModMsg, ShowSettings, StatMsg } from '@autovj/core';
 import type { SceneSpec } from '@autovj/visuals';
+import type { PerfWarning } from './perfWatch';
 import type { StingDef } from '../stings/types';
 
 export type SourceKind = 'none' | 'mic' | 'system' | 'file' | 'demo';
@@ -18,6 +21,8 @@ export interface AppSettings extends ShowSettings {
   renderScale: number;
   /** Lower the scene resolution when the output window would miss frames. */
   renderAuto: boolean;
+  /** Most frames a second the output draws (0: every display refresh). */
+  fpsCap: number;
   /**
    * `dedicated`: run the beat model on WebGPU (high-performance adapter) and
    * offer supersampled render scales. Takes effect on reload.
@@ -51,6 +56,8 @@ export interface AppState {
   predictedDropAt: number | null;
   env: EnvMsg | null;
   stat: StatMsg | null;
+  /** Output or analysis too slow for long enough to tell the operator. */
+  perfWarnings: PerfWarning[];
   settings: AppSettings;
   scenes: SceneSpec[];
   customScenes: SceneSpec[];
@@ -65,8 +72,19 @@ export interface AppState {
   /** The sting the `S` hotkey fires. */
   selectedSting: string | null;
   bridge: { url: string; connected: boolean };
+  /** The bridge's LED bar: its report, the last scan and the HUD's saved choice. */
+  wled: { status: WledStatus | null; devices: WledDevice[] | null; scanning: boolean; choice: WledChoice };
   /** `scale`: scene resolution the output window renders at (null before it reports). */
-  output: { open: boolean; connected: boolean; fps: number; webgl: boolean; scale: number | null; gpuTimed: boolean };
+  output: {
+    open: boolean;
+    connected: boolean;
+    fps: number;
+    webgl: boolean;
+    scale: number | null;
+    gpuTimed: boolean;
+    /** Display refresh the output window measured. */
+    refreshHz: number | null;
+  };
   midi: {
     enabled: boolean;
     inputs: MidiDevice[];
@@ -75,6 +93,8 @@ export interface AppState {
     outputId: string | null;
   };
   hudHidden: boolean;
+  /** The show is blacked out (the HUD's own toggle or a director cue). */
+  blackout: boolean;
   /**
    * What this page load asked the analysis worker for, and (once loaded) what
    * it actually runs, with the reason when the two differ.
@@ -88,11 +108,15 @@ export interface AppState {
   } | null;
 }
 
+/** Output frame-rate caps offered in the HUD (0: off). */
+export const FPS_CAPS = [0, 60, 30, 24];
+
 /** Core's defaults plus the web-only settings, so a field core adds is picked up. */
 export const DEFAULT_SETTINGS: AppSettings = {
   ...DEFAULT_SHOW_SETTINGS,
   renderScale: 1,
   renderAuto: true,
+  fpsCap: 0,
   gpuMode: 'off',
   beatModel: 'zero',
   manualFxBeats: 4,
@@ -111,6 +135,7 @@ export const INITIAL_STATE: AppState = {
   predictedDropAt: null,
   env: null,
   stat: null,
+  perfWarnings: [],
   settings: DEFAULT_SETTINGS,
   scenes: [],
   customScenes: [],
@@ -121,9 +146,11 @@ export const INITIAL_STATE: AppState = {
   stings: [],
   selectedSting: null,
   bridge: { url: 'ws://127.0.0.1:8787/ws', connected: false },
-  output: { open: false, connected: false, fps: 0, webgl: true, scale: null, gpuTimed: false },
+  wled: { status: null, devices: null, scanning: false, choice: DEFAULT_WLED },
+  output: { open: false, connected: false, fps: 0, webgl: true, scale: null, gpuTimed: false, refreshHz: null },
   midi: { enabled: false, inputs: [], outputs: [], inputId: null, outputId: null },
   hudHidden: false,
+  blackout: false,
   analysis: null,
 };
 

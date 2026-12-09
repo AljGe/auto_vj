@@ -21,6 +21,8 @@ const FRAMES_PER_TICK = 3;
 /** Scene time the stills start at, so time-driven scenes have developed. */
 const STILL_START = 6;
 const BPM = 124;
+const EMPTY_SLOT: SlotState = { id: '', time: 0, params: [], flow: 0, rise: 0, cam: [0, 0, 0], serial: -1 };
+const ZERO_CAM: [number, number, number] = [0, 0, 0];
 
 interface Job {
   id: string;
@@ -66,10 +68,11 @@ export class ScenePreviews {
   private lastLiveAt = 0;
 
   constructor() {
-    this.renderer = new Renderer(this.canvas);
+    this.renderer = new Renderer(this.canvas, { maxImageBytes: 24 * 1024 * 1024, maxImageDim: 512 });
     this.renderer.warmTransitions = false;
     this.renderer.resize(THUMB_W, THUMB_H, 1);
-    this.frame = this.synthetic(0, 'GROOVE', '', 0.5);
+    this.frame = this.makeFrame();
+    this.resetFrame(this.frame, 0, 'GROOVE', '', 0.5);
   }
 
   get ok(): boolean {
@@ -81,10 +84,8 @@ export class ScenePreviews {
     this.byId = new Map(scenes.map((s) => [s.id, s]));
     for (const id of [...this.stills.keys()]) if (!this.byId.has(id)) this.stills.delete(id);
     const stale = scenes
-      .filter((s) => s.source !== undefined && this.stills.get(s.id)?.key !== sceneKey(s))
+      .filter((s) => s.enabled && s.source !== undefined && this.stills.get(s.id)?.key !== sceneKey(s))
       .map((s) => s.id);
-    // Enabled scenes first: those are the ones that can come on air.
-    stale.sort((a, b) => Number(this.byId.get(b)!.enabled) - Number(this.byId.get(a)!.enabled));
     this.queue = stale;
     if (this.job && !stale.includes(this.job.id)) this.job = null;
   }
@@ -165,6 +166,7 @@ export class ScenePreviews {
       return;
     }
     const f = this.frame;
+    const needed = spec.feedback ? WARM_FRAMES : 1;
     for (let i = 0; i < FRAMES_PER_TICK; i++) {
       job.t += STEP;
       this.fillSynthetic(f, job.t, spec);
@@ -179,21 +181,34 @@ export class ScenePreviews {
         this.job = null;
         return;
       }
-      if (status !== 'ready') {
-        if (++job.waits > 90) this.job = null;
+      // A scene with images waits for them too, or its still would be the placeholder.
+      if (status !== 'ready' || !this.renderer.imagesReady(spec.id)) {
+        if (++job.waits > 300) this.job = null;
         return;
       }
-      if (++job.frames >= WARM_FRAMES) {
+      if (++job.frames >= needed) {
         const image = document.createElement('canvas');
         image.width = THUMB_W;
         image.height = THUMB_H;
         image.getContext('2d')?.drawImage(this.canvas, 0, 0);
         this.stills.set(spec.id, { key: sceneKey(spec), image });
         this.job = null;
+        // The still holds the picture now: the thumbnail textures are dead weight.
+        if ((spec.images?.length ?? 0) > 0) this.renderer.evictImages();
         this.paintStill(spec.id);
         return;
       }
     }
+  }
+
+  /** Release the renderer and every cached still; the previews are unusable afterwards. */
+  dispose(): void {
+    this.renderer.dispose(true);
+    this.stills.clear();
+    this.tiles.clear();
+    this.queue = [];
+    this.job = null;
+    this.hover = null;
   }
 
   private paintStill(id: string): void {
@@ -221,13 +236,13 @@ export class ScenePreviews {
     };
   }
 
-  private synthetic(t: number, state: DirectorState, style: string, hue: number): FrameState {
-    const palette = style ? tintPalette(paletteFor(state, hue, 0.3), style) : paletteFor(state, hue, 0.3);
+  /** One frame object, reused for every render: `resetFrame` fills it in place. */
+  private makeFrame(): FrameState {
     return {
-      now: t,
+      now: 0,
       dt: STEP,
       frame: 0,
-      slotA: { id: '', time: 0, params: [], flow: 0, rise: 0, cam: [0, 0, 0], serial: -1 },
+      slotA: EMPTY_SLOT,
       slotB: null,
       mix: 1,
       fx: '',
@@ -241,11 +256,11 @@ export class ScenePreviews {
       air: 0.4,
       energy: 0.6,
       tension: 0.3,
-      state: DIRECTOR_STATES.indexOf(state),
+      state: 0,
       bpm: BPM,
       bar: 0,
-      palette,
-      cam: [0, 0, 0],
+      palette: [],
+      cam: ZERO_CAM,
       flash: 0,
       flashBorder: false,
       blackout: 0,
@@ -258,7 +273,7 @@ export class ScenePreviews {
       barTime: 0,
       phrasePhase: 0,
       sinceDrop: 1e4,
-      section: t,
+      section: 0,
       kickPulse: 0,
       period: 60 / BPM,
       meter: 4,
@@ -267,14 +282,64 @@ export class ScenePreviews {
       dropIn: 64,
       dropConf: 0,
       anticipation: 0,
+      whiteout: 0,
     };
+  }
+
+  /** A steady four-on-the-floor groove in the scene's own state and style colours, written into `f`. */
+  private resetFrame(f: FrameState, t: number, state: DirectorState, style: string, hue: number): void {
+    const palette = style ? tintPalette(paletteFor(state, hue, 0.3), style) : paletteFor(state, hue, 0.3);
+    f.now = t;
+    f.dt = STEP;
+    f.frame = 0;
+    f.slotA = EMPTY_SLOT;
+    f.slotB = null;
+    f.mix = 1;
+    f.fx = '';
+    f.beatPhase = 0;
+    f.barPhase = 0;
+    f.beat = 0;
+    f.downbeat = 0;
+    f.kick = 0;
+    f.snare = 0;
+    f.mid = 0.5;
+    f.air = 0.4;
+    f.energy = 0.6;
+    f.tension = 0.3;
+    f.state = DIRECTOR_STATES.indexOf(state);
+    f.bpm = BPM;
+    f.bar = 0;
+    f.palette = palette;
+    f.cam = ZERO_CAM;
+    f.flash = 0;
+    f.flashBorder = false;
+    f.blackout = 0;
+    f.strobe = 1;
+    f.zoom = 1;
+    f.contrast = 1;
+    f.saturation = 1;
+    f.bloom = 0.7;
+    f.beatTime = 0;
+    f.barTime = 0;
+    f.phrasePhase = 0;
+    f.sinceDrop = 1e4;
+    f.section = t;
+    f.kickPulse = 0;
+    f.period = 60 / BPM;
+    f.meter = 4;
+    f.strobeHz = 0;
+    f.lastSting = null;
+    f.dropIn = 64;
+    f.dropConf = 0;
+    f.anticipation = 0;
+    f.whiteout = 0;
   }
 
   /** A steady four-on-the-floor groove in the scene's own state and style colours. */
   private fillSynthetic(f: FrameState, t: number, spec: SceneSpec): void {
     const state = spec.tags[0] ?? 'GROOVE';
     const style = spec.styles?.[0] ?? '';
-    Object.assign(f, this.synthetic(t, state, style, hash(spec.id)));
+    this.resetFrame(f, t, state, style, hash(spec.id));
     const period = 60 / BPM;
     const beats = t / period;
     const bars = beats / 4;
@@ -308,5 +373,6 @@ export class ScenePreviews {
     f.strobe = 1;
     f.zoom = 1;
     f.anticipation = 0;
+    f.whiteout = 0;
   }
 }

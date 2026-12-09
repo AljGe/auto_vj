@@ -10,6 +10,8 @@ export interface OutputSettings {
   renderScale: number;
   /** Lower the scene resolution when frames would miss the display refresh. */
   renderAuto: boolean;
+  /** Most frames a second the output draws; 0 or missing: every refresh. */
+  fpsCap?: number;
   calibrationFlash: boolean;
   visualOffsetMs: number;
 }
@@ -20,6 +22,11 @@ export type ChannelMessage =
   | (ModMsg & { t: 'mod' })
   | (CueMsg & { t: 'cue' })
   | { t: 'scenes'; scenes: SceneSpec[] }
+  /**
+   * The scene list without shader sources: a toggle or a slider reset. The
+   * output keeps its copy of every other field and merges these in.
+   */
+  | { t: 'scenePatch'; scenes: Array<Pick<SceneSpec, 'id' | 'enabled' | 'params'>> }
   /** One slider moved: `index` is the position in the scene's `params`. */
   | { t: 'sceneParam'; id: string; index: number; value: number }
   | (OutputSettings & { t: 'settings' })
@@ -50,7 +57,7 @@ export type ChannelMessage =
    * Output status, once a second: frame rate, WebGL health, scenes whose shader
    * failed, the scene scale in use and whether the GPU reports its frame time.
    */
-  | { t: 'fps'; value: number; ok?: boolean; failed?: string[]; scale?: number; gpuTimed?: boolean }
+  | { t: 'fps'; value: number; ok?: boolean; failed?: string[]; scale?: number; gpuTimed?: boolean; refreshHz?: number }
   /** The output window is closing. */
   | { t: 'bye' }
   | { t: 'shutdown' };

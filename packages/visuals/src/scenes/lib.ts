@@ -15,6 +15,10 @@ float hash11(float p) {
   p *= p + p;
   return fract(p);
 }
+// Square, exact for negative bases too (pow(x, 2.0) is undefined below zero).
+float sq(float x) {
+  return x * x;
+}
 float hash21(vec2 p) {
   vec3 p3 = fract(vec3(p.xyx) * 0.1031);
   p3 += dot(p3, p3.yzx + 33.33);

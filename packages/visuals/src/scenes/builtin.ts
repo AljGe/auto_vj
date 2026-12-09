@@ -101,14 +101,14 @@ void mainImage(out vec4 outColor, in vec2 fragCoord) {
   vec3 n = normalize(vec3(-vec2(hx, hy) / e * 0.55 * sqrt(scale), 1.0));
   vec3 v = normalize(vec3(-p0 * 0.6, 1.0));
   vec3 refl = reflect(-v, n);
-  float fres = pow(1.0 - max(dot(n, v), 0.0), 3.0);
+  float fres = pow(max(1.0 - max(dot(n, v), 0.0), 1e-6), 3.0);
 
   vec3 col = studio(refl, t * 0.6) * (0.55 + 0.9 * fres);
   col *= mix(vec3(1.0), 0.35 + 1.3 * pal(h * 1.1 + 0.4 * n.x + 0.04 * t), 0.55);
   float la = uBarTime * TAU / 4.0 + uCam.x * TAU;
   vec3 l1 = normalize(vec3(cos(la), sin(la), 0.9));
   vec3 l2 = normalize(vec3(-sin(la * 0.5), 0.6 * cos(la * 0.5), 0.7));
-  float spec = pow(max(dot(refl, l1), 0.0), 48.0) + 0.6 * pow(max(dot(refl, l2), 0.0), 24.0);
+  float spec = pow(max(dot(refl, l1), 1e-6), 48.0) + 0.6 * pow(max(dot(refl, l2), 1e-6), 24.0);
   col += mix(uPalette[2], uPalette[3], 0.7) * spec * (0.9 + 1.2 * uBeat + 1.4 * uTension);
   col *= 0.5 + 0.5 * smoothstep(0.05, 0.85, h);
   col *= 1.1 + 0.35 * uEnergy;
@@ -417,7 +417,9 @@ void mainImage(out vec4 outColor, in vec2 fragCoord) {
 /**
  * Depth-sorted particle field with a focal plane: particles away from focus
  * swell into soft bokeh discs, tension and kicks stretch the sharp ones into
- * warp streaks. Six layers, four cells each. Params: density, streak.
+ * warp streaks. A drop bursts them into long radial light-speed streaks with a
+ * hot white core, a shockwave ring and a tunnel glow. Six layers, four cells
+ * each. Params: density, streak.
  */
 const STARFIELD = `${COMMON}
 void mainImage(out vec4 outColor, in vec2 fragCoord) {
@@ -427,7 +429,10 @@ void mainImage(out vec4 outColor, in vec2 fragCoord) {
   float r = length(pc) + 1e-4;
   float push = floor(uBeatTime) + smoothstep(0.0, 0.35, fract(uBeatTime));
   float travel = uSceneTime * 0.04 + 0.3 * uRise + 0.1 * uFlow + 0.02 * push;
-  float stretch = mix(0.0, 8.0, uParams[1]) * (1.5 * uTension + 0.15 * uKickPulse) * smoothstep(0.0, 0.3, r);
+  // The drop bursts the field into hyperspace: streaks stay long while it decays.
+  float dropBurst = exp(-max(uSinceDrop, 0.0) * 0.65) * step(0.0, uSinceDrop);
+  float warp = clamp(0.55 * uTension + 0.9 * dropBurst + 0.25 * uEnergy + 0.2 * uKickPulse, 0.0, 1.0);
+  float stretch = mix(0.0, 8.0, uParams[1]) * (0.1 + 2.6 * warp) * smoothstep(0.0, 0.3, r);
   float cells = mix(3.0, 8.0, uParams[0]);
   vec3 col = vec3(0.0);
   for (int layer = 0; layer < 6; layer++) {
@@ -441,7 +446,8 @@ void mainImage(out vec4 outColor, in vec2 fragCoord) {
     vec2 id = floor(g);
     vec2 f = fract(g);
     vec2 near = step(0.5, f) * 2.0 - 1.0;
-    float blur = 0.2 * abs(z - 0.45);
+    // Razor-crisp during warp and drop, soft bokeh at rest.
+    float blur = 0.2 * abs(z - 0.45) * mix(1.0, 0.35, clamp(dropBurst + 0.5 * uTension, 0.0, 1.0));
     for (int j = 0; j < 2; j++) {
       for (int i = 0; i < 2; i++) {
         vec2 o = vec2(float(i), float(j)) * near;
@@ -456,13 +462,19 @@ void mainImage(out vec4 outColor, in vec2 fragCoord) {
         float rim = 1.0 + 0.7 * smoothstep(rad * 0.55, rad * 0.95, dd) * smoothstep(0.03, 0.08, blur);
         float power = 0.004 / (rad * rad) / sqrt(pull);
         float twinkle = 0.65 + 0.35 * sin(uSceneTime * (1.0 + 3.0 * h.y) + h.x * 40.0);
-        col += pal(h.y * 0.7 + fl * 0.11 + 0.4) * disc * rim * power * twinkle * fade * step(0.3, h.x);
+        // Hot incandescent cores fading into cohesive palette-tinted trails.
+        vec3 tone = mix(pal(0.2 + 0.55 * h.y), vec3(1.0), 0.35 + 0.45 * dropBurst);
+        col += tone * disc * rim * power * twinkle * fade * step(0.3, h.x);
       }
     }
   }
   col *= 0.8 + 0.9 * uEnergy + 0.5 * uBeat;
   col += uPalette[0] * 0.03 + mix(uPalette[1], uPalette[2], 0.5) * 0.05 * fbm3(p * 1.5 + uCam.xy * 9.0 + 0.02 * uSceneTime);
-  col += uPalette[3] * exp(-r * 12.0) * (0.03 + 0.7 * uTension * uTension + 0.3 * uKickPulse);
+  // Tunnel core glow and the expanding hyperspace shockwave ring.
+  col += uPalette[3] * exp(-r * 12.0) * (0.03 + 0.7 * uTension * uTension + 0.3 * uKickPulse + 1.4 * dropBurst);
+  float ringR = 0.15 + 1.6 * max(uSinceDrop, 0.0);
+  float ring = exp(-abs(r - ringR) * 26.0) * dropBurst;
+  col += mix(uPalette[3], vec3(1.0), 0.5) * ring * 1.8;
   outColor = vec4(col, 1.0);
 }`;
 
@@ -571,7 +583,7 @@ void mainImage(out vec4 outColor, in vec2 fragCoord) {
   col *= 0.8 + 0.5 * sheen;
   float la = uBarTime * TAU / 2.0;
   vec3 light = normalize(vec3(0.55 * sin(la), 0.45 * cos(la * 0.5), 1.0));
-  float spec = pow(max(dot(n, light), 0.0), 40.0);
+  float spec = pow(max(dot(n, light), 1e-6), 40.0);
   col += mix(uPalette[2], uPalette[3], 0.7) * spec * (1.2 + 1.0 * uKickPulse);
   float fire = step(0.8, fract(h2 + floor(uBeatTime * 2.0) * 0.37));
   col += uPalette[3] * fire * (0.1 + 0.8 * uKickPulse);

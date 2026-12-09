@@ -172,6 +172,43 @@ async function fetchModel(msg: Init): Promise<{ manifest: ModelManifest; model: 
   }
 }
 
+/** The pipeline over one backend; throws when the backend's buffers cannot be made. */
+function makePipeline(backend: OrtBackend, manifest: ModelManifest, fbanks: Float32Array): ShowPipeline {
+  const director = new ShowDirector(undefined, null, Date.now() & 0xffff);
+  const sink: PipelineSink = {
+    grid: (m) => post(m),
+    env: (m) => post(m),
+    mod: (m) => post(m),
+    cue: (m) => post(m),
+    midi: (m) => post(m),
+    stat: (m) => post(m),
+  };
+  return new ShowPipeline(
+    {
+      mel: new MelFrontend(fbanks),
+      model: new BeatModelStep(backend, manifest),
+      sclm: new ShiftedCausalLocalMax({
+        fps: manifest.fps,
+        shift: manifest.labelShift,
+        lookahead: manifest.lookahead,
+        beatThreshold: manifest.beatThreshold,
+        downbeatThreshold: manifest.downbeatThreshold,
+        beatCooldown: manifest.beatCooldownFrames,
+        downbeatCooldown: manifest.downbeatCooldownFrames,
+      }),
+      envelopes: new BandEnvelopes(manifest.sampleRate),
+      spectral: new SpectralFeatures(),
+      structure: new StructureFeatures(),
+      wall: new ContextWallClock(),
+      clock: new BeatClock(),
+      director,
+      timeline: new Timeline(),
+    },
+    sink,
+    () => nowMs() / 1000,
+  );
+}
+
 async function init(msg: Init): Promise<void> {
   if (initialized) {
     msg.port.close();
@@ -199,43 +236,24 @@ async function init(msg: Init): Promise<void> {
     const [loaded, fbankBuffer] = await Promise.all([fetchModel(msg), fetchWithProgress(msg.melUrl, false)]);
     const { manifest } = loaded;
     const fbanks = new Float32Array(fbankBuffer);
-    const opened = await openSession(msg, manifest, loaded.model);
-    const { backend } = opened;
+    let opened = await openSession(msg, manifest, loaded.model);
+    let built: ShowPipeline;
+    try {
+      built = makePipeline(opened.backend, manifest, fbanks);
+    } catch (err) {
+      // The session opened but its device buffers did not: the rings are made
+      // by the pipeline, so the fallback has to happen here, not in openSession.
+      if (opened.kind !== 'webgpu') throw err;
+      const reason = err instanceof Error ? err.message : String(err);
+      opened = await openSession({ ...msg, webgpu: false }, manifest, loaded.model);
+      opened.note = [opened.note, `WebGPU buffers failed (${reason}); running on wasm`]
+        .filter(Boolean)
+        .join('; ');
+      built = makePipeline(opened.backend, manifest, fbanks);
+    }
     const note = [loaded.note, opened.note].filter(Boolean).join('; ');
     post({ type: 'analysis', backend: opened.kind, model: manifest.name, ...(note ? { note } : {}) });
-    const director = new ShowDirector(undefined, null, Date.now() & 0xffff);
-    const sink: PipelineSink = {
-      grid: (m) => post(m),
-      env: (m) => post(m),
-      mod: (m) => post(m),
-      cue: (m) => post(m),
-      midi: (m) => post(m),
-      stat: (m) => post(m),
-    };
-    pipeline = new ShowPipeline(
-      {
-        mel: new MelFrontend(fbanks),
-        model: new BeatModelStep(backend, manifest),
-        sclm: new ShiftedCausalLocalMax({
-          fps: manifest.fps,
-          shift: manifest.labelShift,
-          lookahead: manifest.lookahead,
-          beatThreshold: manifest.beatThreshold,
-          downbeatThreshold: manifest.downbeatThreshold,
-          beatCooldown: manifest.beatCooldownFrames,
-          downbeatCooldown: manifest.downbeatCooldownFrames,
-        }),
-        envelopes: new BandEnvelopes(manifest.sampleRate),
-        spectral: new SpectralFeatures(),
-        structure: new StructureFeatures(),
-        wall: new ContextWallClock(),
-        clock: new BeatClock(),
-        director,
-        timeline: new Timeline(),
-      },
-      sink,
-      () => nowMs() / 1000,
-    );
+    pipeline = built;
     if (earlyOrigin !== null) pipeline.setOrigin(earlyOrigin);
     if (earlySettings) pipeline.applySettings(earlySettings);
     if (earlyCatalog) pipeline.setCatalog(earlyCatalog.scenes);
@@ -249,7 +267,10 @@ async function init(msg: Init): Promise<void> {
       leadMsP50: 0,
       backlog: 0,
     });
-    setInterval(() => pipeline?.poll(), 4);
+    // Alarms are scheduled ahead of their due time (MIDI ticks by 12 ms, the
+    // missed-beat alarm by 25 ms), so a 10 ms poll still hands every one over
+    // early; pushQuantum polls after each quantum as well.
+    setInterval(() => pipeline?.poll(), 10);
   } catch (err) {
     postError(err);
   }

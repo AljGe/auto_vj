@@ -4,8 +4,10 @@ import { BUILT_IN_STINGS } from '../stings/builtin';
 import { sanitizeSvg } from '../stings/sanitize';
 import { STING_LIMITS, normalizeSting } from '../stings/types';
 import type { StingDef } from '../stings/types';
-import { DEFAULT_SETTINGS, MODEL_FILES } from './store';
+import { DEFAULT_SETTINGS, FPS_CAPS, MODEL_FILES } from './store';
 import type { AppSettings } from './store';
+import { DEFAULT_WLED, loadWledChoice } from './wled';
+import type { WledChoice } from './wled';
 
 /**
  * Persisted settings. v2 adds scene slider values and stings; v1 (settings,
@@ -25,6 +27,8 @@ export interface Persisted {
   midiInDeviceId: string | null;
   midiOutDeviceId: string | null;
   bridgeUrl: string;
+  /** The WLED bar the HUD asks the bridge for. */
+  wled: WledChoice;
   customScenes: SceneSpec[];
   sceneEnabled: Record<string, boolean>;
   sceneParams: SceneParamValues;
@@ -39,6 +43,7 @@ export const DEFAULT_PERSISTED: Persisted = {
   midiInDeviceId: null,
   midiOutDeviceId: null,
   bridgeUrl: 'ws://127.0.0.1:8787/ws',
+  wled: DEFAULT_WLED,
   customScenes: [],
   sceneEnabled: {},
   sceneParams: {},
@@ -95,6 +100,7 @@ function loadSettings(raw: unknown): AppSettings {
     ? settings.transitionsOff.filter((id): id is string => typeof id === 'string').slice(0, 64)
     : [];
   if (![1, 2, 4, 8].includes(settings.manualFxBeats)) settings.manualFxBeats = DEFAULT_SETTINGS.manualFxBeats;
+  if (!FPS_CAPS.includes(settings.fpsCap)) settings.fpsCap = DEFAULT_SETTINGS.fpsCap;
   if (!['off', 'dedicated'].includes(settings.gpuMode)) settings.gpuMode = DEFAULT_SETTINGS.gpuMode;
   if (!(settings.beatModel in MODEL_FILES)) settings.beatModel = DEFAULT_SETTINGS.beatModel;
   // Supersampling is for a dedicated GPU only.
@@ -154,14 +160,16 @@ export function loadStings(raw: unknown): StingDef[] {
   const out: StingDef[] = BUILT_IN_STINGS.map((sting) => {
     const stored = byId.get(sting.id);
     const merged = stored ? normalizeSting({ ...(stored as object), id: sting.id }, sting) : null;
-    return merged ? { ...merged, name: sting.name, svg: sting.svg, builtin: true } : { ...sting };
+    // Saved settings of an older revision of a built-in describe a sting that no longer exists.
+    if (merged && merged.rev !== sting.rev) return { ...sting, enabled: merged.enabled };
+    return merged ? { ...merged, name: sting.name, svg: sting.svg, text: sting.text, builtin: true } : { ...sting };
   });
   let bytes = 0;
   for (const item of saved) {
     if (out.length >= STING_LIMITS.count) break;
     const def = normalizeSting(item);
     if (!def || out.some((s) => s.id === def.id)) continue;
-    const clean = sanitizeSvg(def.svg);
+    const clean = def.text && !def.svg ? { ok: true, svg: '' } : sanitizeSvg(def.svg);
     if (!clean.ok) continue;
     bytes += clean.svg.length;
     if (bytes > STING_LIMITS.totalBytes) break;
@@ -170,17 +178,24 @@ export function loadStings(raw: unknown): StingDef[] {
   return out;
 }
 
-/** What is written for a sting: built-ins without their SVG. */
+/** What is written for a sting: built-ins without their SVG or text. */
 export function storedStings(stings: readonly StingDef[]): StingDef[] {
-  return stings.map((s) => (s.builtin ? { ...s, svg: '' } : s));
+  return stings.map((s) => (s.builtin ? { ...s, svg: '', text: '' } : s));
 }
 
 export function loadPersisted(): Persisted {
+  const read = (key: string): unknown => {
+    try {
+      const raw = localStorage.getItem(key);
+      return raw ? JSON.parse(raw) : null;
+    } catch {
+      return null;
+    }
+  };
+  // A corrupt v2 blob must not hide the v1 settings it replaced.
+  const parsed = read(KEY) ?? read(KEY_V1);
+  if (!isRecord(parsed)) return DEFAULT_PERSISTED;
   try {
-    const raw = localStorage.getItem(KEY) ?? localStorage.getItem(KEY_V1);
-    if (!raw) return DEFAULT_PERSISTED;
-    const parsed: unknown = JSON.parse(raw);
-    if (!isRecord(parsed)) return DEFAULT_PERSISTED;
     const str = (v: unknown): string | null => (typeof v === 'string' && v ? v : null);
     const sceneEnabled: Record<string, boolean> = {};
     if (isRecord(parsed.sceneEnabled)) {
@@ -193,6 +208,7 @@ export function loadPersisted(): Persisted {
       midiInDeviceId: str(parsed.midiInDeviceId),
       midiOutDeviceId: str(parsed.midiOutDeviceId),
       bridgeUrl: str(parsed.bridgeUrl) ?? DEFAULT_PERSISTED.bridgeUrl,
+      wled: loadWledChoice(parsed.wled),
       customScenes: loadScenes(parsed.customScenes),
       sceneEnabled,
       // v1 never stored slider values or stings.

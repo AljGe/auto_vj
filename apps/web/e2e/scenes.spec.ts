@@ -22,13 +22,13 @@ test('scene thumbnails render, run live on hover and cut on click', async ({ pag
   await page.goto('/?demo=1');
   await expect.poll(() => page.evaluate(() => document.body.dataset.source), { timeout: 90_000 }).toBe('demo');
 
-  const tiles = page.locator('.tile');
+  const tiles = page.locator('.tile:not(.off)');
   expect(await tiles.count()).toBeGreaterThan(10);
-  // Every still is drawn within a few seconds of start.
+  // Every enabled still is drawn within a few seconds of start.
   await expect
     .poll(
       async () => {
-        const canvases = await page.locator('.tile canvas').all();
+        const canvases = await tiles.locator('canvas').all();
         const values = await Promise.all(canvases.map(brightness));
         return values.filter((v) => v > 3).length;
       },

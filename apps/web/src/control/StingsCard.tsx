@@ -1,7 +1,9 @@
 import { memo, useEffect, useRef, useState } from 'react';
+import { STING_FONTS, STING_LOOKS } from '../stings/fonts';
+import type { StingFont, StingLook } from '../stings/fonts';
 import { svgElementFrom } from '../stings/sanitize';
-import { STING_BLENDS, STING_LIMITS, STING_PRESETS, STING_TRIGGERS } from '../stings/types';
-import type { StingBlend, StingDef, StingPreset } from '../stings/types';
+import { STING_BLENDS, STING_LIMITS, STING_PRESETS, STING_TRIGGERS, STING_WORLDS } from '../stings/types';
+import type { StingBlend, StingDef, StingPreset, StingWorld } from '../stings/types';
 import type { ControlEngine } from './engine';
 import { Row, Slider } from './widgets';
 
@@ -18,6 +20,57 @@ const Thumb = memo(function Thumb({ svg, label }: { svg: string; label: string }
   }, [svg, label]);
   return <span ref={ref} className="sting-thumb" aria-hidden="true" />;
 });
+
+/** Edits a phrase locally and saves it on Enter or blur (saving trims it, so not on every key). */
+function PhraseField({ value, onCommit }: { value: string; onCommit: (text: string) => void }) {
+  const [draft, setDraft] = useState(value);
+  useEffect(() => setDraft(value), [value]);
+  const commit = () => {
+    if (draft.trim() && draft !== value) onCommit(draft);
+    else setDraft(value);
+  };
+  return (
+    <input
+      value={draft}
+      maxLength={STING_LIMITS.textChars}
+      title="A newline or ' / ' breaks a line"
+      onChange={(e) => setDraft(e.target.value)}
+      onBlur={commit}
+      onKeyDown={(e) => {
+        if (e.key === 'Enter') commit();
+      }}
+    />
+  );
+}
+
+function NewTextSting({ engine }: { engine: ControlEngine }) {
+  const [text, setText] = useState('');
+  const [message, setMessage] = useState<string | null>(null);
+  const add = () => {
+    const result = engine.addTextSting(text);
+    setMessage(result.error ? `Not added: ${result.error}.` : null);
+    if (!result.error) setText('');
+  };
+  return (
+    <div className="buttons">
+      <input
+        value={text}
+        maxLength={STING_LIMITS.textChars}
+        placeholder="Live Laugh Love"
+        aria-label="Phrase for a new text sting"
+        title="A newline or ' / ' breaks a line"
+        onChange={(e) => setText(e.target.value)}
+        onKeyDown={(e) => {
+          if (e.key === 'Enter') add();
+        }}
+      />
+      <button type="button" onClick={add} disabled={text.trim().length === 0}>
+        New text sting
+      </button>
+      {message ? <span className="hint">{message}</span> : null}
+    </div>
+  );
+}
 
 function ImportSting({ engine }: { engine: ControlEngine }) {
   const [open, setOpen] = useState(false);
@@ -99,7 +152,7 @@ function ImportSting({ engine }: { engine: ControlEngine }) {
   );
 }
 
-function StingRow({
+const StingRow = memo(function StingRow({
   engine,
   sting,
   selected,
@@ -111,10 +164,12 @@ function StingRow({
   const [open, setOpen] = useState(false);
   const set = (patch: Parameters<ControlEngine['updateSting']>[1]) => engine.updateSting(sting.id, patch);
   const countdown = sting.preset === 'countdown';
+  const typed = sting.text.length > 0;
+  const firstWord = sting.text.split(/\s+/)[0]?.slice(0, 6) ?? '';
   return (
     <li className={selected ? 'selected' : ''} data-sting={sting.id}>
       <div className="scene-head">
-        <Thumb svg={countdown ? '' : sting.svg} label={countdown ? '4' : '?'} />
+        <Thumb svg={countdown || typed ? '' : sting.svg} label={countdown ? '4' : typed ? firstWord : '?'} />
         <strong>{sting.name}</strong>
         <span className="chips">
           {sting.triggers.map((trigger) => (
@@ -169,6 +224,33 @@ function StingRow({
               })}
             </span>
           </div>
+          {typed && !sting.builtin ? (
+            <Row label="Text">
+              <PhraseField value={sting.text} onCommit={(text) => set({ text })} />
+            </Row>
+          ) : null}
+          {typed || countdown ? (
+            <>
+              <Row label="Font">
+                <select value={sting.font} onChange={(e) => set({ font: e.target.value as StingFont })}>
+                  {STING_FONTS.map((font) => (
+                    <option key={font} value={font}>
+                      {font}
+                    </option>
+                  ))}
+                </select>
+              </Row>
+              <Row label="Look">
+                <select value={sting.look} onChange={(e) => set({ look: e.target.value as StingLook })}>
+                  {STING_LOOKS.map((look) => (
+                    <option key={look} value={look}>
+                      {look}
+                    </option>
+                  ))}
+                </select>
+              </Row>
+            </>
+          ) : null}
           <Row label="Preset">
             <select value={sting.preset} onChange={(e) => set({ preset: e.target.value as StingPreset })}>
               {STING_PRESETS.map((preset) => (
@@ -190,7 +272,7 @@ function StingRow({
           <Slider
             label="Beats"
             min={STING_LIMITS.minBeats}
-            max={32}
+            max={STING_LIMITS.maxBeats}
             step={0.5}
             value={sting.durBeats}
             onChange={(v) => set({ durBeats: v })}
@@ -212,6 +294,19 @@ function StingRow({
               {[0, 1, 2, 3].map((slot) => (
                 <option key={slot} value={slot}>
                   tint: palette {slot + 1}
+                </option>
+              ))}
+            </select>
+          </Row>
+          <Row label="Side">
+            <select
+              value={sting.world}
+              title="In Duality mode, play only on this side of the show"
+              onChange={(e) => set({ world: e.target.value as StingWorld })}
+            >
+              {STING_WORLDS.map((world) => (
+                <option key={world} value={world}>
+                  {world === 'any' ? 'both sides' : `${world} side`}
                 </option>
               ))}
             </select>
@@ -246,10 +341,20 @@ function StingRow({
       ) : null}
     </li>
   );
-}
+});
 
 /** Switch a built-in pack (stings whose id starts with `prefix`) on or off together. */
-function PackRow({ engine, stings, prefix, name }: { engine: ControlEngine; stings: StingDef[]; prefix: string; name: string }) {
+const PackRow = memo(function PackRow({
+  engine,
+  stings,
+  prefix,
+  name,
+}: {
+  engine: ControlEngine;
+  stings: StingDef[];
+  prefix: string;
+  name: string;
+}) {
   const pack = stings.filter((s) => s.builtin && s.id.startsWith(prefix));
   if (pack.length === 0) return null;
   const on = pack.filter((s) => s.enabled).length;
@@ -267,9 +372,53 @@ function PackRow({ engine, stings, prefix, name }: { engine: ControlEngine; stin
       </button>
     </div>
   );
+});
+
+/** One collapsible group of stings: a header with the pack controls and the rows below it. */
+function StingPack({
+  engine,
+  stings,
+  selected,
+  title,
+  hint,
+  open,
+  onToggle,
+  pack,
+}: {
+  engine: ControlEngine;
+  stings: StingDef[];
+  selected: string | null;
+  title: string;
+  hint: string;
+  open: boolean;
+  onToggle: () => void;
+  pack?: { prefix: string; name: string };
+}) {
+  if (stings.length === 0) return null;
+  return (
+    <div className="sting-pack">
+      <div className="sting-pack-head">
+        <button type="button" className="sting-pack-toggle" aria-expanded={open} onClick={onToggle}>
+          <span className="sting-pack-caret" aria-hidden="true">
+            {open ? '\u25be' : '\u25b8'}
+          </span>
+          {title}
+          <span className="hint">{hint}</span>
+        </button>
+        {pack ? <PackRow engine={engine} stings={stings} prefix={pack.prefix} name={pack.name} /> : null}
+      </div>
+      {open ? (
+        <ul className="scenes stings">
+          {stings.map((sting) => (
+            <StingRow key={sting.id} engine={engine} sting={sting} selected={sting.id === selected} />
+          ))}
+        </ul>
+      ) : null}
+    </div>
+  );
 }
 
-export function StingsCard({
+export const StingsCard = memo(function StingsCard({
   engine,
   stings,
   selected,
@@ -278,6 +427,14 @@ export function StingsCard({
   stings: StingDef[];
   selected: string | null;
 }) {
+  const [open, setOpen] = useState<Record<string, boolean>>({});
+  const isOpen = (id: string, fallback: boolean) => open[id] ?? fallback;
+  const toggle = (id: string, fallback: boolean) =>
+    setOpen((current) => ({ ...current, [id]: !(current[id] ?? fallback) }));
+  const core = stings.filter((s) => s.builtin && !s.id.startsWith('ext-') && !s.id.startsWith('mantra-'));
+  const mantras = stings.filter((s) => s.builtin && s.id.startsWith('mantra-'));
+  const extinct = stings.filter((s) => s.builtin && s.id.startsWith('ext-'));
+  const custom = stings.filter((s) => !s.builtin);
   return (
     <section className="card wide">
       <h2>Stings</h2>
@@ -285,13 +442,46 @@ export function StingsCard({
         SVG marks that play over the show on section events, locked to the beat. Test plays now, Fire on the
         next beat; S fires the selected one.
       </p>
-      <PackRow engine={engine} stings={stings} prefix="ext-" name="Extinct pack" />
-      <ul className="scenes stings">
-        {stings.map((sting) => (
-          <StingRow key={sting.id} engine={engine} sting={sting} selected={sting.id === selected} />
-        ))}
-      </ul>
+      <StingPack
+        engine={engine}
+        stings={core}
+        selected={selected}
+        title="Core"
+        hint={`${core.length} marks`}
+        open={isOpen('core', true)}
+        onToggle={() => toggle('core', true)}
+      />
+      <StingPack
+        engine={engine}
+        stings={mantras}
+        selected={selected}
+        title="Mantras (dark side)"
+        hint={`${mantras.length} marks`}
+        open={isOpen('mantra', false)}
+        onToggle={() => toggle('mantra', false)}
+        pack={{ prefix: 'mantra-', name: 'Mantras' }}
+      />
+      <StingPack
+        engine={engine}
+        stings={extinct}
+        selected={selected}
+        title="Extinct pack"
+        hint={`${extinct.length} marks`}
+        open={isOpen('ext', false)}
+        onToggle={() => toggle('ext', false)}
+        pack={{ prefix: 'ext-', name: 'Extinct pack' }}
+      />
+      <StingPack
+        engine={engine}
+        stings={custom}
+        selected={selected}
+        title="Custom"
+        hint={`${custom.length} imported`}
+        open={isOpen('custom', true)}
+        onToggle={() => toggle('custom', true)}
+      />
+      <NewTextSting engine={engine} />
       <ImportSting engine={engine} />
     </section>
   );
-}
+});

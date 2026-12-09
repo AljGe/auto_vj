@@ -136,6 +136,12 @@ test('a manual sting shows in the output window and the preview, beat-locked and
   expect(await output.evaluate(() => document.getElementById('stings')!.dataset.active)).toBe('0');
   const before = decodePng(await output.screenshot({ path: 'e2e-artifacts/sting-0-before.png' }));
 
+  // Only the stings under test: the demo's own section events would otherwise fill the stage.
+  await page.evaluate(() => {
+    for (const s of window.autovj!.store.get().stings) {
+      if (s.id !== 'burst' && s.id !== 'countdown') window.autovj!.updateSting(s.id, { enabled: false });
+    }
+  });
   // a long stamp so the screenshots land in its hold; white, no tint, plain blend: easy to see
   await page.evaluate(() => {
     window.autovj!.updateSting('burst', { durBeats: 32, colour: 'original', blend: 'normal', glow: 0.8, react: 0 });
@@ -205,9 +211,9 @@ test('a manual sting shows in the output window and the preview, beat-locked and
   expect(await output.evaluate(() => (window as unknown as { __pwned?: number }).__pwned)).toBeUndefined();
   expect(await page.evaluate(() => (window as unknown as { __pwned?: number }).__pwned)).toBeUndefined();
 
-  // countdown: generated numerals, one visible at a time
+  // countdown: generated numerals, one visible at a time (manual only, so the demo's own count-ins cannot restart it)
   await page.evaluate(() => {
-    window.autovj!.updateSting('countdown', { durBeats: 8, y: 0.75, scale: 0.4 });
+    window.autovj!.updateSting('countdown', { durBeats: 8, y: 0.75, scale: 0.4, triggers: ['manual'] });
     window.autovj!.fireSting('countdown', false);
   });
   const countdown = output.locator('#stings .sting[data-sting="countdown"]');

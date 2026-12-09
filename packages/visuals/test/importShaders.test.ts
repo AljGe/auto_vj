@@ -1,7 +1,14 @@
 import { describe, expect, it } from 'vitest';
 import { detectParams, wrapScene } from '../src/importShaders';
+import { BLOOM_PREFILTER, COMPOSITE } from '../src/renderer/passes';
 import { SCENE_UNIFORMS, SHADER_HEADER } from '../src/shaderProtocol';
 import { BUILT_IN_SCENES } from '../src/scenes';
+
+/** The renderer passes that run pow() on scene colour. */
+const PASSES = [
+  ['bloom-prefilter', BLOOM_PREFILTER],
+  ['composite', COMPOSITE],
+] as const;
 
 const BODY = `uniform float uParam3;
 // uniform float uParam7;
@@ -41,18 +48,31 @@ describe('wrapScene', () => {
     expect(lines(wrapScene(BODY))).toBe(lines(wrapScene('')) + lines(BODY) - 1);
   });
 
+  it('removes declarations with initializers and blanks commented ones', () => {
+    const source = `uniform float uParam0 = 0.5;
+// uniform float uParam1 = 0.25;
+/* uniform float uParam2; */
+uniform float uParam3 = 1.0, uParam4 = 0.0;
+void mainImage(out vec4 c, in vec2 p) { c = vec4(uParam0, uParam3, uParam4, 1.0); }`;
+    const body = wrapScene(source).slice(SHADER_HEADER.length);
+    expect(body).not.toMatch(/uniform\s+float\s+uParam[0-7]/);
+    // Comments are blanked, not removed, so compile-log line numbers still match.
+    expect(body.split('\n').length).toBe(wrapScene('').slice(SHADER_HEADER.length).split('\n').length + source.split('\n').length - 1);
+    expect(detectParams(source).map((p) => p.index)).toEqual([0, 3, 4]);
+  });
+
   it('declares every uniform the renderer sets', () => {
     for (const name of SCENE_UNIFORMS) expect(SHADER_HEADER).toMatch(new RegExp(`uniform \\w+ ${name}(\\[\\d\\])?;`));
   });
 });
 
 describe('built-in scenes', () => {
-  it('ships at least fifteen, with unique ids and one to three 0..1 params each', () => {
+  it('ships at least fifteen, with unique ids and one to four 0..1 params each', () => {
     expect(BUILT_IN_SCENES.length).toBeGreaterThanOrEqual(15);
     expect(new Set(BUILT_IN_SCENES.map((s) => s.id)).size).toBe(BUILT_IN_SCENES.length);
     for (const scene of BUILT_IN_SCENES) {
       expect(scene.params.length).toBeGreaterThanOrEqual(1);
-      expect(scene.params.length).toBeLessThanOrEqual(3);
+      expect(scene.params.length).toBeLessThanOrEqual(4);
       scene.params.forEach((p, i) => {
         expect(p.min).toBe(0);
         expect(p.max).toBe(1);
@@ -61,7 +81,9 @@ describe('built-in scenes', () => {
         expect(scene.source).toContain(`uParams[${i}]`);
       });
       expect(scene.source).toContain('void mainImage');
-      expect(scene.feedback).toBe(scene.source!.includes('iChannel0'));
+      // iChannel0 is the previous frame, or a fourth image in a scene without feedback.
+      const fourthImage = !scene.feedback && (scene.images?.length ?? 0) >= 4;
+      expect(scene.feedback || fourthImage).toBe(scene.source!.includes('iChannel0'));
     }
   });
 
@@ -75,5 +97,33 @@ describe('built-in scenes', () => {
     for (const state of ['AMBIENT', 'GROOVE', 'BUILDUP', 'DROP', 'COOLDOWN', 'PEAK'] as const) {
       expect(BUILT_IN_SCENES.filter((s) => s.tags.includes(state)).length).toBeGreaterThanOrEqual(3);
     }
+  });
+
+  it('never takes pow() of a base that can be zero or negative', () => {
+    // pow(x, e) is undefined for x < 0 and NaN at x = 0 with a negative
+    // exponent; every base must be lifted by max(..., 1e-6) or be a literal.
+    const unsafe = /pow\(\s*(?!max\(|10\.0\b)/g;
+    const code = (source: string) => source.replace(/\/\*[\s\S]*?\*\/|\/\/[^\n]*/g, '');
+    const sources = [...BUILT_IN_SCENES.map((s) => [s.id, s.source!] as const), ...PASSES];
+    for (const [id, raw] of sources) {
+      const source = code(raw);
+      for (const match of source.matchAll(unsafe)) {
+        const base = source.slice(match.index!, match.index! + 80);
+        expect(base, `${id}: ${base}`).toMatch(/^pow\(\s*(max\(|10\.0\b)/);
+      }
+    }
+  });
+
+  it('never squares a signed expression with pow()', () => {
+    for (const scene of BUILT_IN_SCENES) expect(scene.source).not.toMatch(/exp\(\s*-\s*pow\(/);
+    for (const [, source] of PASSES) expect(source).not.toMatch(/exp\(\s*-\s*pow\(/);
+  });
+
+  it('ships the photographic depthscapes instead of their drawn duplicates', () => {
+    const byId = new Map(BUILT_IN_SCENES.map((s) => [s.id, s]));
+    expect(byId.get('portal')?.enabled).toBe(false);
+    expect(byId.get('omen')?.enabled).toBe(false);
+    expect(byId.get('suburb-portal')?.enabled).toBe(true);
+    expect(byId.get('ridge-omen')?.enabled).toBe(true);
   });
 });

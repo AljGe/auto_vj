@@ -5,6 +5,12 @@
  * not) and jumps straight to the scale that fits; without them it backs off on
  * missed frames and probes upwards, waiting longer after each failed probe.
  * Scales only grow between transitions, and never past the operator's ceiling.
+ * A frame interval above `maxRefreshMs` is taken for the display's own refresh
+ * (a 24 or 30 Hz projector) once it is shown not to come from the scene work:
+ * GPU time too short to miss a 60 Hz vsync down to that interval (while the
+ * cause is open the GPU-timed path fits a 60 Hz frame to find out), or no gain
+ * from shrinking to the floor. A frame-rate cap sets the shortest frame
+ * interval and so the budget.
  */
 
 export interface ScaleSample {
@@ -23,11 +29,18 @@ export interface RenderScaleOptions {
   step: number;
   /** Fraction of the refresh interval the GPU work may take. */
   target: number;
-  /** Slowest refresh interval assumed, ms: below 50 fps counts as a missed frame. */
+  /** Slowest refresh interval assumed without evidence of a slower display, ms. */
   maxRefreshMs: number;
+  /** Slowest display refresh interval that can be learned, ms. */
+  slowestRefreshMs: number;
 }
 
-const DEFAULTS: RenderScaleOptions = { floor: 0.5, step: 0.05, target: 0.8, maxRefreshMs: 20 };
+const DEFAULTS: RenderScaleOptions = { floor: 0.5, step: 0.05, target: 0.8, maxRefreshMs: 20, slowestRefreshMs: 50 };
+const VSYNC_60 = 1000 / 60;
+/** Margin on the GPU time that proves a slow cadence is not GPU-bound. */
+const GPU_MARGIN = 0.9;
+/** Frame intervals this steady (p90 / p10) are a display cadence, not load. */
+const STEADY_RATIO = 1.2;
 /** A gap this long is a pause (hidden window, debugger), not a slow frame. */
 const PAUSE_MS = 250;
 const WINDOW_MS = 500;
@@ -59,8 +72,15 @@ export class RenderScaleController {
   private readonly o: RenderScaleOptions;
   private ceiling = 1;
   private auto = true;
+  /** Frame interval the output's frame-rate cap holds frames to, ms (0: none). */
+  private capMs = 0;
   private current = 1;
   private readonly dts: number[] = [];
+  /** 10th and 90th percentile of `dts`, refreshed each update (0 until ten frames). */
+  private p10 = 0;
+  private p90 = 0;
+  /** A display refresh slower than maxRefreshMs, once evidence shows it (0: none). */
+  private learnedMs = 0;
   private frames: Frame[] = [];
   private now = 0;
   // GPU-timed path
@@ -91,11 +111,20 @@ export class RenderScaleController {
     return this.costPerArea > 0;
   }
 
-  /** Operator ceiling and whether to adapt at all; off means the ceiling, always. */
-  configure(ceiling: number, auto: boolean): void {
-    const changed = ceiling !== this.ceiling || auto !== this.auto;
+  /**
+   * Operator ceiling, whether to adapt at all (off means the ceiling, always)
+   * and the frame-rate cap's interval in ms (0: none).
+   */
+  configure(ceiling: number, auto: boolean, capMs = 0): void {
+    const cap = capMs > 0 && Number.isFinite(capMs) ? capMs : 0;
+    const changed = ceiling !== this.ceiling || auto !== this.auto || cap !== this.capMs;
     this.ceiling = ceiling;
     this.auto = auto;
+    if (cap !== this.capMs) {
+      this.capMs = cap;
+      this.dts.length = 0;
+      this.p10 = this.p90 = 0;
+    }
     if (!changed) return;
     this.current = auto ? Math.min(Math.max(this.current, this.floor), ceiling) : ceiling;
     this.resetWindows();
@@ -110,6 +139,7 @@ export class RenderScaleController {
     }
     this.dts.push(s.dtMs);
     if (this.dts.length > 120) this.dts.shift();
+    this.measureDts();
     const slow = s.dtMs > this.refreshMs() * 1.5;
     this.frames.push({ at: now, dt: s.dtMs, slow });
     while (this.frames.length > 0 && this.frames[0].at < now - WINDOW_MS) this.frames.shift();
@@ -119,11 +149,51 @@ export class RenderScaleController {
     return this.current;
   }
 
-  /** The display's frame interval: the short frames of recent history, capped at maxRefreshMs. */
+  /**
+   * The display's frame interval: the short frames of recent history, capped at
+   * maxRefreshMs unless a slower display was learned.
+   */
   refreshMs(): number {
-    if (this.dts.length < 10) return this.o.maxRefreshMs;
+    return Math.max(this.capMs, this.displayMs());
+  }
+
+  private displayMs(): number {
+    const assumed = this.assumedMaxMs();
+    if (this.p10 <= 0) return this.learnedMs > 0 ? this.learnedMs : assumed;
+    if (this.p10 <= assumed) return this.p10;
+    return this.learnedMs > 0 ? Math.min(this.p10, this.learnedMs) : assumed;
+  }
+
+  /** Longest frame interval taken as normal without evidence: the cap's, with jitter, or maxRefreshMs. */
+  private assumedMaxMs(): number {
+    return Math.max(this.o.maxRefreshMs, this.capMs * 1.15);
+  }
+
+  /** The learned slow display refresh in ms, or 0 when the display is assumed at least 50 Hz. */
+  get slowDisplayMs(): number {
+    return this.learnedMs;
+  }
+
+  private measureDts(): void {
+    if (this.dts.length < 10) {
+      this.p10 = this.p90 = 0;
+      return;
+    }
     const sorted = [...this.dts].sort((a, b) => a - b);
-    return Math.min(this.o.maxRefreshMs, Math.max(4, sorted[Math.floor(sorted.length * 0.1)]));
+    this.p10 = Math.max(4, sorted[Math.floor(sorted.length * 0.1)]);
+    this.p90 = sorted[Math.floor(sorted.length * 0.9)];
+    // The window moved to a faster display.
+    if (this.learnedMs > 0 && this.p10 < this.learnedMs * 0.9) this.learnedMs = 0;
+  }
+
+  /** Whether recent frames run at a steady interval slower than maxRefreshMs that could be the display's. */
+  private steadySlowCadence(): boolean {
+    return (
+      this.dts.length >= 30 &&
+      this.p10 > this.assumedMaxMs() &&
+      this.p10 <= this.o.slowestRefreshMs &&
+      this.p90 <= this.p10 * STEADY_RATIO
+    );
   }
 
   private get floor(): number {
@@ -139,7 +209,13 @@ export class RenderScaleController {
       this.costPerArea += (Math.max(k, 1e-6) - this.costPerArea) * 0.15;
       this.fixedMs += (gpu.fixedMs - this.fixedMs) * 0.15;
     }
-    const budget = this.refreshMs() * this.o.target - this.fixedMs;
+    const steadySlow = this.steadySlowCadence();
+    const gpuMs = this.costPerArea * gpu.scale * gpu.scale + this.fixedMs;
+    // A 60 Hz display only runs at p10 when the GPU takes more than p10 - 16.7 ms.
+    if (steadySlow && gpuMs < (this.p10 - VSYNC_60) * GPU_MARGIN) this.learnedMs = this.p10;
+    // Steady slow frames, cause unknown: fit a 60 Hz frame; if they stay slow, it is the display.
+    const refresh = steadySlow && this.learnedMs === 0 ? Math.min(this.refreshMs(), VSYNC_60) : this.refreshMs();
+    const budget = refresh * this.o.target - this.fixedMs;
     const fit = budget > 0 && this.costPerArea > 0 ? Math.sqrt(budget / this.costPerArea) : this.floor;
     const ideal = this.clamp(this.quantize(fit));
     const now = this.now;
@@ -180,11 +256,16 @@ export class RenderScaleController {
       const meanDt = this.frames.reduce((a, f) => a + f.dt, 0) / this.frames.length;
       if (this.current <= this.floor) {
         if (this.shrink && meanDt >= this.shrink.meanDt * 0.9) {
-          // All the way down and no faster: not the GPU. Undo the run and hold.
+          // All the way down and no faster: not the GPU. Undo the run; a steady
+          // cadence is the display's refresh, anything else a CPU-bound frame to hold off.
           this.current = this.shrink.from;
           this.shrink = null;
-          this.holdUntil = now + this.holdFor;
-          this.holdFor = Math.min(CPU_HOLD_MAX_MS, this.holdFor * 2);
+          if (this.steadySlowCadence()) {
+            this.learnedMs = this.p10;
+          } else {
+            this.holdUntil = now + this.holdFor;
+            this.holdFor = Math.min(CPU_HOLD_MAX_MS, this.holdFor * 2);
+          }
           this.settle();
         }
         return;

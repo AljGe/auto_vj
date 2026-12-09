@@ -1,6 +1,6 @@
 /** Scene browser: rendered thumbnails (live on hover), click to cut, per-scene sliders. */
 
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
 import { styleName, styleOrder } from '@autovj/core';
 import type { SceneSpec } from '@autovj/visuals';
@@ -13,7 +13,7 @@ function stylesOf(scene: SceneSpec): string[] {
   return scene.styles?.length ? scene.styles : ['imported'];
 }
 
-function SceneTile({
+const SceneTile = memo(function SceneTile({
   engine,
   scene,
   live,
@@ -26,7 +26,7 @@ function SceneTile({
   live: boolean;
   failed: boolean;
   open: boolean;
-  onOpen: () => void;
+  onOpen: (id: string) => void;
 }) {
   const ref = useRef<HTMLCanvasElement>(null);
   useEffect(() => {
@@ -84,7 +84,7 @@ function SceneTile({
             className={open ? 'chip small active' : 'chip small'}
             aria-expanded={open}
             title="Sliders"
-            onClick={onOpen}
+            onClick={() => onOpen(scene.id)}
           >
             {open ? 'close' : 'edit'}
           </button>
@@ -92,9 +92,9 @@ function SceneTile({
       </div>
     </li>
   );
-}
+});
 
-export function ScenesCard({
+export const ScenesCard = memo(function ScenesCard({
   engine,
   scenes,
   liveScene,
@@ -109,6 +109,10 @@ export function ScenesCard({
 }) {
   const [filter, setFilter] = useState(ALL);
   const [editing, setEditing] = useState<string | null>(null);
+  const onToggleEdit = useCallback(
+    (id: string) => setEditing((current) => (current === id ? null : id)),
+    [],
+  );
   const styles = useMemo(() => styleOrder(scenes.flatMap(stylesOf)), [scenes]);
   const shown = filter === ALL ? scenes : scenes.filter((s) => stylesOf(s).includes(filter));
   const editScene = scenes.find((s) => s.id === editing) ?? null;
@@ -187,7 +191,7 @@ export function ScenesCard({
             live={scene.id === liveScene}
             failed={failedScenes.includes(scene.id)}
             open={editing === scene.id}
-            onOpen={() => setEditing(editing === scene.id ? null : scene.id)}
+            onOpen={onToggleEdit}
           />,
           ...(editor && scene.id === editScene?.id ? [editor] : []),
         ])}
@@ -195,4 +199,4 @@ export function ScenesCard({
       {children}
     </section>
   );
-}
+});

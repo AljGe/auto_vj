@@ -249,6 +249,24 @@ describe('ShowState', () => {
     expect(r.frame(10.2).kick).toBeGreaterThan(0.99);
   });
 
+  it('keeps a transient peak that falls between two frames at 24 fps', () => {
+    const r = rig();
+    r.frame(10);
+    r.setNow(10.0);
+    // ~172 Hz envelopes: a kick peaks at 10.012 and has decayed by the next 24 fps frame at 10.042.
+    for (let i = 1; i <= 7; i++) {
+      const t = 10 + i * 0.0058;
+      const peak = Math.exp(-(((t - 10.012) / 0.006) ** 2));
+      r.state.onEnv({ type: 'env', wallTime: t, kick: peak, snare: peak, mid: peak, air: peak, energy: 0 });
+    }
+    const f = r.frame(10.042);
+    expect(f.kick).toBeGreaterThan(0.9);
+    expect(f.snare).toBeGreaterThan(0.9);
+    expect(f.air).toBeGreaterThan(0.9);
+    // Sustained bands follow the newest sample.
+    expect(f.mid).toBeLessThan(0.01);
+  });
+
   it('applies an envelope immediately when its wall time is missing, stale or implausible', () => {
     for (const wallTime of [0, Number.NaN, 9.5, 500]) {
       const r = rig();
@@ -267,6 +285,19 @@ describe('ShowState', () => {
     const queue = (r.state as unknown as { envQueue: unknown[] }).envQueue;
     expect(queue.length).toBeLessThanOrEqual(256);
     expect(r.frame(11).kick).toBeGreaterThan(0.9);
+  });
+
+  it('bounds the cue queue and keeps the newest cues', () => {
+    const r = rig();
+    r.frame(10);
+    for (let i = 0; i < 2000; i++) {
+      r.state.onCue({ type: 'cue', at: 10.5 + i * 1e-4, cue: { kind: 'flash', amp: i / 2000 } });
+    }
+    const queue = (r.state as unknown as { cues: { cue: { amp: number } }[] }).cues;
+    expect(queue.length).toBeLessThanOrEqual(512);
+    // The oldest go first: the newest cue is still queued, the first one is gone.
+    expect(queue[queue.length - 1].cue.amp).toBeCloseTo(1999 / 2000, 6);
+    expect(queue[0].cue.amp).toBeGreaterThan(1000 / 2000);
   });
 
   it('smooths energy over ~0.2 s and peak-holds the kick', () => {
@@ -521,5 +552,73 @@ describe('ShowState', () => {
     const f = r.frame(11.55);
     expect(f.anticipation).toBe(0);
     expect(f.dropIn).toBe(64);
+  });
+  it('raises one countin two bars before a confident forecast drop', () => {
+    const r = rig();
+    const MOD = { type: 'mod' as const, state: 'BUILDUP' as const, tension: 0.8, zoom: 1, contrast: 1, saturation: 1, bloom: 0.7, palette: [] };
+    const events: StingEvent[] = [];
+    r.state.onSting((e) => events.push(e));
+    r.state.onSettings({ renderScale: 1, calibrationFlash: false, visualOffsetMs: 40 });
+    r.frame(10);
+    r.state.onMod({ ...MOD, dropAt: 26, dropConf: 0.9, world: 'dark' });
+    for (let t = 10.02; t < 22; t += 0.02) r.frame(t);
+    expect(events).toEqual([]);
+    // 2 bars = 8 beats = 4 s before the drop, visual offset included
+    for (let t = 22; t < 26.04; t += 0.02) r.frame(t);
+    expect(events).toHaveLength(1);
+    expect(events[0]).toMatchObject({ trigger: 'countin', period: 0.5, meter: 4, world: 'dark' });
+    expect(events[0].at).toBeCloseTo(22.04, 6);
+    // a forecast nudged by less than a beat is the same drop; one a bar later is a new one
+    r.state.onMod({ ...MOD, dropAt: 30.2, dropConf: 0.9 });
+    for (let t = 26.06; t < 27; t += 0.02) r.frame(t);
+    expect(events).toHaveLength(2);
+    expect(events[1].world).toBeUndefined();
+    r.state.onMod({ ...MOD, dropAt: 30.4, dropConf: 0.9 });
+    for (let t = 27; t < 28; t += 0.02) r.frame(t);
+    expect(events).toHaveLength(2);
+  });
+
+  it('raises no countin on a weak forecast', () => {
+    const r = rig();
+    const MOD = { type: 'mod' as const, state: 'BUILDUP' as const, tension: 0.3, zoom: 1, contrast: 1, saturation: 1, bloom: 0.7, palette: [] };
+    const events: StingEvent[] = [];
+    r.state.onSting((e) => events.push(e));
+    r.frame(10);
+    r.state.onMod({ ...MOD, dropAt: 14, dropConf: 0.3 });
+    for (let t = 10.02; t < 14.2; t += 0.02) r.frame(t);
+    expect(events).toEqual([]);
+  });
+  it('plays the effect of a dressed hard cut over the beat after it', () => {
+    const r = rig();
+    r.frame(10);
+    r.state.onCue({ type: 'cue', at: 10.2, cue: { kind: 'cut', sceneId: 'b', transition: 'hard', xfadeMs: 0, fx: 'blowout', cross: 'light' } });
+    const f = r.frame(10.25);
+    expect(f.slotB?.id).toBe('b');
+    expect(f.fx).toBe('blowout');
+    expect(f.mix).toBeCloseTo(0.1, 6); // 0.05 s of a 0.5 s beat
+    expect(r.frame(10.71).slotA.id).toBe('b');
+    expect(r.frame(10.72).slotB).toBeNull();
+  });
+
+  it('whites out towards a forecast drop on the dark side only, and lets go gently', () => {
+    const MOD = { type: 'mod' as const, state: 'BUILDUP' as const, tension: 0.8, zoom: 1, contrast: 1, saturation: 1, bloom: 0.7, palette: [] };
+    const run = (world?: 'light' | 'dark') => {
+      const r = rig();
+      r.frame(10);
+      r.state.onMod({ ...MOD, dropAt: 18, dropConf: 0.9, world });
+      let f = r.frame(10);
+      for (let t = 10.02; t < 17.99; t += 0.02) f = r.frame(t);
+      return { r, f };
+    };
+    expect(run('light').f.whiteout).toBe(0);
+    expect(run().f.whiteout).toBe(0);
+    const { r, f } = run('dark');
+    expect(f.whiteout).toBeGreaterThan(0.7);
+    // the drop: the light side and no forecast; the white falls away over frames, not at once
+    r.state.onMod({ ...MOD, state: 'DROP', world: 'light' });
+    const after = r.frame(18.01).whiteout;
+    expect(after).toBeGreaterThan(0.6 * f.whiteout);
+    let t = 18.01;
+    while (r.frame((t += 0.02)).whiteout > 0.05) expect(t).toBeLessThan(19.5);
   });
 });

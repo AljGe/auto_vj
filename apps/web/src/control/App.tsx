@@ -1,11 +1,13 @@
+import { WledCard } from './WledCard';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useSyncExternalStore } from 'react';
-import { DIRECTOR_STATES, STYLE_ALL, STYLE_AUTO, styleName, styleOrder, styleSetById } from '@autovj/core';
+import { DIRECTOR_STATES, STYLE_ALL, STYLE_AUTO, STYLE_DUALITY, styleName, styleOrder, styleSetById } from '@autovj/core';
 import type { DirectorState } from '@autovj/core';
 import { detectParams, wrapScene } from '@autovj/visuals';
 import type { SceneSpec } from '@autovj/visuals';
 import type { ControlEngine } from './engine';
 import { StingsCard } from './StingsCard';
+import { FPS_CAPS } from './store';
 import type { AppState } from './store';
 import { GpuCard } from './GpuCard';
 import { NextUp } from './NextUp';
@@ -19,13 +21,19 @@ function compileCheck(source: string): string | null {
   if (!gl) return 'WebGL2 is not available';
   const shader = gl.createShader(gl.FRAGMENT_SHADER);
   if (!shader) return 'could not create a shader';
-  gl.shaderSource(shader, wrapScene(source));
-  gl.compileShader(shader);
-  if (!gl.getShaderParameter(shader, gl.COMPILE_STATUS)) {
-    return (gl.getShaderInfoLog(shader) ?? 'compile failed').split('\n').slice(0, 3).join('\n');
+  try {
+    gl.shaderSource(shader, wrapScene(source));
+    gl.compileShader(shader);
+    if (!gl.getShaderParameter(shader, gl.COMPILE_STATUS)) {
+      return (gl.getShaderInfoLog(shader) ?? 'compile failed').split('\n').slice(0, 3).join('\n');
+    }
+    return null;
+  } finally {
+    gl.deleteShader(shader);
+    gl.getExtension('WEBGL_lose_context')?.loseContext();
+    canvas.width = 0;
+    canvas.height = 0;
   }
-  gl.deleteShader(shader);
-  return null;
 }
 
 function ImportShader({ engine }: { engine: ControlEngine }) {
@@ -104,7 +112,6 @@ export function App({ engine }: { engine: ControlEngine }) {
   const state = useSyncExternalStore(engine.store.subscribe, engine.store.get);
   const previewRef = useRef<HTMLCanvasElement>(null);
   const overlayRef = useRef<HTMLDivElement>(null);
-  const [blackout, setBlackout] = useState(false);
   const [dragging, setDragging] = useState(false);
 
   useEffect(() => {
@@ -127,8 +134,10 @@ export function App({ engine }: { engine: ControlEngine }) {
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
       const target = event.target as HTMLElement | null;
-      if (target && ['INPUT', 'TEXTAREA', 'SELECT'].includes(target.tagName)) return;
+      if (target && (['INPUT', 'TEXTAREA', 'SELECT'].includes(target.tagName) || target.isContentEditable)) return;
       if (event.ctrlKey || event.metaKey || event.altKey) return;
+      // Space on a focused control belongs to that control, not to the director.
+      if (event.key === ' ' && target?.closest('button, a, summary, [role="button"]')) return;
       const settings = engine.store.get().settings;
       switch (event.key) {
         case 'n':
@@ -141,10 +150,7 @@ export function App({ engine }: { engine: ControlEngine }) {
           break;
         case 'b':
         case 'B':
-          setBlackout((prev) => {
-            engine.command(prev ? 'blackoutOff' : 'blackoutOn');
-            return !prev;
-          });
+          engine.command(engine.store.get().blackout ? 'blackoutOff' : 'blackoutOn');
           break;
         case ' ':
           event.preventDefault();
@@ -184,8 +190,8 @@ export function App({ engine }: { engine: ControlEngine }) {
           if (document.fullscreenElement) void document.exitFullscreen();
           else void document.documentElement.requestFullscreen();
           break;
-        case 'Tab':
-          event.preventDefault();
+        case 'h':
+        case 'H':
           engine.toggleHud();
           break;
         default:
@@ -205,13 +211,12 @@ export function App({ engine }: { engine: ControlEngine }) {
   );
   const styleChoice = settings.styleSet ?? STYLE_AUTO;
   const activeStyle = state.mod?.style ?? null;
+  const activeWorld = state.mod?.world ?? null;
+  const styleSteps = styleChoice === STYLE_AUTO || styleChoice === STYLE_DUALITY;
   const liveScene = state.scenes.find((s) => s.id === state.liveScene) ?? null;
   const outputStatus = state.output.connected ? 'connected' : state.output.open ? 'open' : 'closed';
-  const toggleBlackout = () =>
-    setBlackout((prev) => {
-      engine.command(prev ? 'blackoutOff' : 'blackoutOn');
-      return !prev;
-    });
+  const blackout = state.blackout;
+  const importShader = useMemo(() => <ImportShader engine={engine} />, [engine]);
 
   return (
     <div className={state.hudHidden ? 'app hud-hidden' : 'app'}>
@@ -236,6 +241,7 @@ export function App({ engine }: { engine: ControlEngine }) {
           <div className="preview-label">
             <span className="dot" /> {liveScene ? liveScene.name : '--'}
             {activeStyle ? <em>{styleName(activeStyle)}</em> : null}
+            {activeWorld ? <em data-testid="world-now">{activeWorld} side</em> : null}
           </div>
         </div>
         <div className="readout">
@@ -274,13 +280,17 @@ export function App({ engine }: { engine: ControlEngine }) {
           </button>
           <button
             type="button"
-            disabled={styleChoice !== STYLE_AUTO}
-            title="Y: move on to the next style set (Auto only)"
+            disabled={!styleSteps}
+            title="Y: move on to the next style set (Duality: within the side on screen; Auto)"
             onClick={() => engine.command('nextStyle')}
           >
             Next style <kbd>Y</kbd>
           </button>
-          <button type="button" className={blackout ? 'danger active' : ''} onClick={toggleBlackout}>
+          <button
+            type="button"
+            className={blackout ? 'danger active' : ''}
+            onClick={() => engine.command(blackout ? 'blackoutOff' : 'blackoutOn')}
+          >
             Blackout <kbd>B</kbd>
           </button>
           <button
@@ -305,6 +315,11 @@ export function App({ engine }: { engine: ControlEngine }) {
 
       <main className="panels">
         {state.error ? <p className="error">{state.error}</p> : null}
+        {state.perfWarnings.map((w) => (
+          <p key={w.id} className="error" data-testid={`perf-${w.id}`}>
+            {w.text}
+          </p>
+        ))}
 
         {state.source === 'none' ? (
           <section
@@ -372,13 +387,14 @@ export function App({ engine }: { engine: ControlEngine }) {
             <h2>Show</h2>
             <span className="hint" data-testid="style-now">
               Now: {!state.mod ? '--' : activeStyle ? styleName(activeStyle) : 'all scenes'}
+              {activeWorld ? ` · ${activeWorld} side` : ''}
             </span>
           </div>
           <div className="show-grid">
             <div>
               <Row label="Style">
                 <span className="buttons styles">
-                  {[STYLE_AUTO, STYLE_ALL, ...styleIds].map((id) => (
+                  {[STYLE_DUALITY, STYLE_AUTO, STYLE_ALL, ...styleIds].map((id) => (
                     <button
                       key={id}
                       type="button"
@@ -386,12 +402,12 @@ export function App({ engine }: { engine: ControlEngine }) {
                       className={[
                         'chip',
                         styleChoice === id ? 'active' : '',
-                        id === activeStyle && styleChoice === STYLE_AUTO ? 'playing' : '',
+                        id === activeStyle && styleSteps ? 'playing' : '',
                       ].join(' ').trim()}
-                      title={id === STYLE_AUTO ? 'Cycle the sets at breakdowns and long phrases' : id === STYLE_ALL ? 'Pick from every enabled scene' : styleSetById(id)?.blurb ?? 'Imported scenes'}
+                      title={id === STYLE_DUALITY ? 'Light side on grooves and drops, dark side (Inner Landscape) on breakdowns' : id === STYLE_AUTO ? 'Cycle the sets at breakdowns and long phrases' : id === STYLE_ALL ? 'Pick from every enabled scene' : styleSetById(id)?.blurb ?? 'Imported scenes'}
                       onClick={() => engine.applySettings({ styleSet: id })}
                     >
-                      {id === STYLE_AUTO ? 'Auto' : id === STYLE_ALL ? 'All' : styleName(id)}
+                      {id === STYLE_DUALITY ? 'Duality' : id === STYLE_AUTO ? 'Auto' : id === STYLE_ALL ? 'All' : styleName(id)}
                     </button>
                   ))}
                 </span>
@@ -423,10 +439,16 @@ export function App({ engine }: { engine: ControlEngine }) {
           </div>
         </section>
 
-        <TransitionsCard engine={engine} settings={settings} liveFx={state.liveFx} />
+        <TransitionsCard
+          engine={engine}
+          transitionsOff={settings.transitionsOff}
+          manualFxBeats={settings.manualFxBeats}
+          phraseFx={settings.phraseFx !== false}
+          liveFx={state.liveFx}
+        />
 
         <ScenesCard engine={engine} scenes={state.scenes} liveScene={state.liveScene} failedScenes={state.failedScenes}>
-          <ImportShader engine={engine} />
+          {importShader}
         </ScenesCard>
 
         <div className="grid">
@@ -461,7 +483,10 @@ export function App({ engine }: { engine: ControlEngine }) {
               </span>
             </div>
             <Row label="Output fps">
-              <span>{state.output.fps.toFixed(0)}</span>
+              <span data-testid="output-fps">
+                {state.output.fps.toFixed(0)}
+                {state.output.connected && state.output.refreshHz !== null ? ` / ${state.output.refreshHz} Hz display` : ''}
+              </span>
             </Row>
             {state.output.connected && state.output.scale !== null ? (
               <Row label="Scene scale">
@@ -493,6 +518,25 @@ export function App({ engine }: { engine: ControlEngine }) {
                 ))}
               </span>
             </Row>
+            <Row label="Frame-rate cap">
+              <span className="buttons">
+                {FPS_CAPS.map((cap) => (
+                  <button
+                    key={cap}
+                    type="button"
+                    aria-label={cap === 0 ? 'No frame-rate cap' : `Cap at ${cap} fps`}
+                    className={settings.fpsCap === cap ? 'chip active' : 'chip'}
+                    onClick={() => engine.applySettings({ fpsCap: cap })}
+                  >
+                    {cap === 0 ? 'off' : cap}
+                  </button>
+                ))}
+              </span>
+            </Row>
+            <p className="hint">
+              A cap saves GPU and battery and leaves each frame more time, so scenes stay sharper. 30 or 60 divide a
+              60 Hz screen evenly; 24 on 60 Hz alternates two and three refreshes.
+            </p>
             <p className="hint">Click the output window for fullscreen. Closing it is noticed here.</p>
           </section>
 
@@ -598,6 +642,8 @@ export function App({ engine }: { engine: ControlEngine }) {
             </div>
           </section>
 
+          <WledCard engine={engine} state={state} />
+
           <section className="card wide">
             <h2>About</h2>
             <p>
@@ -606,7 +652,7 @@ export function App({ engine }: { engine: ControlEngine }) {
             </p>
             <p className="hint">
               Hotkeys: N next scene, Y next style, B blackout, S fire the selected sting, Space auto
-              director, arrows offset/intensity, O output, F fullscreen, Tab hide the panels.
+              director, arrows offset/intensity, O output, F fullscreen, H hide the panels.
             </p>
           </section>
         </div>

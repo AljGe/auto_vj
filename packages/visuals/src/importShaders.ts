@@ -1,7 +1,8 @@
 import { SHADER_HEADER, SHADER_SUFFIX } from './shaderProtocol';
 
-/** `uniform float uParam3;` and `uniform float uParam0, uParam2;` (0..7 only). */
-const PARAM_DECLARATION = /\buniform\s+(?:(?:lowp|mediump|highp)\s+)?float\s+uParam[0-7](?:\s*,\s*uParam[0-7])*\s*;/g;
+/** `uniform float uParam3;`, `uniform float uParam0, uParam2;` and `uniform float uParam0 = 0.5;` (0..7 only). */
+const PARAM_DECLARATION =
+  /\buniform\s+(?:(?:lowp|mediump|highp)\s+)?float\s+uParam[0-7](?:\s*,\s*uParam[0-7])*\s*(?:=[^;]*)?;/g;
 
 function withoutComments(source: string): string {
   return source.replace(/\/\*[\s\S]*?\*\/|\/\/[^\n]*/g, (m) => m.replace(/[^\n]/g, ' '));
@@ -15,7 +16,10 @@ function withoutComments(source: string): string {
  * is removed here (line count preserved, so compile-log lines still match).
  */
 export function wrapScene(body: string): string {
-  const stripped = body.replace(PARAM_DECLARATION, (m) => m.replace(/[^\n]/g, ' '));
+  // Comments first, so a commented-out declaration is not mistaken for a live
+  // one (and a live one inside a comment is not left behind); both passes keep
+  // the line count, so compile-log lines still match.
+  const stripped = withoutComments(body).replace(PARAM_DECLARATION, (m) => m.replace(/[^\n]/g, ' '));
   return SHADER_HEADER + stripped + SHADER_SUFFIX;
 }
 

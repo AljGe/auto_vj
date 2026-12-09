@@ -1,0 +1,40 @@
+/** Settings persistence, run in Node by the Playwright runner: the v1 fallback behind a corrupt v2 blob. */
+import { expect, test } from '@playwright/test';
+import { loadPersisted } from '../src/control/settings';
+
+const KEY = 'autovj.settings.v2';
+const KEY_V1 = 'autovj.settings.v1';
+
+function withStorage(entries: Record<string, string>): void {
+  const store = new Map(Object.entries(entries));
+  (globalThis as { localStorage?: unknown }).localStorage = {
+    getItem: (k: string) => store.get(k) ?? null,
+    setItem: (k: string, v: string) => void store.set(k, v),
+    removeItem: (k: string) => void store.delete(k),
+  };
+}
+
+test('falls back to the v1 settings when the v2 blob is corrupt', () => {
+  withStorage({
+    [KEY]: '{"v":2,"settings":',
+    [KEY_V1]: JSON.stringify({ settings: { intensity: 0.25 }, bridgeUrl: 'ws://10.0.0.2:8787/ws' }),
+  });
+  const loaded = loadPersisted();
+  expect(loaded.settings.intensity).toBe(0.25);
+  expect(loaded.bridgeUrl).toBe('ws://10.0.0.2:8787/ws');
+});
+
+test('prefers a readable v2 blob over v1', () => {
+  withStorage({
+    [KEY]: JSON.stringify({ v: 2, settings: { intensity: 0.75 } }),
+    [KEY_V1]: JSON.stringify({ settings: { intensity: 0.25 } }),
+  });
+  expect(loadPersisted().settings.intensity).toBe(0.75);
+});
+
+test('returns the defaults when neither blob parses', () => {
+  withStorage({ [KEY]: 'nope', [KEY_V1]: '[' });
+  const loaded = loadPersisted();
+  expect(loaded.settings.intensity).toBe(0.8);
+  expect(loaded.bridgeUrl).toBe('ws://127.0.0.1:8787/ws');
+});

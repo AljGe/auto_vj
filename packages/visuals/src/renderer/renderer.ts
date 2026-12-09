@@ -5,14 +5,23 @@
  * composite always at the canvas size); changing it resamples each running
  * scene's feedback history into the new targets. Scene programs live in one
  * cache shared by both slots and are compiled ahead of time, spread over frames.
+ * Scene images load on demand, under a byte budget, and are dropped with the
+ * rest of the GL state on context loss.
  */
 
-import type { FrameState, SceneSpec, SlotState } from '../engine/showState';
+import { sceneImageUrl, type FrameState, type SceneImage, type SceneSpec, type SlotState } from '../engine/showState';
 import { wrapScene } from '../importShaders';
 import { TRANSITION_IDS, transitionSource } from '../transitions';
 import { SCENE_UNIFORMS, type SceneUniform } from '../shaderProtocol';
 import { GpuTimer, type GpuTiming } from './gpuTimer';
 import { BLOOM_DOWN, BLOOM_PREFILTER, BLOOM_UP, BORDER, COMPOSITE, COPY, VERTEX } from './passes';
+
+export interface RendererOptions {
+  /** Total bytes of decoded scene images kept in GPU textures (default 128 MiB). */
+  maxImageBytes?: number;
+  /** Longest side a plain picture is downsampled to; 0 keeps the source size. */
+  maxImageDim?: number;
+}
 
 interface Program {
   program: WebGLProgram;
@@ -46,6 +55,17 @@ interface RenderSlot {
   last: number;
 }
 
+interface ImageEntry {
+  tex: WebGLTexture | null;
+  w: number;
+  h: number;
+  done: boolean;
+  /** Decoded size in bytes, for the LRU budget. */
+  bytes: number;
+  /** Frame counter of the last render that referenced it. */
+  lastUsed: number;
+}
+
 interface ParallelCompile {
   COMPLETION_STATUS_KHR: number;
 }
@@ -64,7 +84,7 @@ const EXPOSURE_BIAS = 1.46;
 
 export class Renderer {
   private readonly gl: WebGL2RenderingContext | null;
-  readonly ok: boolean;
+  ok = false;
   /** Linear gain before the tonemap; 1 keeps mid grey where scenes put it. */
   exposure = 1;
   /** How far colours are pulled to the director palette by luminance, 0..1. */
@@ -72,8 +92,10 @@ export class Renderer {
   /** Compile transition programs ahead of use; off for renderers that never cut. */
   warmTransitions = true;
   private readonly canvas: HTMLCanvasElement;
-  private readonly vao: WebGLVertexArrayObject | null = null;
-  private readonly parallel: ParallelCompile | null = null;
+  private readonly maxImageBytes: number;
+  private readonly maxImageDim: number;
+  private vao: WebGLVertexArrayObject | null = null;
+  private parallel: ParallelCompile | null = null;
   private vertexShader: WebGLShader | null = null;
   private composite: Program | null = null;
   private prefilter: Program | null = null;
@@ -90,6 +112,7 @@ export class Renderer {
   private readonly transitions = new Map<string, Program | null>();
   private transitionQueue: string[] = [...TRANSITION_IDS];
   private floatTargets = false;
+  private bloomFormat = 0;
   private readonly programs = new Map<string, SceneProgram>();
   private readonly slots: [RenderSlot, RenderSlot] = [
     { serial: -1, targets: null, write: 0, last: 0 },
@@ -97,6 +120,12 @@ export class Renderer {
   ];
   private shownA: RenderSlot | null = null;
   private sceneList: SceneSpec[] | null = null;
+  /** Scene images by URL: loading, loaded (with size) or failed (tex stays null). */
+  private readonly images = new Map<string, ImageEntry>();
+  private imageBytes = 0;
+  private readonly activeImageUrls = new Set<string>();
+  private frameCounter = 0;
+  private readonly channelRes = new Float32Array(12);
   private readonly sceneById = new Map<string, SceneSpec>();
   private compileQueue: SceneSpec[] = [];
   private compiling = 0;
@@ -105,12 +134,17 @@ export class Renderer {
   private readonly paramsFlat = new Float32Array(8);
   private width = 1;
   private height = 1;
+  private lastResize: [number, number, number] | null = null;
   private sceneScale = 1;
   private sceneW = 0;
   private sceneH = 0;
+  private contextLost = false;
+  private disposed = false;
 
-  constructor(canvas: HTMLCanvasElement) {
+  constructor(canvas: HTMLCanvasElement, options: RendererOptions = {}) {
     this.canvas = canvas;
+    this.maxImageBytes = options.maxImageBytes ?? 128 * 1024 * 1024;
+    this.maxImageDim = options.maxImageDim ?? 0;
     const gl = canvas.getContext('webgl2', {
       alpha: false,
       antialias: false,
@@ -120,43 +154,19 @@ export class Renderer {
       desynchronized: true,
     });
     this.gl = gl;
-    if (!gl) {
-      this.ok = false;
-      return;
-    }
-    this.floatTargets = gl.getExtension('EXT_color_buffer_float') !== null;
-    this.parallel = gl.getExtension('KHR_parallel_shader_compile') as ParallelCompile | null;
-    this.vao = gl.createVertexArray();
-    gl.bindVertexArray(this.vao);
-    gl.disable(gl.DEPTH_TEST);
-    gl.disable(gl.CULL_FACE);
-    gl.disable(gl.BLEND);
-    this.vertexShader = compile(gl, gl.VERTEX_SHADER, VERTEX);
-    this.composite = makeProgram(gl, VERTEX, COMPOSITE);
-    this.prefilter = makeProgram(gl, VERTEX, BLOOM_PREFILTER);
-    this.down = makeProgram(gl, VERTEX, BLOOM_DOWN);
-    this.up = makeProgram(gl, VERTEX, BLOOM_UP);
-    this.border = makeProgram(gl, VERTEX, BORDER);
-    this.copy = makeProgram(gl, VERTEX, COPY);
-    this.timer = new GpuTimer(gl);
-    this.blackTex = makeBlackTexture(gl);
-    this.warmTarget = createTarget(gl, 1, 1, gl.RGBA8);
-    this.ok =
-      this.vertexShader !== null &&
-      this.composite !== null &&
-      this.prefilter !== null &&
-      this.down !== null &&
-      this.up !== null &&
-      this.border !== null &&
-      this.copy !== null &&
-      this.blackTex !== null;
+    if (!gl) return;
+    this.initGl();
+    canvas.addEventListener('webglcontextlost', this.onContextLost);
+    canvas.addEventListener('webglcontextrestored', this.onContextRestored);
   }
 
   /** Canvas (output) size in device pixels; the composite runs at this size. */
   resize(width: number, height: number, pixelRatio = 1): void {
+    if (this.disposed) return;
     const w = Math.max(1, Math.round(width * pixelRatio));
     const h = Math.max(1, Math.round(height * pixelRatio));
     if (w === this.width && h === this.height && this.slots[0].targets) return;
+    this.lastResize = [width, height, pixelRatio];
     this.width = w;
     this.height = h;
     this.canvas.width = w;
@@ -166,7 +176,7 @@ export class Renderer {
 
   /** Scene and bloom resolution as a fraction of the canvas (above 1 supersamples). */
   setSceneScale(scale: number): void {
-    if (!(scale > 0) || scale === this.sceneScale) return;
+    if (this.disposed || !(scale > 0) || scale === this.sceneScale) return;
     this.sceneScale = scale;
     if (this.slots[0].targets) this.layoutScene();
   }
@@ -185,9 +195,88 @@ export class Renderer {
     return this.timer?.available ?? false;
   }
 
-  private layoutScene(): void {
+  private initGl(): void {
     const gl = this.gl;
     if (!gl) return;
+    this.floatTargets = gl.getExtension('EXT_color_buffer_float') !== null;
+    this.parallel = gl.getExtension('KHR_parallel_shader_compile') as ParallelCompile | null;
+    this.bloomFormat = this.floatTargets ? probeBloomFormat(gl) : gl.RGBA8;
+    this.vao = gl.createVertexArray();
+    gl.bindVertexArray(this.vao);
+    gl.disable(gl.DEPTH_TEST);
+    gl.disable(gl.CULL_FACE);
+    gl.disable(gl.BLEND);
+    this.vertexShader = compile(gl, gl.VERTEX_SHADER, VERTEX);
+    this.composite = this.makeProgram(COMPOSITE);
+    this.prefilter = this.makeProgram(BLOOM_PREFILTER);
+    this.down = this.makeProgram(BLOOM_DOWN);
+    this.up = this.makeProgram(BLOOM_UP);
+    this.border = this.makeProgram(BORDER);
+    this.copy = this.makeProgram(COPY);
+    this.timer = new GpuTimer(gl);
+    this.blackTex = makeBlackTexture(gl);
+    this.warmTarget = createTarget(gl, 1, 1, gl.RGBA8);
+    this.ok =
+      this.vertexShader !== null &&
+      this.composite !== null &&
+      this.prefilter !== null &&
+      this.down !== null &&
+      this.up !== null &&
+      this.border !== null &&
+      this.copy !== null &&
+      this.blackTex !== null;
+  }
+
+  private readonly onContextLost = (e: Event): void => {
+    e.preventDefault();
+    this.contextLost = true;
+    this.ok = false;
+    this.dropGlHandles();
+  };
+
+  private readonly onContextRestored = (): void => {
+    if (this.disposed) return;
+    this.contextLost = false;
+    this.initGl();
+    if (this.lastResize) this.resize(...this.lastResize);
+    if (this.sceneList) this.prepare(this.sceneList);
+  };
+
+  /** Forget every GL handle: the context that owned them is gone. */
+  private dropGlHandles(): void {
+    this.programs.clear();
+    this.transitions.clear();
+    this.images.clear();
+    this.imageBytes = 0;
+    this.bloom = [];
+    for (const slot of this.slots) {
+      slot.targets = null;
+      slot.serial = -1;
+      slot.write = 0;
+      slot.last = 0;
+    }
+    this.shownA = null;
+    this.mixTarget = null;
+    this.warmTarget = null;
+    this.blackTex = null;
+    this.vertexShader = null;
+    this.composite = null;
+    this.prefilter = null;
+    this.down = null;
+    this.up = null;
+    this.border = null;
+    this.copy = null;
+    this.timer = null;
+    this.compiling = 0;
+    this.compileQueue = [];
+    this.transitionQueue = [...TRANSITION_IDS];
+    this.sceneW = 0;
+    this.sceneH = 0;
+  }
+
+  private layoutScene(): void {
+    const gl = this.gl;
+    if (!gl || this.disposed || this.contextLost) return;
     const w = Math.max(1, Math.round(this.width * this.sceneScale));
     const h = Math.max(1, Math.round(this.height * this.sceneScale));
     if (w === this.sceneW && h === this.sceneH && this.slots[0].targets) return;
@@ -224,20 +313,12 @@ export class Renderer {
     for (const t of this.bloom) deleteTarget(gl, t);
     this.bloom = [];
     const levels = Math.min(BLOOM_MAX_LEVELS, Math.max(2, Math.floor(Math.log2(Math.min(w, h))) - 3));
-    let bloomFormat: number = sceneFormat;
-    if (this.floatTargets) {
-      const probe = createTarget(gl, 4, 4, gl.R11F_G11F_B10F);
-      gl.bindFramebuffer(gl.FRAMEBUFFER, probe.fbo);
-      if (gl.checkFramebufferStatus(gl.FRAMEBUFFER) === gl.FRAMEBUFFER_COMPLETE) bloomFormat = gl.R11F_G11F_B10F;
-      gl.bindFramebuffer(gl.FRAMEBUFFER, null);
-      deleteTarget(gl, probe);
-    }
     let bw = w;
     let bh = h;
     for (let i = 0; i < levels; i++) {
       bw = Math.max(1, bw >> 1);
       bh = Math.max(1, bh >> 1);
-      this.bloom.push(createTarget(gl, bw, bh, bloomFormat));
+      this.bloom.push(createTarget(gl, bw, bh, this.bloomFormat));
     }
   }
 
@@ -255,10 +336,10 @@ export class Renderer {
    * Queue every enabled scene for compilation so no cut has to wait for one.
    * `render` calls this itself whenever it is handed a new `scenes` array and
    * then works the queue off a little each frame; call it directly only to
-   * start warming up before the first frame.
+   * start warming up before the first frame. Scene images load on demand.
    */
   prepare(scenes: SceneSpec[]): void {
-    if (!this.gl || !this.ok) return;
+    if (!this.gl || !this.ok || this.disposed) return;
     this.sceneList = scenes;
     this.sceneById.clear();
     for (const scene of scenes) this.sceneById.set(scene.id, scene);
@@ -267,6 +348,117 @@ export class Renderer {
       if (!spec || spec.source !== entry.source) this.dropProgram(id, entry);
     }
     this.compileQueue = scenes.filter((s) => s.enabled && s.source !== undefined && !this.programs.has(s.id));
+  }
+
+  /** True once every image of the scene has loaded or failed (also with none). */
+  imagesReady(id: string): boolean {
+    const spec = this.sceneById.get(id);
+    return (spec?.images ?? []).every((image) => this.images.get(sceneImageUrl(image))?.done === true);
+  }
+
+  /** Delete every cached scene image texture; scenes reload theirs on the next frame. */
+  evictImages(): void {
+    const gl = this.gl;
+    for (const entry of this.images.values()) if (entry.tex && gl) gl.deleteTexture(entry.tex);
+    this.images.clear();
+    this.activeImageUrls.clear();
+    this.imageBytes = 0;
+  }
+
+  /** Start loading any image of `spec` that is missing and mark the rest as used now. */
+  private ensureImages(spec: SceneSpec): void {
+    for (const image of spec.images ?? []) {
+      const url = sceneImageUrl(image);
+      this.activeImageUrls.add(url);
+      const entry = this.images.get(url);
+      if (entry) entry.lastUsed = this.frameCounter;
+      else this.loadImage(image);
+    }
+  }
+
+  private loadImage(image: SceneImage): void {
+    const gl = this.gl;
+    const url = sceneImageUrl(image);
+    const data = typeof image !== 'string';
+    if (!gl || this.disposed || this.contextLost || this.images.has(url) || typeof Image === 'undefined') return;
+    const entry: ImageEntry = { tex: null, w: 0, h: 0, done: false, bytes: 0, lastUsed: this.frameCounter };
+    this.images.set(url, entry);
+    const img = new Image();
+    img.decoding = 'async';
+    img.src = url;
+    img
+      .decode()
+      .then(() => {
+        if (this.disposed || this.contextLost || this.images.get(url) !== entry) return;
+        const tex = gl.createTexture();
+        if (!tex || gl.isContextLost()) return;
+        let source: TexImageSource = img;
+        let w = img.naturalWidth;
+        let h = img.naturalHeight;
+        // Data images (depth, mattes) must keep every texel; plain pictures may shrink.
+        if (!data && this.maxImageDim > 0 && Math.max(w, h) > this.maxImageDim && typeof document !== 'undefined') {
+          const scale = this.maxImageDim / Math.max(w, h);
+          const dw = Math.max(1, Math.round(w * scale));
+          const dh = Math.max(1, Math.round(h * scale));
+          const off = document.createElement('canvas');
+          off.width = dw;
+          off.height = dh;
+          const ctx = off.getContext('2d');
+          if (ctx) {
+            ctx.drawImage(img, 0, 0, dw, dh);
+            source = off;
+            w = dw;
+            h = dh;
+          }
+        }
+        gl.bindTexture(gl.TEXTURE_2D, tex);
+        gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, true);
+        if (data) gl.pixelStorei(gl.UNPACK_COLORSPACE_CONVERSION_WEBGL, gl.NONE);
+        gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, gl.RGBA, gl.UNSIGNED_BYTE, source);
+        gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false);
+        gl.pixelStorei(gl.UNPACK_COLORSPACE_CONVERSION_WEBGL, gl.BROWSER_DEFAULT_WEBGL);
+        // Mipmaps would round each byte on its own and break the packing.
+        if (!data) gl.generateMipmap(gl.TEXTURE_2D);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, data ? gl.LINEAR : gl.LINEAR_MIPMAP_LINEAR);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+        entry.tex = tex;
+        entry.w = w;
+        entry.h = h;
+        entry.bytes = w * h * 4;
+        this.imageBytes += entry.bytes;
+        this.evictOverBudget();
+      })
+      .catch(() => undefined)
+      .finally(() => {
+        entry.done = true;
+      });
+  }
+
+  /**
+   * Drop least-recently-used images until the cache fits. A decode can finish
+   * between frames, so an image a live slot shows, or one the last frame used,
+   * is never a victim: evicting it would reload it on the next frame.
+   */
+  private evictOverBudget(): void {
+    const gl = this.gl;
+    if (!gl) return;
+    while (this.imageBytes > this.maxImageBytes) {
+      let victimUrl: string | null = null;
+      let victim: ImageEntry | null = null;
+      for (const [url, entry] of this.images) {
+        if (!entry.tex || this.activeImageUrls.has(url) || entry.lastUsed >= this.frameCounter - 1) continue;
+        if (!victim || entry.lastUsed < victim.lastUsed) {
+          victimUrl = url;
+          victim = entry;
+        }
+      }
+      if (!victim || victimUrl === null) return;
+      gl.deleteTexture(victim.tex);
+      this.imageBytes -= victim.bytes;
+      this.images.delete(victimUrl);
+    }
   }
 
   /** True once every enabled scene has been compiled (or has failed). */
@@ -288,9 +480,17 @@ export class Renderer {
 
   render(f: FrameState, scenes: SceneSpec[]): void {
     const gl = this.gl;
-    if (!gl || !this.ok) return;
+    if (!gl || !this.ok || this.disposed) return;
     if (!this.slots[0].targets) this.resize(this.canvas.clientWidth || 640, this.canvas.clientHeight || 360, 1);
     if (scenes !== this.sceneList) this.prepare(scenes);
+
+    this.frameCounter++;
+    this.activeImageUrls.clear();
+    for (const state of [f.slotA, f.slotB]) {
+      if (!state) continue;
+      const spec = this.sceneById.get(state.id);
+      for (const image of spec?.images ?? []) this.activeImageUrls.add(sceneImageUrl(image));
+    }
 
     const timer = this.timer!;
     timer.begin(this.sceneScale);
@@ -323,6 +523,7 @@ export class Renderer {
     setUniform1f(gl, p, 'uZoom', zoom);
     setUniform1f(gl, p, 'uChroma', 0.004 * f.kick + 0.006 * ant);
     setUniform1f(gl, p, 'uAnticipation', ant);
+    setUniform1f(gl, p, 'uWhiteout', f.whiteout);
     setUniform1f(gl, p, 'uBloom', f.bloom);
     setUniform1f(gl, p, 'uExposure', this.exposure * EXPOSURE_BIAS);
     setUniform1f(gl, p, 'uSaturation', f.saturation * (1 - 0.3 * ant));
@@ -380,7 +581,7 @@ export class Renderer {
     const key = TRANSITION_IDS.includes(id) ? id : 'dissolve';
     let p = this.transitions.get(key);
     if (p === undefined) {
-      p = makeProgram(gl, VERTEX, transitionSource(key));
+      p = this.makeProgram(transitionSource(key));
       if (!p) console.error(`autovj: transition "${key}" failed to compile`);
       this.transitions.set(key, p);
     }
@@ -418,6 +619,7 @@ export class Renderer {
     taken: RenderSlot | null,
   ): RenderSlot | null {
     const spec = this.sceneById.get(state.id);
+    if (spec) this.ensureImages(spec);
     let slot = this.slots[0].serial === state.serial ? this.slots[0] : this.slots[1].serial === state.serial ? this.slots[1] : null;
     const fallback = main ? this.shownA : null;
     const canHold = slot === null && (!main || (fallback !== null && fallback.serial !== otherSerial));
@@ -445,17 +647,31 @@ export class Renderer {
     gl.disable(gl.BLEND);
     gl.useProgram(program.program);
     gl.activeTexture(gl.TEXTURE0);
-    gl.bindTexture(gl.TEXTURE_2D, spec.feedback ? read.tex : this.blackTex);
+    const ref0 = spec.feedback ? undefined : spec.images?.[3];
+    const image0 = ref0 !== undefined ? this.images.get(sceneImageUrl(ref0)) : undefined;
+    gl.bindTexture(gl.TEXTURE_2D, spec.feedback ? read.tex : (image0?.tex ?? this.blackTex));
+    const res = this.channelRes;
+    res.fill(0);
+    res[0] = image0?.tex ? image0.w : write.w;
+    res[1] = image0?.tex ? image0.h : write.h;
+    res[2] = 1;
     for (let i = 1; i < 4; i++) {
+      const ref = spec.images?.[i - 1];
+      const image = ref !== undefined ? this.images.get(sceneImageUrl(ref)) : undefined;
       gl.activeTexture(gl.TEXTURE0 + i);
-      gl.bindTexture(gl.TEXTURE_2D, this.blackTex);
+      gl.bindTexture(gl.TEXTURE_2D, image?.tex ?? this.blackTex);
+      if (image?.tex) {
+        res[i * 3] = image.w;
+        res[i * 3 + 1] = image.h;
+        res[i * 3 + 2] = 1;
+      }
     }
     gl.uniform2f(u.iResolution, write.w, write.h);
     gl.uniform1f(u.iTime, f.now);
     gl.uniform1i(u.iFrame, f.frame);
     gl.uniform4f(u.iMouse, 0, 0, 0, 0);
     gl.uniform1f(u.iTimeDelta, f.dt);
-    if (u.iChannelResolution) gl.uniform3f(u.iChannelResolution, write.w, write.h, 1);
+    if (u.iChannelResolution) gl.uniform3fv(u.iChannelResolution, res);
     gl.uniform1f(u.uPhase, f.beatPhase);
     gl.uniform1f(u.uBarPhase, f.barPhase);
     gl.uniform1f(u.uBeat, f.beat);
@@ -676,24 +892,93 @@ export class Renderer {
     }
     gl.disable(gl.BLEND);
   }
+
+  /** Link a fragment shader against the shared vertex shader; null on any failure. */
+  private makeProgram(fs: string): Program | null {
+    const gl = this.gl;
+    if (!gl || !this.vertexShader) return null;
+    const f = compile(gl, gl.FRAGMENT_SHADER, fs);
+    if (!f) return null;
+    const program = gl.createProgram();
+    if (!program) {
+      gl.deleteShader(f);
+      return null;
+    }
+    gl.attachShader(program, this.vertexShader);
+    gl.attachShader(program, f);
+    gl.linkProgram(program);
+    gl.deleteShader(f);
+    if (!gl.getProgramParameter(program, gl.LINK_STATUS)) {
+      console.error('autovj: link failed', gl.getProgramInfoLog(program));
+      gl.deleteProgram(program);
+      return null;
+    }
+    return { program, uniforms: new Map() };
+  }
+
+  /**
+   * Release every GL object and stop listening for context events; the renderer
+   * is unusable afterwards. `loseContext` also drops the context itself.
+   */
+  dispose(loseContext = false): void {
+    if (this.disposed) return;
+    this.disposed = true;
+    this.ok = false;
+    this.canvas.removeEventListener('webglcontextlost', this.onContextLost);
+    this.canvas.removeEventListener('webglcontextrestored', this.onContextRestored);
+    const gl = this.gl;
+    if (!gl) return;
+    this.timer?.dispose();
+    this.timer = null;
+    for (const t of this.bloom) deleteTarget(gl, t);
+    this.bloom = [];
+    for (const slot of this.slots) {
+      if (slot.targets) for (const t of slot.targets) deleteTarget(gl, t);
+      slot.targets = null;
+      slot.serial = -1;
+    }
+    if (this.mixTarget) deleteTarget(gl, this.mixTarget);
+    this.mixTarget = null;
+    if (this.warmTarget) deleteTarget(gl, this.warmTarget);
+    this.warmTarget = null;
+    for (const entry of this.programs.values()) {
+      if (entry.shader) gl.deleteShader(entry.shader);
+      if (entry.program) gl.deleteProgram(entry.program);
+    }
+    this.programs.clear();
+    for (const p of this.transitions.values()) if (p) gl.deleteProgram(p.program);
+    this.transitions.clear();
+    for (const p of [this.composite, this.prefilter, this.down, this.up, this.border, this.copy]) {
+      if (p) gl.deleteProgram(p.program);
+    }
+    this.composite = null;
+    this.prefilter = null;
+    this.down = null;
+    this.up = null;
+    this.border = null;
+    this.copy = null;
+    if (this.vertexShader) gl.deleteShader(this.vertexShader);
+    this.vertexShader = null;
+    if (this.vao) gl.deleteVertexArray(this.vao);
+    this.vao = null;
+    if (this.blackTex) gl.deleteTexture(this.blackTex);
+    this.blackTex = null;
+    for (const entry of this.images.values()) if (entry.tex) gl.deleteTexture(entry.tex);
+    this.images.clear();
+    this.imageBytes = 0;
+    this.compiling = 0;
+    if (loseContext) gl.getExtension('WEBGL_lose_context')?.loseContext();
+  }
 }
 
-function makeProgram(gl: WebGL2RenderingContext, vs: string, fs: string): Program | null {
-  const v = compile(gl, gl.VERTEX_SHADER, vs);
-  const f = compile(gl, gl.FRAGMENT_SHADER, fs);
-  if (!v || !f) return null;
-  const program = gl.createProgram();
-  if (!program) return null;
-  gl.attachShader(program, v);
-  gl.attachShader(program, f);
-  gl.linkProgram(program);
-  gl.deleteShader(v);
-  gl.deleteShader(f);
-  if (!gl.getProgramParameter(program, gl.LINK_STATUS)) {
-    console.error('autovj: link failed', gl.getProgramInfoLog(program));
-    return null;
-  }
-  return { program, uniforms: new Map() };
+/** Pick the bloom target format once: R11F_G11F_B10F when renderable, else RGBA16F. */
+function probeBloomFormat(gl: WebGL2RenderingContext): number {
+  const probe = createTarget(gl, 4, 4, gl.R11F_G11F_B10F);
+  gl.bindFramebuffer(gl.FRAMEBUFFER, probe.fbo);
+  const complete = gl.checkFramebufferStatus(gl.FRAMEBUFFER) === gl.FRAMEBUFFER_COMPLETE;
+  gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+  deleteTarget(gl, probe);
+  return complete ? gl.R11F_G11F_B10F : gl.RGBA16F;
 }
 
 function compile(gl: WebGL2RenderingContext, type: number, source: string): WebGLShader | null {

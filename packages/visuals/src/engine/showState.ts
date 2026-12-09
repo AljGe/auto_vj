@@ -4,7 +4,7 @@
  * a Renderer draws. Pure: no DOM, no GL, driven by an injected clock.
  */
 
-import type { Cue, CueMsg, DirectorState, EnvMsg, GridMsg, ModMsg, Palette, StingTrigger } from '@autovj/core';
+import type { Cue, CueMsg, DirectorState, EnvMsg, GridMsg, ModMsg, Palette, StingTrigger, World } from '@autovj/core';
 import { DIRECTOR_STATES } from '@autovj/core';
 
 export interface SceneParam {
@@ -27,6 +27,24 @@ export interface SceneSpec {
   enabled: boolean;
   params: SceneParam[];
   source?: string;
+  /**
+   * Images (same-origin URLs) bound to iChannel1..3, in order, and a fourth to
+   * iChannel0 when the scene has no feedback; flipped so v = 0 is the bottom
+   * row. Black until loaded; iChannelResolution[n] is the image size once it is.
+   */
+  images?: SceneImage[];
+}
+
+/**
+ * A plain URL is a picture, with mipmaps. `depth16` is 16-bit data packed into
+ * red (high byte) and green (low byte): uploaded without mipmaps or colour
+ * conversion, so `dot(texture(..).rg, vec2(65280, 255) / 65535)` is exact,
+ * filtering included.
+ */
+export type SceneImage = string | { url: string; encoding: 'depth16' | 'linear' };
+
+export function sceneImageUrl(image: SceneImage): string {
+  return typeof image === 'string' ? image : image.url;
 }
 
 export interface VisualSettings {
@@ -67,6 +85,8 @@ export interface StingEvent {
   /** Beat period in seconds and beats per bar at the event. */
   period: number;
   meter: number;
+  /** Duality side at the event; absent outside Duality mode. */
+  world?: World;
 }
 
 export interface FrameState {
@@ -132,11 +152,21 @@ export interface FrameState {
    * `ANTICIPATION_BARS` bars, 1 on the drop's downbeat, 0 once it has passed.
    */
   anticipation: number;
+  /**
+   * 0..1 pre-drop whiteout: on the dark side of a Duality show the forecast
+   * drop is approached by light growing to white (the composite draws it).
+   * Rises with the anticipation, falls over about half a second.
+   */
+  whiteout: number;
 }
 
 /** `dropIn` when no drop is forecast. */
 export const NO_DROP_BEATS = 64;
 const ANTICIPATION_BARS = 4;
+/** A `countin` sting starts this many bars before a forecast drop... */
+export const COUNTIN_BARS = 2;
+/** ...once the smoothed forecast confidence reaches this. */
+export const COUNTIN_CONF = 0.5;
 
 const ENV_EASE = 0.008;
 const ENERGY_EASE = 0.2;
@@ -148,8 +178,15 @@ const BLACKOUT_RAMP = 0.15;
 const BEAT_DECAY = 0.12;
 const DOWNBEAT_DECAY = 0.2;
 const ENV_QUEUE_MAX = 256;
+/** Cues kept while the output window is paused (a hidden tab): the oldest go first. */
+const CUE_QUEUE_MAX = 512;
 const ENV_MAX_LEAD = 1.5;
 const COUNT_SLEW = 0.08;
+/** Whiteout rise and fall time constants (s): it never snaps from white to dark. */
+const WHITEOUT_RISE = 0.15;
+const WHITEOUT_FALL = 0.35;
+/** A hard cut that carries an effect plays it over this many beats. */
+const HARD_FX_BEATS = 1;
 const NEVER = 1e4;
 const DROP_STATE = DIRECTOR_STATES.indexOf('DROP');
 
@@ -260,6 +297,10 @@ export class ShowState {
   private dropAt: number | null = null;
   private dropConfTarget = 0;
   private dropConf = 0;
+  /** Forecast drop the last `countin` was raised for (control-wall seconds). */
+  private countinFor: number | null = null;
+  private whiteout = 0;
+  private world: World | undefined = undefined;
   private readonly stingListeners = new Set<(event: StingEvent) => void>();
   private lastFrameAt: number | null = null;
   private frameCount = 0;
@@ -310,6 +351,7 @@ export class ShowState {
       dropIn: NO_DROP_BEATS,
       dropConf: 0,
       anticipation: 0,
+      whiteout: 0,
     };
   }
 
@@ -349,6 +391,7 @@ export class ShowState {
     const conf = typeof m.dropConf === 'number' && Number.isFinite(m.dropConf) ? Math.min(1, Math.max(0, m.dropConf)) : 0;
     this.dropAt = typeof m.dropAt === 'number' && Number.isFinite(m.dropAt) && conf > 0 ? m.dropAt : null;
     this.dropConfTarget = this.dropAt === null ? 0 : conf;
+    this.world = m.world === 'light' || m.world === 'dark' ? m.world : undefined;
     const paletteChanged =
       Array.isArray(m.palette) &&
       m.palette.length >= 4 &&
@@ -364,6 +407,9 @@ export class ShowState {
   onCue(m: CueMsg): void {
     const last = this.cues[this.cues.length - 1];
     if (last && m.at < last.at) this.cuesSorted = false;
+    // A hidden output window does not render, so nothing drains the queue; a
+    // cue that old would apply at once anyway, so the oldest go first.
+    if (this.cues.length >= CUE_QUEUE_MAX) this.cues.shift();
     this.cues.push(m);
   }
 
@@ -491,6 +537,7 @@ export class ShowState {
     this.dropConf = conf < this.dropConf ? conf : ease(this.dropConf, conf, dt, MOD_EASE);
     const near = Math.min(1, Math.max(0, 1 - dropIn / (ANTICIPATION_BARS * meter)));
     const anticipation = this.dropConf * near * near;
+    if (grid) this.countIn(dropIn, now - t, period, meter);
 
     const strobeHz = this.updateStrobe(now, period, beatPhase, Math.floor(rawBeat));
 
@@ -505,11 +552,7 @@ export class ShowState {
     if (this.slotB) {
       this.advanceSlot(this.slotB, dt);
       const kn = this.xfadeDur > 0 ? (now - this.xfadeStart) / this.xfadeDur : 1;
-      if (kn >= 1) {
-        this.slotA = this.slotB;
-        this.slotB = null;
-        this.xfadeDur = 0;
-      }
+      if (kn >= 1) this.finishTransition();
     }
 
     const mix =
@@ -572,6 +615,9 @@ export class ShowState {
     o.dropIn = dropIn;
     o.dropConf = this.dropConf;
     o.anticipation = anticipation;
+    const white = this.world === 'dark' ? Math.pow(anticipation, 1.5) : 0;
+    this.whiteout = ease(this.whiteout, white, dt, white > this.whiteout ? WHITEOUT_RISE : WHITEOUT_FALL);
+    o.whiteout = this.whiteout < 1e-4 ? 0 : this.whiteout;
     return o;
   }
 
@@ -633,6 +679,13 @@ export class ShowState {
     while (due < queue.length && queue[due].wallTime <= horizon) due++;
     if (due === 0) return;
     this.setEnvTarget(queue[due - 1]);
+    // Transients peak between frames (env runs at ~172 Hz, seven samples a 24 fps frame): keep the peak.
+    for (let i = 0; i < due - 1; i++) {
+      const m = queue[i];
+      if (m.kick > this.envTarget.kick) this.envTarget.kick = m.kick;
+      if (m.snare > this.envTarget.snare) this.envTarget.snare = m.snare;
+      if (m.air > this.envTarget.air) this.envTarget.air = m.air;
+    }
     queue.splice(0, due);
   }
 
@@ -652,7 +705,14 @@ export class ShowState {
   private applyCue(cue: Cue, at: number, now: number): void {
     switch (cue.kind) {
       case 'cut':
-        this.startScene(cue.sceneId, cue.transition, cue.xfadeMs, at, now, cue.fx);
+        if (cue.transition === 'hard' && cue.fx) {
+          // A dressed hard cut (a crossing): still on its beat, the effect plays over the beat after it.
+          if (this.slotB) this.finishTransition();
+          const period = this.grid && this.grid.period > 0 ? this.grid.period : 0.5;
+          this.startScene(cue.sceneId, 'xfade', HARD_FX_BEATS * period * 1000, at, now, cue.fx);
+        } else {
+          this.startScene(cue.sceneId, cue.transition, cue.xfadeMs, at, now, cue.fx);
+        }
         break;
       case 'flash': {
         // A late flash starts with its decay already advanced; it is dropped
@@ -671,12 +731,37 @@ export class ShowState {
         this.blackoutTarget = cue.on ? 1 : 0;
         break;
       case 'sting': {
-        const event: StingEvent = { trigger: cue.trigger, at, period: cue.period, meter: cue.meter };
-        this.lastSting = event;
-        for (const listener of this.stingListeners) listener(event);
+        this.emitSting({ trigger: cue.trigger, at, period: cue.period, meter: cue.meter, world: cue.world });
         break;
       }
     }
+  }
+
+  /**
+   * Raise `countin` once per forecast drop, `COUNTIN_BARS` ahead of it, when
+   * the forecast is confident enough. A forecast that moves by most of a beat
+   * or more counts as a new drop. A late start carries its age in `at`.
+   */
+  private countIn(dropIn: number, offset: number, period: number, meter: number): void {
+    const dropAt = this.dropAt;
+    if (dropAt === null || this.dropConf < COUNTIN_CONF) return;
+    const span = COUNTIN_BARS * meter;
+    if (dropIn > span || dropIn < 1) return;
+    if (this.countinFor !== null && Math.abs(dropAt - this.countinFor) < 0.75 * period) return;
+    this.countinFor = dropAt;
+    this.emitSting({ trigger: 'countin', at: dropAt + offset - span * period, period, meter, world: this.world });
+  }
+
+  private emitSting(event: StingEvent): void {
+    if (event.world === undefined) delete event.world;
+    this.lastSting = event;
+    for (const listener of this.stingListeners) listener(event);
+  }
+
+  private finishTransition(): void {
+    if (this.slotB) this.slotA = this.slotB;
+    this.slotB = null;
+    this.xfadeDur = 0;
   }
 
   private startScene(id: string, transition: 'hard' | 'xfade', xfadeMs: number, at: number, now: number, fx = ''): void {

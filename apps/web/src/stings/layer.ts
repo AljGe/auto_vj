@@ -13,12 +13,15 @@
  */
 
 import type { Palette, StingTrigger } from '@autovj/core';
+import { NO_DROP_BEATS } from '@autovj/visuals';
 import type { FrameState, StingEvent } from '@autovj/visuals';
-import { DRAW_DASH, MS_PER_BEAT, planSting, toWaapi } from './presets';
+import { FONT, FONT_WEIGHT, lookCss, splitPhrase } from './fonts';
+import { BREATHE_SPACING, DRAW_DASH, MS_PER_BEAT, planSting, toWaapi } from './presets';
+import type { WordInfo } from './presets';
 import { SHAPE_SELECTOR, svgElementFrom } from './sanitize';
 import { StingClock, StingPicker } from './timing';
 import type { StingCounts } from './timing';
-import { STING_LIMITS, normalizeSting } from './types';
+import { KINETIC_PRESETS, STING_LIMITS, normalizeSting } from './types';
 import type { StingDef } from './types';
 
 const SVG_NS = 'http://www.w3.org/2000/svg';
@@ -30,10 +33,17 @@ const FLASH_WASH = 0.85;
 const MAX_AHEAD = 30;
 /** Pop-in animates at most this many top-level elements; the rest stay put. */
 const MAX_PARTS = 24;
+/** A countdown follows the live forecast only while it is at least this sure. */
+const FOLLOW_CONF = 0.35;
+/** Largest whisper-look type, in ems of the slot: a subtitle, never a headline. */
+const WHISPER_EM = 0.035;
+/** Turn (degrees) a full snare gives a kinetic text sting at full kick pulse. */
+const SNARE_TURN = 4;
 
 interface Template {
   svg: string;
   node: SVGSVGElement | null;
+  pureCurrentColor: boolean;
 }
 
 interface Pending {
@@ -48,6 +58,9 @@ interface Active {
   def: StingDef;
   trigger: StingTrigger;
   slot: HTMLDivElement;
+  tintTarget: HTMLElement | SVGSVGElement;
+  nativeTint: boolean;
+  oversample: number;
   anims: Animation[];
   clock: StingClock;
   beats: number;
@@ -58,18 +71,100 @@ interface Active {
   pulse: number;
   colourKey: number;
   killedAt: number | null;
+  /** Beat of the plan the forecast drop belongs on, for a countdown that follows it. */
+  dropBeat: number | null;
+  /** Kinetic text: a snare gives the mark a jolt. */
+  jolt: boolean;
+  turn: number;
+}
+
+interface TextParts {
+  lines: HTMLElement[];
+  words: HTMLElement[];
+  letters: HTMLElement[];
+  /** Letters per word (all 0 when not split). */
+  counts: number[];
+}
+
+/** A phrase as lines of words (and letters), styled but not yet sized. Text only: no markup is parsed. */
+function buildText(root: HTMLElement, def: StingDef, splitLetters: boolean): TextParts {
+  root.style.cssText +=
+    `font-size:0.2em;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:0.06em;` +
+    `white-space:nowrap;line-height:1.08;font-family:${FONT[def.font]};font-weight:${FONT_WEIGHT[def.font]};color:#fff;` +
+    `text-rendering:geometricPrecision;-webkit-font-smoothing:antialiased;`;
+  const look = lookCss(def.look);
+  const parts: TextParts = { lines: [], words: [], letters: [], counts: [] };
+  for (const line of splitPhrase(def.text)) {
+    const row = document.createElement('div');
+    row.style.cssText = 'display:flex;gap:0.3em;justify-content:center;align-items:baseline;';
+    for (const word of line) {
+      const span = document.createElement('span');
+      span.style.cssText = 'display:inline-block;position:relative;transform-origin:50% 55%;';
+      if (splitLetters) {
+        const glyphs = Array.from(word);
+        for (const glyph of glyphs) {
+          const letter = document.createElement('span');
+          letter.textContent = glyph;
+          letter.style.cssText = `display:inline-block;transform-origin:50% 100%;${look}`;
+          span.appendChild(letter);
+          parts.letters.push(letter);
+        }
+        parts.counts.push(glyphs.length);
+      } else {
+        span.textContent = word;
+        span.style.cssText += look;
+        parts.counts.push(0);
+      }
+      row.appendChild(span);
+      parts.words.push(span);
+    }
+    root.appendChild(row);
+    parts.lines.push(row);
+  }
+  return parts;
+}
+
+/**
+ * Size a phrase to the slot's box (in ems of the slot, so it follows a
+ * resize) and measure where each word sits, untransformed, for the presets
+ * that move a word to the centre. Without layout (a hidden host) the phrase
+ * keeps a default size and no word moves.
+ */
+function fitText(slot: HTMLElement, root: HTMLElement, parts: TextParts, spacing: number | null, maxEm: number): WordInfo[] {
+  const box = slot.clientWidth;
+  const flat = parts.counts.map((letters) => ({ dx: 0, dy: 0, solo: 1, letters }));
+  if (!(box > 0)) return flat;
+  if (spacing !== null) root.style.letterSpacing = `${spacing}em`;
+  const widest = Math.max(1, ...parts.lines.map((l) => l.offsetWidth));
+  const tall = Math.max(1, parts.lines.reduce((sum, l) => sum + l.offsetHeight, 0));
+  const fit = Math.min((0.94 * box) / widest, (0.92 * box) / tall);
+  root.style.fontSize = `${Math.min(maxEm, 0.2 * fit).toFixed(4)}em`;
+  if (spacing !== null) root.style.letterSpacing = '';
+  const cx = root.clientWidth / 2;
+  const cy = root.clientHeight / 2;
+  return parts.words.map((word, i) => {
+    const px = parseFloat(getComputedStyle(word).fontSize) || 1;
+    const w = Math.max(1, word.offsetWidth);
+    const h = Math.max(1, word.offsetHeight);
+    return {
+      dx: (cx - (word.offsetLeft + w / 2)) / px,
+      dy: (cy - (word.offsetTop + h / 2)) / px,
+      solo: Math.max(1, Math.min(3, (0.92 * box) / w, (0.6 * box) / h)),
+      letters: parts.counts[i],
+    };
+  });
 }
 
 let layerSerial = 0;
 
-function hasStroke(el: Element, root: Element): boolean {
+function strokeState(el: Element, root: Element): 'present' | 'none' | 'absent' {
   for (let node: Element | null = el; node; node = node.parentElement) {
     const inline = /(?:^|;)\s*stroke\s*:\s*([^;]+)/i.exec(node.getAttribute('style') ?? '');
-    const value = inline ? inline[1].trim() : node.getAttribute('stroke');
-    if (value) return value !== 'none';
+    const value = inline ? inline[1].trim().toLowerCase() : node.getAttribute('stroke')?.trim().toLowerCase();
+    if (value) return value === 'none' ? 'none' : 'present';
     if (node === root) break;
   }
-  return false;
+  return 'absent';
 }
 
 /**
@@ -97,6 +192,34 @@ function partsOf(svg: SVGSVGElement): SVGElement[] {
   return parts;
 }
 
+/** True when an SVG paints purely via `currentColor`, so CSS `color` tints it in vector without an SVG filter bitmap. */
+function isPureCurrentColor(svg: string): boolean {
+  if (!svg || !svg.includes('currentColor')) return false;
+  if (/\b(?:fill|stroke)\s*=\s*"(?!(?:none|currentColor)")[^"]+"/i.test(svg)) return false;
+  if (/\b(?:fill|stroke)\s*:\s*(?!(?:none|currentColor)\b)[^;"]+/i.test(svg)) return false;
+  return true;
+}
+
+/**
+ * Layout oversample factor for presets that CSS-scale glyphs/SVGs above 1x:
+ * laying out larger and scaling `slot` down by `1 / k` keeps composited
+ * transforms rasterized at native screen resolution instead of upscaling a
+ * small bitmap. `wordart` stays at 1 because its `perspective(500px)` is in px.
+ */
+function oversampleFor(def: StingDef, unit: number): number {
+  const want =
+    def.preset === 'slam'
+      ? 3
+      : def.preset === 'countdown'
+        ? 2.5
+        : def.preset === 'newspaper' || def.preset === 'stamp' || def.preset === 'pop-in' || def.preset === 'chant' || def.preset === 'widen' || def.preset === 'deflate'
+          ? 1.8
+          : 1;
+  if (want <= 1) return 1;
+  const base = Math.max(1, unit * def.scale);
+  return Math.max(1, Math.min(want, 2400 / base));
+}
+
 /** Palette colour scaled to full brightness (hue kept), as 0..255 channels. */
 function tintOf(palette: Palette[], slot: number): [number, number, number] {
   const c = palette[slot] ?? palette[0];
@@ -105,7 +228,6 @@ function tintOf(palette: Palette[], slot: number): [number, number, number] {
   const channel = (v: number) => Math.round(255 * Math.min(1, Math.max(0, v / peak)));
   return [channel(c[0]), channel(c[1]), channel(c[2])];
 }
-
 export class StingLayer {
   private stings: StingDef[] = [];
   private readonly templates = new Map<string, Template>();
@@ -117,7 +239,7 @@ export class StingLayer {
   private readonly prefix = `autovj-sting-${layerSerial++}-`;
   private filterSerial = 0;
   private shownActive = -1;
-
+  private unit = 720;
   constructor(private readonly host: HTMLElement) {
     const holder = document.createElementNS(SVG_NS, 'svg');
     holder.setAttribute('width', '0');
@@ -151,7 +273,11 @@ export class StingLayer {
       keep.add(def.id);
       const cached = this.templates.get(def.id);
       if (cached && cached.svg === def.svg) continue;
-      this.templates.set(def.id, { svg: def.svg, node: def.svg ? svgElementFrom(def.svg) : null });
+      this.templates.set(def.id, {
+        svg: def.svg,
+        node: def.svg ? svgElementFrom(def.svg) : null,
+        pureCurrentColor: isPureCurrentColor(def.svg),
+      });
     }
     for (const id of [...this.templates.keys()]) if (!keep.has(id)) this.templates.delete(id);
     for (const a of this.active) {
@@ -174,8 +300,9 @@ export class StingLayer {
 
   /** A section event from `ShowState.onSting`: pick a sting bound to it, if any. */
   onEvent(event: StingEvent): void {
-    const def = this.picker.pick(this.stings, event.trigger, event.at);
+    const def = this.picker.pick(this.stings, event.trigger, event.at, event.world);
     if (!def) return;
+    if (this.pending.length >= 16) this.pending.shift();
     this.pending.push({ id: def.id, at: event.at, period: event.period, meter: event.meter, trigger: event.trigger });
   }
 
@@ -221,8 +348,12 @@ export class StingLayer {
     const hasGrid = f.bpm > 0;
     const mirror = f.strobe * (1 - f.blackout) * (1 - FLASH_WASH * (f.flashBorder ? 0 : Math.min(1, f.flash)));
     let finished = false;
+    const following = f.dropConf >= FOLLOW_CONF && f.dropIn < NO_DROP_BEATS;
+    const side = Math.floor(f.beatTime) % 2 === 0 ? 1 : -1;
     for (const a of this.active) {
-      const beats = a.clock.advance(f.now, f.beatTime, hasGrid);
+      const before = a.clock.value;
+      let beats = a.clock.advance(f.now, f.beatTime, hasGrid);
+      if (a.dropBeat !== null && following && a.killedAt === null) beats = a.clock.steer(a.dropBeat - f.dropIn, before);
       let fade = 1;
       if (a.killedAt !== null) fade = 1 - (beats - a.killedAt) / KILL_BEATS;
       if (beats >= a.beats || fade <= 0) {
@@ -239,9 +370,11 @@ export class StingLayer {
         a.slot.style.opacity = opacity.toFixed(3);
       }
       const pulse = 1 + a.def.react * 0.18 * f.kickPulse;
-      if (Math.abs(pulse - a.pulse) > 0.002) {
+      const turn = a.jolt ? side * SNARE_TURN * a.def.react * Math.min(1, f.snare) : 0;
+      if (Math.abs(pulse - a.pulse) > 0.002 || Math.abs(turn - a.turn) > 0.05) {
         a.pulse = pulse;
-        a.slot.style.transform = `translate(-50%, -50%) scale(${pulse.toFixed(3)})`;
+        a.turn = turn;
+        a.slot.style.transform = `translate(-50%, -50%) scale(${(pulse / a.oversample).toFixed(4)}) rotate(${turn.toFixed(2)}deg)`;
       }
       this.colour(a, f.palette);
     }
@@ -253,7 +386,10 @@ export class StingLayer {
 
   private measure(width: number, height: number): void {
     const unit = Math.max(1, Math.min(width, height));
+    if (Math.abs(unit - this.unit) < 0.5 && this.host.style.getPropertyValue('--sting-u')) return;
+    this.unit = unit;
     this.host.style.setProperty('--sting-u', `${unit.toFixed(1)}px`);
+    for (const a of this.active) this.restyle(a, a.def);
   }
 
   private setActiveCount(n: number): void {
@@ -276,31 +412,44 @@ export class StingLayer {
   }
 
   private start(def: StingDef, p: Pending, f: FrameState): void {
+    // A count-in already running follows the forecast down to this drop.
+    if (p.trigger === 'predrop' && this.active.some((a) => a.trigger === 'countin' && a.killedAt === null)) return;
+    const countdown = def.preset === 'countdown';
+    const text = !countdown && def.text.length > 0;
     const template = this.templates.get(def.id);
-    const svg = def.preset === 'countdown' ? null : (template?.node?.cloneNode(true) as SVGSVGElement | undefined) ?? null;
-    if (def.preset !== 'countdown' && !svg) return;
+    const svg = countdown || text ? null : (template?.node?.cloneNode(true) as SVGSVGElement | undefined) ?? null;
+    if (!countdown && !text && !svg) return;
 
     const shapes: SVGElement[] = [];
-    if (svg && def.preset === 'draw-on') {
+    if (svg && (def.preset === 'draw-on' || def.preset === 'progress')) {
       for (const el of Array.from(svg.querySelectorAll<SVGElement>(SHAPE_SELECTOR))) {
         if (!el.closest('defs,clipPath,mask,symbol')) shapes.push(el);
       }
+      // A progress bar is the mark's last shape; the rest of it stays as drawn.
+      if (def.preset === 'progress') shapes.splice(0, Math.max(0, shapes.length - 1));
     }
-    const parts = svg && def.preset === 'pop-in' ? partsOf(svg) : [];
-    const plan = planSting(def.preset, def.durBeats, {
-      meter: p.meter,
-      shapes: shapes.length,
-      barCountdown: p.trigger === 'predrop',
-      parts: parts.length,
-    });
+    const parts = svg && (def.preset === 'pop-in' || def.preset === 'widen' || def.preset === 'deflate' || def.preset === 'streak') ? partsOf(svg) : [];
+    const planFor = (words?: WordInfo[]) =>
+      planSting(def.preset, def.durBeats, {
+        meter: p.meter,
+        shapes: shapes.length,
+        barCountdown: p.trigger === 'predrop',
+        countIn: p.trigger === 'countin',
+        parts: parts.length,
+        words,
+      });
+    // Length and numerals do not depend on the layout; a text plan is redone once it is measured.
+    let plan = planFor();
     const clock = new StingClock(f.now, p.at, p.period > 0 ? p.period : f.period, f.beatTime);
     // Delivered so late that it would already be over (a stalled tab).
     if (clock.value >= plan.beats) return;
 
-    // A drop clears the stage; a sting that fires again restarts; the oldest
-    // makes room when the stage is full.
+    // A drop clears the stage; a sting that fires again restarts; stings occupying
+    // the same screen zone (such as two center marks) mutually exclude each other.
     for (const a of this.active) {
-      if (a.def.id === def.id || p.trigger === 'drop') this.kill(a);
+      if (a.def.id === def.id || p.trigger === 'drop' || Math.hypot(a.def.x - def.x, a.def.y - def.y) < 0.18) {
+        this.kill(a);
+      }
     }
     const running = this.active.filter((a) => a.killedAt === null);
     for (let i = 0; i <= running.length - STING_LIMITS.active; i++) this.kill(running[i]);
@@ -309,14 +458,18 @@ export class StingLayer {
     slot.className = 'sting';
     slot.dataset.sting = def.id;
     slot.style.cssText =
-      'position:absolute;pointer-events:none;will-change:transform,opacity;' +
+      'position:absolute;pointer-events:none;' +
       'transform:translate(-50%, -50%) scale(1);opacity:0;line-height:1;';
     const root = document.createElement('div');
-    root.style.cssText = 'position:absolute;inset:0;will-change:transform,opacity;transform-origin:50% 50%;';
+    root.style.cssText = 'position:absolute;inset:0;transform-origin:50% 50%;';
     slot.appendChild(root);
 
     const numerals: HTMLElement[] = [];
-    if (svg) {
+    let textParts: TextParts | null = null;
+    if (text) {
+      const letters = Array.from(def.text.replace(/\s+/g, '')).length;
+      textParts = buildText(root, def, def.preset === 'type-on' && letters <= STING_LIMITS.letters);
+    } else if (svg) {
       svg.setAttribute('width', '100%');
       svg.setAttribute('height', '100%');
       svg.style.cssText = 'display:block;overflow:visible;color:#fff;';
@@ -327,8 +480,9 @@ export class StingLayer {
         numeral.textContent = text;
         numeral.style.cssText =
           'position:absolute;inset:0;display:flex;align-items:center;justify-content:center;opacity:0;' +
-          'will-change:transform,opacity;color:#fff;font:800 0.8em/1 system-ui,-apple-system,"Segoe UI",sans-serif;' +
-          'font-variant-numeric:tabular-nums;';
+          `color:#fff;font-family:${FONT[def.font]};font-weight:${FONT_WEIGHT[def.font]};` +
+          `font-size:0.8em;line-height:1;font-variant-numeric:tabular-nums;` +
+          `text-rendering:geometricPrecision;-webkit-font-smoothing:antialiased;${lookCss(def.look)}`;
         root.appendChild(numeral);
         numerals.push(numeral);
       }
@@ -338,7 +492,9 @@ export class StingLayer {
       const box = svg!.viewBox.baseVal;
       const width = Math.max(box?.width ?? 100, box?.height ?? 100) / 120;
       for (const shape of shapes) {
-        if (!hasStroke(shape, svg!)) {
+        const state = strokeState(shape, svg!);
+        if (state === 'none') continue;
+        if (state === 'absent') {
           shape.style.stroke = 'currentColor';
           shape.style.strokeWidth = String(width);
         }
@@ -349,10 +505,16 @@ export class StingLayer {
       }
     }
 
+    const nativeTint = svg
+      ? template?.pureCurrentColor === true
+      : def.look === 'plain' || def.look === 'whisper';
     const a: Active = {
       def,
       trigger: p.trigger,
       slot,
+      tintTarget: svg ?? root,
+      nativeTint,
+      oversample: oversampleFor(def, this.unit),
       anims: [],
       clock,
       beats: plan.beats,
@@ -363,9 +525,16 @@ export class StingLayer {
       pulse: 1,
       colourKey: -1,
       killedAt: null,
+      dropBeat: plan.dropBeat ?? null,
+      jolt: text && KINETIC_PRESETS.includes(def.preset) && def.preset !== 'breathe',
+      turn: 0,
     };
     this.restyle(a, def);
     this.host.appendChild(slot);
+    if (textParts) {
+      const spacing = def.preset === 'breathe' ? BREATHE_SPACING : null;
+      plan = planFor(fitText(slot, root, textParts, spacing, def.look === 'whisper' ? WHISPER_EM : 0.9));
+    }
 
     const timing: KeyframeAnimationOptions = { duration: plan.beats * MS_PER_BEAT, fill: 'both', easing: 'linear' };
     for (const track of plan.tracks) {
@@ -376,8 +545,15 @@ export class StingLayer {
             ? shapes[track.index ?? 0]
             : track.target === 'part'
               ? parts[track.index ?? 0]
-              : numerals[track.index ?? 0];
+              : track.target === 'word'
+                ? textParts?.words[track.index ?? 0]
+                : track.target === 'letter'
+                  ? textParts?.letters[track.index ?? 0]
+                  : numerals[track.index ?? 0];
       if (!target) continue;
+      if (track.target === 'part' && track.origin && target instanceof SVGElement) {
+        target.style.transformOrigin = track.origin;
+      }
       try {
         const anim = target.animate(toWaapi(track, plan.beats) as Keyframe[], timing);
         anim.pause();
@@ -394,13 +570,15 @@ export class StingLayer {
   /** Static look of a slot: position, size, blend. Colour and glow follow in `colour()`. */
   private restyle(a: Active, def: StingDef): void {
     a.def = def;
+    a.oversample = oversampleFor(def, this.unit);
     const s = a.slot.style;
     s.left = `${(def.x * 100).toFixed(2)}%`;
     s.top = `${(def.y * 100).toFixed(2)}%`;
-    const size = `calc(var(--sting-u) * ${def.scale.toFixed(3)})`;
+    const size = `calc(var(--sting-u) * ${(def.scale * a.oversample).toFixed(3)})`;
     s.width = size;
     s.height = size;
     s.fontSize = size;
+    s.transform = `translate(-50%, -50%) scale(${(a.pulse / a.oversample).toFixed(4)}) rotate(${a.turn.toFixed(2)}deg)`;
     s.mixBlendMode = def.blend;
     a.colourKey = -1;
   }
@@ -413,34 +591,44 @@ export class StingLayer {
     if (key === a.colourKey) return;
     a.colourKey = key;
     const parts: string[] = [];
-    if (def.colour === 'tint') {
-      if (!a.filter) {
-        const filter = document.createElementNS(SVG_NS, 'filter');
-        filter.setAttribute('id', a.filterId);
-        filter.setAttribute('x', '-50%');
-        filter.setAttribute('y', '-50%');
-        filter.setAttribute('width', '200%');
-        filter.setAttribute('height', '200%');
-        filter.setAttribute('color-interpolation-filters', 'sRGB');
-        const matrix = document.createElementNS(SVG_NS, 'feColorMatrix');
-        matrix.setAttribute('type', 'matrix');
-        filter.appendChild(matrix);
-        this.defs.appendChild(filter);
-        a.filter = filter;
-        a.matrix = matrix;
+    if (def.colour === 'tint' && a.nativeTint) {
+      a.tintTarget.style.color = `rgb(${r} ${g} ${b})`;
+      if (a.filter) {
+        a.filter.remove();
+        a.filter = null;
+        a.matrix = null;
       }
-      // Flat recolour: every pixel takes the tint, the mark's alpha is kept.
-      const v = (c: number) => (c / 255).toFixed(3);
-      a.matrix!.setAttribute('values', `0 0 0 0 ${v(r)} 0 0 0 0 ${v(g)} 0 0 0 0 ${v(b)} 0 0 0 1 0`);
-      parts.push(`url(#${a.filterId})`);
-    } else if (a.filter) {
-      a.filter.remove();
-      a.filter = null;
-      a.matrix = null;
+    } else {
+      if (a.nativeTint) a.tintTarget.style.color = '#fff';
+      if (def.colour === 'tint') {
+        if (!a.filter) {
+          const filter = document.createElementNS(SVG_NS, 'filter');
+          filter.setAttribute('id', a.filterId);
+          filter.setAttribute('x', '-50%');
+          filter.setAttribute('y', '-50%');
+          filter.setAttribute('width', '200%');
+          filter.setAttribute('height', '200%');
+          filter.setAttribute('color-interpolation-filters', 'sRGB');
+          const matrix = document.createElementNS(SVG_NS, 'feColorMatrix');
+          matrix.setAttribute('type', 'matrix');
+          filter.appendChild(matrix);
+          this.defs.appendChild(filter);
+          a.filter = filter;
+          a.matrix = matrix;
+        }
+        // Flat recolour: every pixel takes the tint, the mark's alpha is kept.
+        const v = (c: number) => (c / 255).toFixed(3);
+        a.matrix!.setAttribute('values', `0 0 0 0 ${v(r)} 0 0 0 0 ${v(g)} 0 0 0 0 ${v(b)} 0 0 0 1 0`);
+        parts.push(`url(#${a.filterId})`);
+      } else if (a.filter) {
+        a.filter.remove();
+        a.filter = null;
+        a.matrix = null;
+      }
     }
     if (def.glow > 0.01) {
       const alpha = (0.35 + 0.6 * def.glow).toFixed(2);
-      const radius = (0.012 + 0.05 * def.glow) * def.scale;
+      const radius = (0.012 + 0.05 * def.glow) * def.scale * a.oversample;
       parts.push(`drop-shadow(0 0 calc(var(--sting-u) * ${radius.toFixed(4)}) rgb(${r} ${g} ${b} / ${alpha}))`);
     }
     a.slot.style.filter = parts.length > 0 ? parts.join(' ') : 'none';

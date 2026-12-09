@@ -11,10 +11,15 @@
  * check: the true offset lies within half a round trip of a sample, and when
  * the timeOrigin offset falls outside the best sample's bound, that sample is
  * used instead.
+ *
+ * A frame drawn now reaches the screen about one refresh later (42 ms on a
+ * 24 Hz projector), so the show is evaluated that far ahead; the Visual offset
+ * covers the rest (display processing, audio path). With a frame-rate cap the
+ * loop still wakes on every refresh and draws only when the next frame is due.
  */
 
 import { ChannelBus } from '../control/bus';
-import type { ChannelMessage } from '../control/bus';
+import type { ChannelMessage, OutputSettings } from '../control/bus';
 import { RenderScaleController, Renderer, ShowState } from '@autovj/visuals';
 import type { SceneSpec } from '@autovj/visuals';
 import { StingLayer } from '../stings/layer';
@@ -27,6 +32,10 @@ const hint = document.getElementById('hint') as HTMLDivElement;
 
 /** Slack on top of half a round trip before the timeOrigin offset is distrusted (ms). */
 const CLOCK_SLACK_MS = 2;
+/** A capped frame is drawn on the refresh that comes within this of its due time (ms). */
+const CAP_SLACK_MS = 4;
+/** Refresh ticks the display interval is measured over. */
+const TICK_WINDOW = 60;
 
 const bus = new ChannelBus();
 /** Control-page performance.now() minus this page's, in ms. */
@@ -36,7 +45,22 @@ let bestSample: { rtt: number; offset: number } | null = null;
 let scenes: SceneSpec[] = [];
 let renderScale = 1;
 let renderAuto = true;
+let fpsCap = 0;
+/** When the next capped frame is due (performance.now ms). */
+let capDueAt = 0;
+let lastTickAt = 0;
+const tickDts: number[] = [];
+/** Scratch for the percentile sort: reused so the frame loop allocates nothing. */
+const tickScratch: number[] = [];
+/** The display's refresh interval: the short ticks of recent history, ms. */
+let displayMs = 1000 / 60;
 let lastFrameAt = 0;
+/** Viewport the renderer was last sized to; the loop only resizes on change. */
+let viewW = 0;
+let viewH = 0;
+let viewDpr = 0;
+/** How far ahead of now the frame being drawn is shown: one display refresh, ms. */
+let presentLeadMs = 0;
 let lastGridAt = Number.NEGATIVE_INFINITY;
 let snapshotSeen = false;
 let fpsFrames = 0;
@@ -45,7 +69,7 @@ let helloAt = 0;
 let pingAt = 0;
 const startedAt = performance.now();
 
-const state = new ShowState(() => (performance.now() + offsetMs) / 1000);
+const state = new ShowState(() => (performance.now() + offsetMs + presentLeadMs) / 1000);
 const renderer = new Renderer(canvas);
 const scaler = new RenderScaleController();
 const stings = new StingLayer(overlay);
@@ -77,10 +101,26 @@ function setScenes(next: SceneSpec[]): void {
   renderer.prepare(next);
 }
 
+/** Merge a source-free patch (toggle, slider reset) into the scene list. */
+function patchScenes(patch: Array<Pick<SceneSpec, 'id' | 'enabled' | 'params'>>): void {
+  const byId = new Map(patch.map((p) => [p.id, p]));
+  const next: SceneSpec[] = [];
+  for (const scene of scenes) {
+    const p = byId.get(scene.id);
+    next.push(p ? { ...scene, enabled: p.enabled, params: p.params } : scene);
+  }
+  setScenes(next);
+}
+
+function applyOutputSettings(s: OutputSettings): void {
+  renderScale = s.renderScale;
+  renderAuto = s.renderAuto !== false;
+  fpsCap = typeof s.fpsCap === 'number' && s.fpsCap > 0 && Number.isFinite(s.fpsCap) ? s.fpsCap : 0;
+}
+
 function applySnapshot(msg: Extract<ChannelMessage, { t: 'snapshot' }>): void {
   controlOrigin(msg.timeOrigin);
-  renderScale = msg.settings.renderScale;
-  renderAuto = msg.settings.renderAuto !== false;
+  applyOutputSettings(msg.settings);
   setScenes(msg.scenes);
   state.onSettings(msg.settings);
   if (msg.grid) {
@@ -124,6 +164,9 @@ bus.onMessage((msg) => {
     case 'scenes':
       setScenes(msg.scenes);
       break;
+    case 'scenePatch':
+      if (Array.isArray(msg.scenes)) patchScenes(msg.scenes);
+      break;
     case 'sceneParam': {
       // Keep this window's copy of the default in step, so the next cut to
       // the scene starts from the slider too.
@@ -133,8 +176,7 @@ bus.onMessage((msg) => {
       break;
     }
     case 'settings':
-      renderScale = msg.renderScale;
-      renderAuto = msg.renderAuto !== false;
+      applyOutputSettings(msg);
       state.onSettings(msg);
       break;
     case 'stings':
@@ -158,13 +200,24 @@ bus.onMessage((msg) => {
   }
 });
 
+let hintGone = false;
+function hideHint(): void {
+  if (hintGone) return;
+  hintGone = true;
+  hint.classList.add('gone');
+}
+window.setTimeout(hideHint, 6000);
+
 bus.post({ t: 'ready' });
 bus.post({ t: 'hello' });
-window.addEventListener('pagehide', () => bus.post({ t: 'bye' }));
+window.addEventListener('pagehide', () => {
+  bus.post({ t: 'bye' });
+  renderer.dispose(true);
+});
 
 // The stage, not the canvas: the sting overlay has to come along.
 stage.addEventListener('click', () => {
-  hint.classList.add('gone');
+  hideHint();
   if (!document.fullscreenElement) void stage.requestFullscreen().catch(() => undefined);
 });
 
@@ -173,15 +226,52 @@ if (!renderer.ok) {
   idle.classList.add('visible');
 }
 
+function measureTick(now: number): void {
+  const dt = lastTickAt > 0 ? now - lastTickAt : 0;
+  lastTickAt = now;
+  if (!(dt > 0) || dt > 250) return;
+  tickDts.push(dt);
+  if (tickDts.length > TICK_WINDOW) tickDts.shift();
+  if (tickDts.length < 10) return;
+  tickScratch.length = tickDts.length;
+  for (let i = 0; i < tickDts.length; i++) tickScratch[i] = tickDts[i];
+  tickScratch.sort((a, b) => a - b);
+  displayMs = Math.min(50, Math.max(4, tickScratch[Math.floor(tickScratch.length * 0.1)]));
+}
+
+/** Whether a capped frame is due on this refresh; keeps an even cadence (3:2 for 24 on 60 Hz). */
+function capAllows(now: number): boolean {
+  if (fpsCap <= 0) return true;
+  const interval = 1000 / fpsCap;
+  if (now < capDueAt - CAP_SLACK_MS) return false;
+  capDueAt = now - capDueAt > interval ? now + interval : capDueAt + interval;
+  return true;
+}
+
 function loop(): void {
   const now = performance.now();
+  measureTick(now);
+  if (!capAllows(now)) {
+    requestAnimationFrame(loop);
+    return;
+  }
   const dt = lastFrameAt > 0 ? now - lastFrameAt : 0;
   lastFrameAt = now;
-  renderer.resize(window.innerWidth, window.innerHeight, window.devicePixelRatio || 1);
+  const w = window.innerWidth;
+  const h = window.innerHeight;
+  const dpr = window.devicePixelRatio || 1;
+  if (w !== viewW || h !== viewH || dpr !== viewDpr) {
+    viewW = w;
+    viewH = h;
+    viewDpr = dpr;
+    renderer.resize(w, h, dpr);
+  }
+  presentLeadMs = displayMs;
   const frame = state.frame();
-  scaler.configure(renderScale, renderAuto);
+  scaler.configure(renderScale, renderAuto, fpsCap > 0 ? 1000 / fpsCap : 0);
   renderer.setSceneScale(scaler.update({ dtMs: dt, gpu: renderer.takeGpuTiming(), busy: frame.slotB !== null }, now));
   stings.update(frame);
+  if (stings.activeCount > 0) hideHint();
   renderer.render(frame, scenes);
   if (renderer.ok) idle.classList.toggle('visible', now - lastGridAt > 5000);
   fpsFrames++;
@@ -193,6 +283,7 @@ function loop(): void {
       failed: renderer.failedScenes,
       scale: scaler.scale,
       gpuTimed: renderer.gpuTimed,
+      refreshHz: Math.round(1000 / displayMs),
     });
     fpsFrames = 0;
     fpsSince = now;

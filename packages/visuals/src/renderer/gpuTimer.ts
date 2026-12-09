@@ -77,10 +77,6 @@ export class GpuTimer {
   private collect(): void {
     const gl = this.gl;
     if (!this.ext) return;
-    if (this.pending.length > 0 && gl.getParameter(this.ext.GPU_DISJOINT_EXT)) {
-      for (const p of this.pending.splice(0)) this.free.push(p.scaled, p.fixed);
-      return;
-    }
     while (this.pending.length > 0) {
       const p = this.pending[0];
       if (!gl.getQueryParameter(p.fixed, gl.QUERY_RESULT_AVAILABLE)) break;
@@ -90,6 +86,30 @@ export class GpuTimer {
       this.latest = { scaledMs: scaled / 1e6, fixedMs: fixed / 1e6, scale: p.scale };
       this.free.push(p.scaled, p.fixed);
     }
+    // A disjoint period voids every result read above and everything still in
+    // flight; check it only after the reads so a stale result cannot slip out.
+    if (gl.getParameter(this.ext.GPU_DISJOINT_EXT)) {
+      this.latest = null;
+      for (const p of this.pending.splice(0)) this.free.push(p.scaled, p.fixed);
+    }
+  }
+
+  /** Delete every query and drop the measurements; the timer stays usable. */
+  dispose(): void {
+    const gl = this.gl;
+    for (const q of this.free) gl.deleteQuery(q);
+    this.free.length = 0;
+    for (const p of this.pending.splice(0)) {
+      gl.deleteQuery(p.scaled);
+      gl.deleteQuery(p.fixed);
+    }
+    if (this.frame) {
+      gl.deleteQuery(this.frame.scaled);
+      gl.deleteQuery(this.frame.fixed);
+      this.frame = null;
+    }
+    this.phase = 0;
+    this.latest = null;
   }
 
   private query(): WebGLQuery {

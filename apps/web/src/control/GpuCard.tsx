@@ -7,7 +7,7 @@ import { Row, Toggle } from './widgets';
 
 const MODELS: { id: BeatModelName; label: string; hint: string }[] = [
   { id: 'zero', label: 'Zero', hint: 'small, announces beats ~40 ms early (default)' },
-  { id: 'live', label: 'Live', hint: 'small, 10 s context; announces beats on time' },
+  { id: 'live', label: 'Live', hint: 'small, 10 s context; reports beats ~26 ms after they sound' },
   { id: 'large', label: 'Large', hint: '4x wider, most accurate; needs a GPU and `pnpm model:export --variant large`' },
 ];
 

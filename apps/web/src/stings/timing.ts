@@ -54,6 +54,19 @@ export class StingClock {
     return this.beats;
   }
 
+  /**
+   * Pull the count towards `target` after an `advance` that moved it from
+   * `from`: it may hold still (the drop moved later) or run at most twice as
+   * fast (earlier), so the animation never runs backwards and never jumps.
+   * A target more than `reach` beats away is another drop and is ignored.
+   */
+  steer(target: number, from: number, reach = 2): number {
+    if (!Number.isFinite(target) || Math.abs(target - this.beats) > reach) return this.beats;
+    const step = Math.max(0, this.beats - from);
+    this.beats = Math.min(from + 2 * step, Math.max(from, target));
+    return this.beats;
+  }
+
   get value(): number {
     return this.beats;
   }
@@ -116,13 +129,15 @@ export type StingCounts = Partial<Record<StingTrigger, number>>;
 export class StingPicker {
   counts: StingCounts = {};
 
-  pick(stings: readonly StingDef[], trigger: StingTrigger, at: number): StingDef | null {
+  /** `world`: the Duality side of the event; stings of the other side are skipped. */
+  pick(stings: readonly StingDef[], trigger: StingTrigger, at: number, world?: 'light' | 'dark'): StingDef | null {
     const n = this.counts[trigger] ?? 0;
     this.counts[trigger] = n + 1;
     const eligible = stings.filter(
       (s) =>
         s.enabled &&
         s.triggers.includes(trigger) &&
+        (!world || s.world === 'any' || s.world === world) &&
         n % Math.max(1, s.every) === 0 &&
         (s.probability >= 1 || hashUnit(at, s.id) < s.probability),
     );
