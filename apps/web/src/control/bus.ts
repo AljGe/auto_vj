@@ -1,4 +1,4 @@
-import type { CueMsg, EnvMsg, GridMsg, ModMsg } from '@autovj/core';
+import type { CueMsg, EnvMsg, GridMsg, ModMsg, Palette } from '@autovj/core';
 import type { SceneSpec, VisualRestore } from '@autovj/visuals';
 import type { StingCounts } from '../stings/timing';
 import type { StingDef } from '../stings/types';
@@ -20,6 +20,8 @@ export type ChannelMessage =
   | (GridMsg & { t: 'grid' })
   | (EnvMsg & { t: 'env' })
   | (ModMsg & { t: 'mod' })
+  /** Four palette stops sampled from the output's last rendered frame. */
+  | { t: 'colors'; palette: Palette[] }
   | (CueMsg & { t: 'cue' })
   | { t: 'scenes'; scenes: SceneSpec[] }
   /**

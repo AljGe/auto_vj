@@ -179,16 +179,63 @@ pnpm bridge --wled 192.168.1.141
 The bridge reads the LED count and realtime UDP port from the device's `/json/info` at
 startup; `--wled-leds` and `--wled-udp` override them when the device is unreachable or
 behind a non-default HTTP port (`--wled host:8080`). The bar follows the scenes: the
-director's four palette stops become the wash, chase and kick colours, crossfaded over
-one bar; the scene's style set picks the motion (warehouse bars, light-lab waves,
+output window samples the rendered frame's colours into four stops (dark, base, bright,
+accent) every 500 ms and sends them to the bridge, so the bar matches what is on screen;
+the director's palette is the fallback when the output window is closed or has not
+sampled yet. The stops become the wash, chase and kick colours, crossfaded over one bar;
+the scene's style set picks the motion (warehouse bars, light-lab waves,
 extinct sparkles, inner-landscape orbits, fossil-record confetti, a stable family for
 imported scenes); and each cut's transition effect leaves a short marker (a wipe, a
 glitch flicker or a flash). On top of that it keeps the beat chase, centre-out kick
 pulse, snare accents, downbeat flash, tension warming and the strobe, blackout, flash
-and sting cues. WLED's own brightness stays the master: set it on the device to the
-level you want. The device returns to its own effect two seconds after the last packet,
+and sting cues. The WLED card's Device brightness sets the device's master brightness
+through its JSON API; the Sync section's WLED dimmer scales the show on top of it, so
+set Device brightness to 100% to use the full range. The device returns to its own
+effect two seconds after the last packet,
 so stopping the bridge is safe. The device must be reachable from the bridge host on the
 realtime UDP port (21324 by default).
+
+### WLED over the web
+
+The browser cannot send UDP, so a hosted web app reaches WLED through the bridge,
+which must run on the same LAN as the bar. Open the app from the bridge
+(`http://<bridge-host>:8787`) or point the HUD's Bridge URL at it
+(`ws://<bridge-host>:8787/ws`). The WLED card in the HUD discovers devices on the
+bridge's private /24s and `wled.local`, connects one at a time, and remembers the
+target in `~/.config/autovj/bridge.json` (override with `AUTOVJ_CONFIG`). For a
+hosted page, start the bridge with `--allow-origin https://your.app` and a
+`--token`, and append `?token=...` to the Bridge URL; browsers treat
+`ws://localhost` as a secure context, so a local bridge works from an HTTPS page.
+A bridge on another machine needs `--host 0.0.0.0` and a token. The scan covers
+the bridge host's own private /24s; on a NATed host (WSL) enter the bar's address
+by hand, or connect once and rescan to include it.
+
+### GitHub Pages
+
+The app is a static build; host `apps/web/dist` on Pages. Set the base to the
+repository path so the models, ORT wasm and output window resolve under it:
+
+```sh
+AUTOVJ_BASE=/auto_vj/ pnpm build
+npx gh-pages -d apps/web/dist
+```
+
+Then run the bridge on the machine with the WLED bar:
+
+```sh
+pnpm bridge --wled 192.168.1.141 \
+  --allow-origin https://<user>.github.io --token <secret>
+```
+
+Open the Pages URL, set the HUD's Bridge URL to
+`ws://localhost:8787/ws?token=<secret>`, and connect. The WLED card discovers
+the bar or takes its address. Pages is HTTPS, so the browser only reaches the
+bridge through the `ws://localhost` secure-context exception; a phone or tablet
+cannot use the computer's localhost, so serve the app from the bridge
+(`http://<bridge-host>:8787`) or put the bridge behind TLS for those devices.
+The Pages build and the bridge-served build use different bases: keep the
+default build for `pnpm bridge`, or run the bridge as a relay with
+`--static /nonexistent` when only the Pages app is used.
 
 ## Scene shaders
 

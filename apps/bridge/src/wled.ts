@@ -5,6 +5,7 @@
  * brightness stays the master.
  */
 
+import { createSocket, type Socket } from 'node:dgram';
 import { MAX_LEAD_MS, parseBridgeMessage, type BridgeMessage } from './messages.js';
 
 export type DirectorState = 'AMBIENT' | 'GROOVE' | 'BUILDUP' | 'DROP' | 'COOLDOWN' | 'PEAK';
@@ -44,6 +45,8 @@ export interface WledState {
   paletteTo: Rgb[];
   paletteStartMs: number;
   paletteDurMs: number;
+  /** Wall time the last sampled scene palette arrived; null when none has. */
+  colorsAt: number | null;
   /** Visual modulators from the director, 1 = neutral. */
   zoom: number;
   contrast: number;
@@ -84,6 +87,7 @@ export function initialWledState(): WledState {
     paletteTo: defaultPalette(),
     paletteStartMs: 0,
     paletteDurMs: 0,
+    colorsAt: null,
     zoom: 1,
     contrast: 1,
     saturation: 1,
@@ -101,6 +105,8 @@ export const REALTIME_TIMEOUT_S = 2;
 const TAU = Math.PI * 2;
 /** Length of the cut marker on the bar. */
 const CUT_MS = 250;
+/** How long a sampled scene palette outranks the director palette, ms. */
+const COLORS_HOLD_MS = 2000;
 
 const clamp01 = (value: number): number => (value < 0 ? 0 : value > 1 ? 1 : value);
 const clamp255 = (value: number): number => (value < 0 ? 0 : value > 255 ? 255 : Math.round(value));
@@ -519,7 +525,8 @@ export class WledSink {
         if (isDirectorState(msg.state)) this.state.director = msg.state;
         this.state.tension = clamp01(num(msg.tension));
         const palette = parsePalette(msg.palette);
-        if (palette && paletteChanged(this.state.paletteTo, palette)) {
+        const colorsFresh = this.state.colorsAt !== null && nowMs - this.state.colorsAt <= COLORS_HOLD_MS;
+        if (palette && !colorsFresh && paletteChanged(this.state.paletteTo, palette)) {
           copyPalette(paletteAt(this.state, nowMs), this.state.paletteFrom);
           copyPalette(palette, this.state.paletteTo);
           this.state.paletteStartMs = nowMs;
@@ -529,6 +536,17 @@ export class WledSink {
         this.state.contrast = clamp(num(msg.contrast, 1), 0.2, 2);
         this.state.saturation = clamp(num(msg.saturation, 1), 0.2, 2);
         this.state.bloom = clamp(num(msg.bloom, 0.7), 0.1, 2);
+        break;
+      }
+      case 'colors': {
+        const palette = parsePalette(msg.palette);
+        if (palette && paletteChanged(this.state.paletteTo, palette)) {
+          copyPalette(paletteAt(this.state, nowMs), this.state.paletteFrom);
+          copyPalette(palette, this.state.paletteTo);
+          this.state.paletteStartMs = nowMs;
+          this.state.paletteDurMs = Math.max(200, this.state.periodMs * this.state.meter);
+        }
+        this.state.colorsAt = nowMs;
         break;
       }
       case 'wled':
@@ -619,6 +637,117 @@ export class WledSink {
       else this.pending[kept++] = cue;
     }
     this.pending.length = kept;
+  }
+}
+
+/** A WLED device the bridge renders to. */
+export interface WledTarget {
+  /** Device address for the realtime UDP packets. */
+  host: string;
+  /** Device HTTP port for the JSON API (80 by default). */
+  httpPort?: number;
+  /** WLED realtime UDP port (`udpport`, 21324 by default). */
+  port: number;
+  /** LEDs to drive; the device ignores indices past its own count. */
+  leds: number;
+  /** Frames per second; WLED's own limit is about 43. */
+  fps?: number;
+}
+
+/**
+ * Owns the WLED socket and sink so the target can change at runtime without
+ * restarting the bridge. `setTarget(null)` stops the output.
+ */
+export class WledController {
+  private sink: WledSink | null = null;
+  private socket: Socket | null = null;
+  private target: WledTarget | null = null;
+  private sent = 0;
+  private readonly log: (message: string) => void;
+
+  constructor(log: (message: string) => void = () => {}) {
+    this.log = log;
+  }
+
+  get current(): WledTarget | null {
+    return this.target;
+  }
+
+  /** Packets sent since the current target was set. */
+  get packets(): number {
+    return this.sent;
+  }
+
+  setTarget(target: WledTarget | null): void {
+    this.close();
+    if (!target) return;
+    const socket = createSocket('udp4');
+    socket.on('error', (err) => this.log(`bridge: WLED socket error: ${err.message}`));
+    const sink = new WledSink({
+      leds: target.leds,
+      fps: target.fps,
+      send: (packet) => {
+        try {
+          socket.send(packet, target.port, target.host, (err) => {
+            if (err) this.log(`bridge: WLED send failed: ${err.message}`);
+          });
+          this.sent++;
+        } catch (err) {
+          this.log(`bridge: WLED send failed: ${err instanceof Error ? err.message : String(err)}`);
+        }
+      },
+      log: this.log,
+    });
+    sink.start();
+    this.socket = socket;
+    this.sink = sink;
+    this.target = target;
+    this.sent = 0;
+  }
+
+  handle(msg: BridgeMessage, nowMs: number): void {
+    this.sink?.handle(msg, nowMs);
+  }
+
+  /** Sets the device's master brightness (0..1) through its JSON API. */
+  async setDeviceBrightness(value: number): Promise<boolean> {
+    const target = this.target;
+    if (!target) return false;
+    try {
+      const response = await fetch(`http://${target.host}:${target.httpPort ?? 80}/json/state`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ bri: Math.round(clamp01(value) * 255) }),
+        signal: AbortSignal.timeout(1500),
+      });
+      return response.ok;
+    } catch {
+      return false;
+    }
+  }
+
+  /** Reads the device's master brightness (0..1), or null when unreachable. */
+  async deviceBrightness(): Promise<number | null> {
+    const target = this.target;
+    if (!target) return null;
+    try {
+      const response = await fetch(`http://${target.host}:${target.httpPort ?? 80}/json/state`, {
+        signal: AbortSignal.timeout(1500),
+      });
+      if (!response.ok) return null;
+      const state = (await response.json()) as { bri?: unknown };
+      return typeof state.bri === 'number' ? clamp01(state.bri / 255) : null;
+    } catch {
+      return null;
+    }
+  }
+
+  close(): void {
+    this.sink?.close();
+    this.socket?.close();
+    this.sink = null;
+    this.socket = null;
+    this.target = null;
   }
 }
 

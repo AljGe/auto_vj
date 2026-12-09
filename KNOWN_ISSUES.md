@@ -32,6 +32,11 @@ devices in Chromium.
   `live: true` with `lm: UDP` while packets arrive and reverts after the timeout. The
   palette crossfade, pattern families and cut markers are tuned by eye on that bar;
   other LED counts, RGBW strips and large DNRGB bars are unverified.
+- WLED scene-colour sampling reads the output window's framebuffer every 500 ms; verified
+  in headless Chromium on the fixtures, not on a real GPU/display. The 2 s fallback to the
+  director palette is a fixed hold, not a measured timeout.
+- WLED discovery was verified with an injected probe and against the saved target on a
+  NATed WSL host; the private-/24 scan itself was not exercised on a flat LAN.
 - The output/control clock fallback to ping/pong (only the `timeOrigin` path was seen).
 - The worker/page clock-origin correction was inferred from the spec, not measured.
 

@@ -1,5 +1,4 @@
 import { timingSafeEqual } from 'node:crypto';
-import { createSocket, type Socket } from 'node:dgram';
 import { createReadStream } from 'node:fs';
 import type { Stats } from 'node:fs';
 import { stat } from 'node:fs/promises';
@@ -13,7 +12,8 @@ import osc from 'osc';
 import { WebSocketServer, WebSocket } from 'ws';
 import { parseBridgeMessage, type BridgeMessage } from './messages.js';
 import { OscMap } from './oscMap.js';
-import { WledSink } from './wled.js';
+import { detectWled, WledController, type WledTarget } from './wled.js';
+import { discoverWled } from './discover.js';
 
 const MIME: Record<string, string> = {
   '.html': 'text/html; charset=utf-8',
@@ -49,6 +49,8 @@ const LOG_INTERVAL_MS = 5000;
 export interface WledOptions {
   /** Device address for the realtime UDP packets. */
   host: string;
+  /** Device HTTP port for the JSON API (80 by default). */
+  httpPort?: number;
   /** WLED realtime UDP port (`udpport`, 21324 by default). */
   port: number;
   /** LEDs to drive; the device ignores indices past its own count. */
@@ -70,6 +72,8 @@ export interface BridgeOptions {
   token?: string;
   /** When set, the show is also rendered to a WLED bar over UDP realtime. */
   wled?: WledOptions;
+  /** Called when the WLED target changes at runtime, so the caller can persist it. */
+  onWledChange?: (target: WledTarget | null) => void;
 }
 
 export interface Bridge {
@@ -220,32 +224,118 @@ export async function startBridge(options: BridgeOptions = {}): Promise<Bridge> 
     }
   };
   const oscMap = new OscMap({ send: sendOsc });
-  let wled: WledSink | null = null;
-  let wledSocket: Socket | null = null;
-  if (options.wled) {
-    const target = options.wled;
-    const socket = createSocket('udp4');
-    wledSocket = socket;
-    socket.on('error', (err) => log(`bridge: WLED socket error: ${err.message}`));
-    wled = new WledSink({
-      leds: target.leds,
-      fps: target.fps,
-      send: (packet) => {
-        try {
-          socket.send(packet, target.port, target.host, (err) => {
-            if (err) log(`bridge: WLED send failed: ${err.message}`);
-          });
-        } catch (err) {
-          log(`bridge: WLED send failed: ${err instanceof Error ? err.message : String(err)}`);
-        }
-      },
-      log,
-    });
-    wled.start();
-  }
+  const wled = new WledController(log);
+  if (options.wled) wled.setTarget(options.wled);
+
+  let origins = new Set<string>();
+
+  const json = (res: http.ServerResponse, status: number, body: unknown): void => {
+    res.statusCode = status;
+    res.setHeader('Content-Type', 'application/json; charset=utf-8');
+    res.setHeader('Cross-Origin-Resource-Policy', 'cross-origin');
+    res.end(JSON.stringify(body));
+  };
+
+  const readJson = async (req: http.IncomingMessage): Promise<Record<string, unknown>> => {
+    const chunks: Buffer[] = [];
+    let size = 0;
+    for await (const chunk of req) {
+      const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+      size += buf.length;
+      if (size > 4096) throw new Error('body too large');
+      chunks.push(buf);
+    }
+    const parsed: unknown = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+    if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
+      throw new Error('body must be an object');
+    }
+    return parsed as Record<string, unknown>;
+  };
+
+  const handleWledApi = async (
+    req: http.IncomingMessage,
+    res: http.ServerResponse,
+    url: URL,
+  ): Promise<void> => {
+    if (url.pathname === '/api/wled' && req.method === 'GET') {
+      const deviceBrightness = await wled.deviceBrightness();
+      return json(res, 200, { target: wled.current, packets: wled.packets, deviceBrightness });
+    }
+    if (url.pathname === '/api/wled' && req.method === 'POST') {
+      let body: Record<string, unknown>;
+      try {
+        body = await readJson(req);
+      } catch (err) {
+        return json(res, 400, { error: err instanceof Error ? err.message : 'bad body' });
+      }
+      const host = typeof body.host === 'string' ? body.host.trim() : '';
+      if (!host) return json(res, 400, { error: 'host required' });
+      const httpPort = typeof body.httpPort === 'number' && body.httpPort > 0 ? Math.floor(body.httpPort) : 80;
+      const detected = await detectWled(host, httpPort);
+      const leds =
+        typeof body.leds === 'number' && body.leds > 0 ? Math.floor(body.leds) : (detected?.leds ?? 30);
+      const port =
+        typeof body.udpPort === 'number' && body.udpPort > 0
+          ? Math.floor(body.udpPort)
+          : (detected?.udpPort ?? 21324);
+      const fps = typeof body.fps === 'number' && body.fps > 0 ? Math.floor(body.fps) : undefined;
+      const target: WledTarget = { host, httpPort, port, leds, ...(fps !== undefined ? { fps } : {}) };
+      wled.setTarget(target);
+      options.onWledChange?.(target);
+      return json(res, 200, { target, detected: detected !== null });
+    }
+    if (url.pathname === '/api/wled' && req.method === 'DELETE') {
+      wled.setTarget(null);
+      options.onWledChange?.(null);
+      return json(res, 200, { target: null });
+    }
+    if (url.pathname === '/api/wled/brightness' && req.method === 'POST') {
+      let body: Record<string, unknown>;
+      try {
+        body = await readJson(req);
+      } catch (err) {
+        return json(res, 400, { error: err instanceof Error ? err.message : 'bad body' });
+      }
+      const brightness = typeof body.brightness === 'number' ? body.brightness : NaN;
+      if (!Number.isFinite(brightness)) return json(res, 400, { error: 'brightness required' });
+      const value = Math.min(1, Math.max(0, brightness));
+      const ok = await wled.setDeviceBrightness(value);
+      return json(res, ok ? 200 : 502, { brightness: value, ok });
+    }
+    if (url.pathname === '/api/wled/discover' && req.method === 'GET') {
+      const devices = await discoverWled({ include: wled.current ? [wled.current.host] : [] });
+      return json(res, 200, { devices });
+    }
+    return json(res, 404, { error: 'not found' });
+  };
 
   const serve = async (req: http.IncomingMessage, res: http.ServerResponse): Promise<void> => {
     for (const [key, value] of Object.entries(CROSS_ORIGIN_HEADERS)) res.setHeader(key, value);
+    const origin = req.headers.origin;
+    if (origin && origins.has(normalizeOrigin(origin) ?? '')) {
+      res.setHeader('Access-Control-Allow-Origin', origin);
+      res.setHeader('Vary', 'Origin');
+      res.setHeader('Access-Control-Allow-Methods', 'GET, POST, DELETE, OPTIONS');
+      res.setHeader('Access-Control-Allow-Headers', 'Content-Type');
+    }
+    if (req.method === 'OPTIONS') {
+      res.statusCode = 204;
+      res.end();
+      return;
+    }
+    const pathname = (req.url ?? '/').split(/[?#]/, 1)[0];
+    if (pathname.startsWith('/api/wled')) {
+      let url: URL;
+      try {
+        url = new URL(req.url ?? '/', 'http://localhost');
+      } catch {
+        return json(res, 400, { error: 'bad request' });
+      }
+      if (token && !tokenMatches(token, url.searchParams.get('token'))) {
+        return json(res, 401, { error: 'unauthorized' });
+      }
+      return handleWledApi(req, res, url);
+    }
     const reply = (status: number, body: string): void => {
       res.statusCode = status;
       res.setHeader('Content-Type', 'text/plain; charset=utf-8');
@@ -364,7 +454,6 @@ export async function startBridge(options: BridgeOptions = {}): Promise<Bridge> 
     listening.resolve();
   });
   let port: number;
-  let origins: Set<string>;
   try {
     await listening.promise;
     port = (server.address() as AddressInfo).port;
@@ -372,8 +461,7 @@ export async function startBridge(options: BridgeOptions = {}): Promise<Bridge> 
   } catch (err) {
     udpReady = false;
     udp.close();
-    wled?.close();
-    wledSocket?.close();
+    wled.close();
     if (isListening) server.close();
     throw err;
   }
@@ -424,7 +512,7 @@ export async function startBridge(options: BridgeOptions = {}): Promise<Bridge> 
       const now = performance.now();
       try {
         oscMap.handle(msg, now);
-        wled?.handle(msg, now);
+        wled.handle(msg, now);
       } catch (err) {
         log(`bridge: message failed: ${err instanceof Error ? err.message : String(err)}`);
         return;
@@ -451,8 +539,7 @@ export async function startBridge(options: BridgeOptions = {}): Promise<Bridge> 
     async close() {
       clearInterval(phaseTimer);
       oscMap.close();
-      wled?.close();
-      wledSocket?.close();
+      wled.close();
       for (const client of wss.clients) client.terminate();
       const wssClosed = Promise.withResolvers<void>();
       wss.close(() => wssClosed.resolve());

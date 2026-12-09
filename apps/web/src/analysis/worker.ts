@@ -88,7 +88,7 @@ type Init = Extract<ControlToWorker, { type: 'init' }>;
 
 async function loadOrt(webgpu: boolean): Promise<Ort> {
   const ort = (webgpu ? await import('onnxruntime-web/webgpu') : await import('onnxruntime-web/wasm')) as unknown as Ort;
-  ort.env.wasm.wasmPaths = '/ort/';
+  ort.env.wasm.wasmPaths = `${import.meta.env.BASE_URL}ort/`;
   ort.env.wasm.numThreads = 1;
   return ort;
 }

@@ -9,6 +9,7 @@ import {
   encodeRealtime,
   initialWledState,
   renderBar,
+  WledController,
   WledSink,
   type Rgb,
   type WledState,
@@ -165,6 +166,35 @@ describe('WledSink', () => {
     expect(sink.state.bloom).toBeCloseTo(1.2, 5);
   });
 
+  it('takes the bar palette from sampled scene colours', () => {
+    const sink = new WledSink({ leds: 4, send: () => {}, now: () => 0 });
+    sink.handle({ t: 'colors', palette: RED }, 0);
+    expect(sink.state.paletteTo[2][0]).toBeCloseTo(1, 5);
+    const rgb = sink.frame(2000);
+    expect(rgb[0]).toBeGreaterThan(rgb[2]);
+  });
+
+  it('keeps the sampled palette over a director mod for the hold window', () => {
+    const sink = new WledSink({ leds: 4, send: () => {}, now: () => 0 });
+    sink.handle({ t: 'colors', palette: RED }, 0);
+    sink.handle(
+      { t: 'mod', state: 'PEAK', tension: 0, palette: BLUE, zoom: 1, contrast: 1, saturation: 1, bloom: 0.7 },
+      500,
+    );
+    expect(sink.state.paletteTo[2][0]).toBeCloseTo(1, 5);
+    expect(sink.state.paletteTo[2][2]).toBeCloseTo(0, 5);
+  });
+
+  it('falls back to the director palette once the samples stop', () => {
+    const sink = new WledSink({ leds: 4, send: () => {}, now: () => 0 });
+    sink.handle({ t: 'colors', palette: RED }, 0);
+    sink.handle(
+      { t: 'mod', state: 'PEAK', tension: 0, palette: BLUE, zoom: 1, contrast: 1, saturation: 1, bloom: 0.7 },
+      2500,
+    );
+    expect(sink.state.paletteTo[2][2]).toBeCloseTo(1, 5);
+  });
+
   it('switches the pattern and marks the cut on a cut cue', () => {
     const sink = new WledSink({ leds: 4, send: () => {}, now: () => 0 });
     sink.handle(
@@ -248,6 +278,50 @@ describe('WledSink', () => {
     const sink = new WledSink({ leds: 4, send: () => {}, now: () => 0 });
     expect(() => sink.onMessage('{"t":1}', 0)).toThrow();
     expect(() => sink.onMessage('[]', 0)).toThrow();
+  });
+});
+
+describe('WledController', () => {
+  it('starts and stops the sink with the target', () => {
+    const controller = new WledController();
+    expect(controller.current).toBeNull();
+    controller.setTarget({ host: '127.0.0.1', port: 21324, leds: 8 });
+    expect(controller.current).toEqual({ host: '127.0.0.1', port: 21324, leds: 8 });
+    controller.handle({ t: 'beat', leadMs: 0, bpm: 120, downbeat: true }, 0);
+    controller.close();
+    expect(controller.current).toBeNull();
+  });
+
+  it('sets and reads the device brightness through the JSON API', async () => {
+    const received: unknown[] = [];
+    const server = createServer((req, res) => {
+      if (req.method === 'POST' && req.url === '/json/state') {
+        let body = '';
+        req.on('data', (chunk) => (body += chunk));
+        req.on('end', () => {
+          received.push(JSON.parse(body));
+          res.setHeader('Content-Type', 'application/json');
+          res.end('{"bri":128}');
+        });
+        return;
+      }
+      res.setHeader('Content-Type', 'application/json');
+      res.end('{"bri":128}');
+    });
+    const listening = Promise.withResolvers<void>();
+    server.listen(0, '127.0.0.1', () => listening.resolve());
+    await listening.promise;
+    const httpPort = (server.address() as AddressInfo).port;
+    const controller = new WledController();
+    controller.setTarget({ host: '127.0.0.1', httpPort, port: 21324, leds: 8 });
+    try {
+      expect(await controller.setDeviceBrightness(0.5)).toBe(true);
+      expect(received).toEqual([{ bri: 128 }]);
+      expect(await controller.deviceBrightness()).toBeCloseTo(128 / 255, 5);
+    } finally {
+      controller.close();
+      server.close();
+    }
   });
 });
 

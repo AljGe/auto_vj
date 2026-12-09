@@ -77,6 +77,15 @@ export interface AppState {
   /** The sting the `S` hotkey fires. */
   selectedSting: string | null;
   bridge: { url: string; connected: boolean };
+  /** WLED target and discovery, from the bridge's HTTP API. */
+  wled: {
+    target: { host: string; leds: number } | null;
+    /** Device master brightness (0..1), read from WLED's JSON API. */
+    deviceBrightness: number | null;
+    devices: Array<{ host: string; name: string; leds: number; version: string }>;
+    scanning: boolean;
+    error: string | null;
+  };
   /** `scale`: scene resolution the output window renders at (null before it reports). */
   output: {
     open: boolean;
@@ -151,6 +160,7 @@ export const INITIAL_STATE: AppState = {
   stings: [],
   selectedSting: null,
   bridge: { url: 'ws://127.0.0.1:8787/ws', connected: false },
+  wled: { target: null, deviceBrightness: null, devices: [], scanning: false, error: null },
   output: { open: false, connected: false, fps: 0, webgl: true, scale: null, gpuTimed: false, refreshHz: null },
   midi: { enabled: false, inputs: [], outputs: [], inputId: null, outputId: null },
   hudHidden: false,

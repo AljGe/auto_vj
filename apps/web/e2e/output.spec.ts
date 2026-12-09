@@ -25,6 +25,10 @@ test('output window renders non-black, moving frames', async ({ page, context })
   // the renderer only paints on rAF, so let it settle for a beat
   await output.waitForTimeout(2000);
 
+  await expect
+    .poll(() => output.evaluate(() => document.body.dataset.colors ?? ''), { timeout: 10_000, intervals: [250] })
+    .not.toBe('');
+
   const first = await output.screenshot({ path: 'e2e-artifacts/output-1.png' });
   const image1 = decodePng(first);
   const stats = luminanceStats(image1);

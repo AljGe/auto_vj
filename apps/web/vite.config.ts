@@ -50,6 +50,8 @@ const crossOriginHeaders = {
 };
 
 export default defineConfig({
+  // GitHub Pages serves a project under /<repo>/; set AUTOVJ_BASE to match.
+  base: process.env.AUTOVJ_BASE ?? '/',
   plugins: [react(), ortWasm()],
   worker: { format: 'es' },
   build: {

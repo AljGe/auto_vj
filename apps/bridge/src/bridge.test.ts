@@ -619,6 +619,90 @@ describe('OscMap', () => {
   });
 });
 
+describe('WLED API', () => {
+  interface WledStatus {
+    target: { host: string; port: number; leds: number } | null;
+    packets: number;
+    deviceBrightness: number | null;
+  }
+
+  it('reports, sets and clears the target', async () => {
+    const bridge = await startBridge({ port: 0, staticDir: null });
+    const base = `http://127.0.0.1:${bridge.port}`;
+    try {
+      const initial = (await fetch(`${base}/api/wled`).then((r) => r.json())) as WledStatus;
+      expect(initial).toEqual({ target: null, packets: 0, deviceBrightness: null });
+
+      const set = (await fetch(`${base}/api/wled`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ host: '127.0.0.1', leds: 8, udpPort: 21324 }),
+      }).then((r) => r.json())) as WledStatus;
+      expect(set.target).toMatchObject({ host: '127.0.0.1', port: 21324, leds: 8 });
+
+      const status = (await fetch(`${base}/api/wled`).then((r) => r.json())) as WledStatus;
+      expect(status.target).toMatchObject({ host: '127.0.0.1', leds: 8 });
+
+      const cleared = (await fetch(`${base}/api/wled`, { method: 'DELETE' }).then((r) => r.json())) as WledStatus;
+      expect(cleared).toEqual({ target: null });
+    } finally {
+      await bridge.close();
+    }
+  }, 10_000);
+
+  it('requires the bridge token on the WLED API', async () => {
+    const bridge = await startBridge({ port: 0, staticDir: null, token: 'secret' });
+    const base = `http://127.0.0.1:${bridge.port}`;
+    try {
+      expect((await fetch(`${base}/api/wled`)).status).toBe(401);
+      expect((await fetch(`${base}/api/wled?token=secret`)).status).toBe(200);
+    } finally {
+      await bridge.close();
+    }
+  }, 10_000);
+
+  it('sets the device brightness through the JSON API', async () => {
+    const received: unknown[] = [];
+    const server = http.createServer((req, res) => {
+      if (req.method === 'POST' && req.url === '/json/state') {
+        let body = '';
+        req.on('data', (chunk) => (body += chunk));
+        req.on('end', () => {
+          received.push(JSON.parse(body));
+          res.setHeader('Content-Type', 'application/json');
+          res.end('{"bri":128}');
+        });
+        return;
+      }
+      res.setHeader('Content-Type', 'application/json');
+      res.end('{"bri":128}');
+    });
+    const listening = Promise.withResolvers<void>();
+    server.listen(0, '127.0.0.1', () => listening.resolve());
+    await listening.promise;
+    const httpPort = (server.address() as AddressInfo).port;
+    const bridge = await startBridge({ port: 0, staticDir: null });
+    const base = `http://127.0.0.1:${bridge.port}`;
+    try {
+      await fetch(`${base}/api/wled`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ host: '127.0.0.1', httpPort, leds: 8, udpPort: 21324 }),
+      });
+      const response = await fetch(`${base}/api/wled/brightness`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ brightness: 0.5 }),
+      });
+      expect(response.status).toBe(200);
+      expect(received).toEqual([{ bri: 128 }]);
+    } finally {
+      await bridge.close();
+      server.close();
+    }
+  }, 10_000);
+});
+
 describe('WLED output', () => {
   it('sends realtime packets for the show messages', async () => {
     const receiver = createSocket('udp4');

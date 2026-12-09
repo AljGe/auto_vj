@@ -20,8 +20,9 @@
 
 import { ChannelBus } from '../control/bus';
 import type { ChannelMessage, OutputSettings } from '../control/bus';
-import { RenderScaleController, Renderer, ShowState } from '@autovj/visuals';
+import { paletteDelta, RenderScaleController, Renderer, ShowState } from '@autovj/visuals';
 import type { SceneSpec } from '@autovj/visuals';
+import type { Palette } from '@autovj/core';
 import { StingLayer } from '../stings/layer';
 
 const stage = document.getElementById('stage') as HTMLDivElement;
@@ -36,6 +37,10 @@ const CLOCK_SLACK_MS = 2;
 const CAP_SLACK_MS = 4;
 /** Refresh ticks the display interval is measured over. */
 const TICK_WINDOW = 60;
+/** How often the bar's palette is resampled from the rendered frame, ms. */
+const SAMPLE_MS = 500;
+/** Smallest per-channel change worth sending to the bridge. */
+const SAMPLE_EPSILON = 0.02;
 
 const bus = new ChannelBus();
 /** Control-page performance.now() minus this page's, in ms. */
@@ -67,6 +72,8 @@ let fpsFrames = 0;
 let fpsSince = performance.now();
 let helloAt = 0;
 let pingAt = 0;
+let lastSampleAt = 0;
+let lastPalette: Palette[] | null = null;
 const startedAt = performance.now();
 
 const state = new ShowState(() => (performance.now() + offsetMs + presentLeadMs) / 1000);
@@ -273,6 +280,15 @@ function loop(): void {
   stings.update(frame);
   if (stings.activeCount > 0) hideHint();
   renderer.render(frame, scenes);
+  if (now - lastSampleAt >= SAMPLE_MS) {
+    lastSampleAt = now;
+    const palette = renderer.sampleColors();
+    if (palette && (!lastPalette || paletteDelta(palette, lastPalette) > SAMPLE_EPSILON)) {
+      lastPalette = palette;
+      bus.post({ t: 'colors', palette });
+      document.body.dataset.colors = palette.map((c) => c.map((v) => v.toFixed(2)).join(',')).join(';');
+    }
+  }
   if (renderer.ok) idle.classList.toggle('visible', now - lastGridAt > 5000);
   fpsFrames++;
   if (now - fpsSince >= 1000) {

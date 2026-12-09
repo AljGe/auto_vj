@@ -90,6 +90,8 @@ export class ControlEngine {
   private persistTimer: number | null = null;
   private settingsPushTimer: number | null = null;
   private previewSyncTimer: number | null = null;
+  private wledBrightnessTimer: number | null = null;
+  private wledBrightnessValue = 1;
   /** Latest value per `${id}:${index}` waiting for the channel. */
   private readonly sceneParamTimers = new Map<string, number>();
   private readonly sceneParamPending = new Map<string, { id: string; index: number; value: number }>();
@@ -162,16 +164,17 @@ export class ControlEngine {
     this.store.set({
       analysis: { requestedModel: MODEL_FILES[settings.beatModel], requestedGpu: settings.gpuMode === 'dedicated' },
     });
+    const base = import.meta.env.BASE_URL;
     this.worker.postMessage(
       {
         type: 'init',
         port,
-        modelUrl: `/models/${MODEL_FILES[settings.beatModel]}.onnx`,
-        manifestUrl: `/models/${MODEL_FILES[settings.beatModel]}.json`,
-        fallbackModelUrl: `/models/${MODEL_FILES.zero}.onnx`,
-        fallbackManifestUrl: `/models/${MODEL_FILES.zero}.json`,
+        modelUrl: `${base}models/${MODEL_FILES[settings.beatModel]}.onnx`,
+        manifestUrl: `${base}models/${MODEL_FILES[settings.beatModel]}.json`,
+        fallbackModelUrl: `${base}models/${MODEL_FILES.zero}.onnx`,
+        fallbackManifestUrl: `${base}models/${MODEL_FILES.zero}.json`,
         webgpu: settings.gpuMode === 'dedicated',
-        melUrl: '/models/mel_fbanks.f32',
+        melUrl: `${base}models/mel_fbanks.f32`,
         // Worker times then are control-wall times (its own clock starts later).
         timeOrigin: performance.timeOrigin,
       },
@@ -643,6 +646,7 @@ export class ControlEngine {
           offsetMs: settings.wledOffsetMs,
           brightness: settings.wledBrightness,
         });
+        void this.refreshWled();
       };
       ws.onclose = () => this.store.set({ bridge: { url: this.bridgeUrl, connected: false } });
       ws.onerror = () => this.store.set({ bridge: { url: this.bridgeUrl, connected: false } });
@@ -659,9 +663,115 @@ export class ControlEngine {
     this.store.set({ bridge: { url: this.bridgeUrl, connected: false } });
   }
 
+  private bridgeHttp(): string | null {
+    try {
+      const url = new URL(this.bridgeUrl);
+      url.protocol = url.protocol === 'wss:' ? 'https:' : 'http:';
+      url.pathname = '';
+      url.search = '';
+      url.hash = '';
+      return url.toString().replace(/\/$/, '');
+    } catch {
+      return null;
+    }
+  }
+
+  private async wledRequest(path: string, init?: RequestInit): Promise<unknown> {
+    const base = this.bridgeHttp();
+    if (!base) throw new Error('bridge URL is not valid');
+    const url = new URL(`${base}${path}`);
+    const token = new URL(this.bridgeUrl).searchParams.get('token');
+    if (token) url.searchParams.set('token', token);
+    const response = await fetch(url, init);
+    if (!response.ok) {
+      const text = await response.text().catch(() => '');
+      throw new Error(text || `HTTP ${response.status}`);
+    }
+    return response.json();
+  }
+
+  async refreshWled(): Promise<void> {
+    try {
+      const data = (await this.wledRequest('/api/wled')) as {
+        target?: { host: string; leds: number } | null;
+        deviceBrightness?: number | null;
+      };
+      this.store.set({
+        wled: {
+          ...this.store.get().wled,
+          target: data.target ?? null,
+          deviceBrightness: data.deviceBrightness ?? null,
+          error: null,
+        },
+      });
+    } catch (err) {
+      this.store.set({ wled: { ...this.store.get().wled, error: err instanceof Error ? err.message : String(err) } });
+    }
+  }
+
+  async scanWled(): Promise<void> {
+    this.store.set({ wled: { ...this.store.get().wled, scanning: true, error: null } });
+    try {
+      const data = (await this.wledRequest('/api/wled/discover')) as {
+        devices?: Array<{ host: string; name: string; leds: number; version: string }>;
+      };
+      this.store.set({ wled: { ...this.store.get().wled, devices: data.devices ?? [], scanning: false } });
+    } catch (err) {
+      this.store.set({
+        wled: { ...this.store.get().wled, scanning: false, error: err instanceof Error ? err.message : String(err) },
+      });
+    }
+  }
+
+  async connectWled(host: string): Promise<void> {
+    try {
+      const data = (await this.wledRequest('/api/wled', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ host }),
+      })) as { target?: { host: string; leds: number } | null };
+      this.store.set({ wled: { ...this.store.get().wled, target: data.target ?? null, error: null } });
+    } catch (err) {
+      this.store.set({ wled: { ...this.store.get().wled, error: err instanceof Error ? err.message : String(err) } });
+    }
+  }
+
+  async disconnectWled(): Promise<void> {
+    try {
+      await this.wledRequest('/api/wled', { method: 'DELETE' });
+      this.store.set({ wled: { ...this.store.get().wled, target: null, error: null } });
+    } catch (err) {
+      this.store.set({ wled: { ...this.store.get().wled, error: err instanceof Error ? err.message : String(err) } });
+    }
+  }
+
+  setWledBrightness(value: number): void {
+    this.wledBrightnessValue = value;
+    this.store.set({ wled: { ...this.store.get().wled, deviceBrightness: value } });
+    if (this.wledBrightnessTimer !== null) return;
+    this.wledBrightnessTimer = window.setTimeout(() => {
+      this.wledBrightnessTimer = null;
+      void this.pushWledBrightness(this.wledBrightnessValue);
+    }, 100);
+  }
+
+  private async pushWledBrightness(value: number): Promise<void> {
+    try {
+      await this.wledRequest('/api/wled/brightness', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ brightness: value }),
+      });
+      this.store.set({ wled: { ...this.store.get().wled, error: null } });
+    } catch (err) {
+      this.store.set({ wled: { ...this.store.get().wled, error: err instanceof Error ? err.message : String(err) } });
+    }
+  }
+
   dispose(): void {
     if (this.settingsPushTimer !== null) window.clearTimeout(this.settingsPushTimer);
     if (this.previewSyncTimer !== null) window.clearTimeout(this.previewSyncTimer);
+    if (this.wledBrightnessTimer !== null) window.clearTimeout(this.wledBrightnessTimer);
     for (const timer of this.sceneParamTimers.values()) window.clearTimeout(timer);
     this.sceneParamTimers.clear();
     this.sceneParamPending.clear();
@@ -830,6 +940,9 @@ export class ControlEngine {
         break;
       case 'ping':
         this.channel.post({ t: 'pong', t1: msg.t1, t2: performance.now(), timeOrigin: performance.timeOrigin });
+        break;
+      case 'colors':
+        this.sendBridge({ t: 'colors', palette: msg.palette });
         break;
       case 'fps': {
         this.outputSeenAt = performance.now();

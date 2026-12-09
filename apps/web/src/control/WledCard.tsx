@@ -1,0 +1,62 @@
+import { useState } from 'react';
+import type { ControlEngine } from './engine';
+import type { AppState } from './store';
+import { Row, Slider } from './widgets';
+
+/** WLED target and LAN discovery, driven by the bridge's HTTP API. */
+export function WledCard({ engine, state }: { engine: ControlEngine; state: AppState }) {
+  const [host, setHost] = useState('');
+  const target = state.wled.target;
+  return (
+    <section className="card">
+      <h2>WLED</h2>
+      <Row label="Device">
+        <input
+          value={host}
+          onChange={(e) => setHost(e.target.value)}
+          placeholder="192.168.1.141 or wled.local"
+          spellCheck={false}
+        />
+      </Row>
+      <div className="buttons">
+        <button type="button" onClick={() => void engine.connectWled(host)} disabled={host.trim() === ''}>
+          Connect
+        </button>
+        <button type="button" onClick={() => void engine.disconnectWled()} disabled={!target}>
+          Disconnect
+        </button>
+        <button type="button" onClick={() => void engine.scanWled()} disabled={state.wled.scanning}>
+          {state.wled.scanning ? 'Scanning...' : 'Scan LAN'}
+        </button>
+      </div>
+      <p className="hint">{target ? `${target.host} · ${target.leds} LEDs` : 'No WLED device connected.'}</p>
+      {target && (
+        <Slider
+          label="Device brightness"
+          min={0}
+          max={1}
+          step={0.01}
+          value={state.wled.deviceBrightness ?? 1}
+          onChange={(v) => engine.setWledBrightness(v)}
+          format={(v) => `${Math.round(v * 100)}%`}
+        />
+      )}
+      {state.wled.devices.length > 0 && (
+        <ul className="wled-devices">
+          {state.wled.devices.map((device) => (
+            <li key={device.host}>
+              <button
+                type="button"
+                className={device.host === target?.host ? 'active' : undefined}
+                onClick={() => void engine.connectWled(device.host)}
+              >
+                {device.name} · {device.host} · {device.leds} LEDs
+              </button>
+            </li>
+          ))}
+        </ul>
+      )}
+      {state.wled.error && <p className="hint">{state.wled.error}</p>}
+    </section>
+  );
+}

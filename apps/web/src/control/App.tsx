@@ -12,6 +12,7 @@ import { GpuCard } from './GpuCard';
 import { NextUp } from './NextUp';
 import { ScenesCard } from './ScenesCard';
 import { TransitionsCard } from './TransitionsCard';
+import { WledCard } from './WledCard';
 import { Row, Slider, Toggle } from './widgets';
 
 const KEY_NAMES = ['C', 'C#', 'D', 'D#', 'E', 'F', 'F#', 'G', 'G#', 'A', 'A#', 'B'];
@@ -578,7 +579,7 @@ export function App({ engine }: { engine: ControlEngine }) {
               format={(v) => `${v} ms`}
             />
             <Slider
-              label="WLED brightness"
+              label="WLED dimmer"
               min={0}
               max={1}
               step={0.01}
@@ -586,7 +587,10 @@ export function App({ engine }: { engine: ControlEngine }) {
               onChange={(v) => engine.applySettings({ wledBrightness: v })}
               format={(v) => `${Math.round(v * 100)}%`}
             />
-            <p className="hint">Positive delays the bar; negative advances it. Independent of the visual offset.</p>
+            <p className="hint">
+              Positive delays the bar; negative advances it. Independent of the visual offset. The WLED card's
+              Device brightness is the master; this dimmer scales the show on top of it.
+            </p>
             <Row label="Beat source">
               <span>Audio analysis</span>
             </Row>
@@ -677,6 +681,8 @@ export function App({ engine }: { engine: ControlEngine }) {
               <span className="hint">{state.bridge.connected ? 'connected' : 'offline'}</span>
             </div>
           </section>
+
+          <WledCard engine={engine} state={state} />
 
           <section className="card wide">
             <h2>About</h2>

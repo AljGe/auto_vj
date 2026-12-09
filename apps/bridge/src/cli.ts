@@ -1,6 +1,9 @@
 import { existsSync } from 'node:fs';
+import { mkdir, readFile, writeFile } from 'node:fs/promises';
+import { homedir } from 'node:os';
+import { dirname, join } from 'node:path';
 import { DEFAULT_HOST, defaultStaticDir, isLoopbackHost, startBridge, type WledOptions } from './server.js';
-import { detectWled } from './wled.js';
+import { detectWled, type WledTarget } from './wled.js';
 
 function flag(name: string): string | undefined {
   const index = process.argv.indexOf(name);
@@ -66,7 +69,45 @@ async function wledOptions(value: string | undefined): Promise<WledOptions | und
   console.log(
     `WLED -> ${host}:${port} (${leds} LEDs${detected ? '' : ', device not detected; using defaults'})`,
   );
-  return { host, port, leds, fps };
+  return { host, httpPort, port, leds, fps };
+}
+
+interface BridgeConfig {
+  wled?: WledTarget;
+}
+
+async function loadConfig(path: string): Promise<BridgeConfig> {
+  try {
+    const parsed: unknown = JSON.parse(await readFile(path, 'utf8'));
+    if (typeof parsed !== 'object' || parsed === null || !('wled' in parsed)) return {};
+    const wled = parsed.wled;
+    if (typeof wled !== 'object' || wled === null) return {};
+    if (!('host' in wled) || typeof wled.host !== 'string') return {};
+    if (!('port' in wled) || typeof wled.port !== 'number') return {};
+    if (!('leds' in wled) || typeof wled.leds !== 'number') return {};
+    const fps = 'fps' in wled && typeof wled.fps === 'number' ? wled.fps : undefined;
+    const httpPort = 'httpPort' in wled && typeof wled.httpPort === 'number' ? wled.httpPort : undefined;
+    return {
+      wled: {
+        host: wled.host,
+        port: wled.port,
+        leds: wled.leds,
+        ...(httpPort !== undefined ? { httpPort } : {}),
+        ...(fps !== undefined ? { fps } : {}),
+      },
+    };
+  } catch {
+    return {};
+  }
+}
+
+async function saveConfig(path: string, config: BridgeConfig): Promise<void> {
+  try {
+    await mkdir(dirname(path), { recursive: true });
+    await writeFile(path, `${JSON.stringify(config, null, 2)}\n`);
+  } catch (err) {
+    console.error(`bridge: could not save ${path}: ${err instanceof Error ? err.message : String(err)}`);
+  }
 }
 
 async function main(): Promise<void> {
@@ -78,7 +119,16 @@ async function main(): Promise<void> {
   const staticDir = requestedStatic ?? defaultStaticDir();
   const haveStatic = existsSync(staticDir);
   if (!haveStatic) console.log('Static folder not found; run pnpm build');
-  const wled = await wledOptions(flag('--wled'));
+  const configFile = process.env.AUTOVJ_CONFIG ?? join(homedir(), '.config', 'autovj', 'bridge.json');
+  let config = await loadConfig(configFile);
+  const wledFlag = flag('--wled');
+  const wled = wledFlag ? await wledOptions(wledFlag) : config.wled;
+  if (wledFlag && wled) {
+    config = { ...config, wled };
+    void saveConfig(configFile, config);
+  } else if (wled) {
+    console.log(`WLED -> ${wled.host}:${wled.port} (${wled.leds} LEDs, saved)`);
+  }
 
   const bridge = await startBridge({
     host,
@@ -89,6 +139,10 @@ async function main(): Promise<void> {
     allowedOrigins: flags('--allow-origin'),
     token,
     wled,
+    onWledChange: (next) => {
+      config = { ...config, wled: next ?? undefined };
+      void saveConfig(configFile, config);
+    },
   });
 
   // From here on nothing may end the process but a signal: a fault in one

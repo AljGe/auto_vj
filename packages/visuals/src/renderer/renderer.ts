@@ -9,12 +9,14 @@
  * rest of the GL state on context loss.
  */
 
+import type { Palette } from '@autovj/core';
 import { sceneImageUrl, type FrameState, type SceneImage, type SceneSpec, type SlotState } from '../engine/showState';
 import { wrapScene } from '../importShaders';
 import { TRANSITION_IDS, transitionSource } from '../transitions';
 import { SCENE_UNIFORMS, type SceneUniform } from '../shaderProtocol';
 import { GpuTimer, type GpuTiming } from './gpuTimer';
 import { BLOOM_DOWN, BLOOM_PREFILTER, BLOOM_UP, BORDER, COMPOSITE, COPY, VERTEX } from './passes';
+import { reducePalette } from './sample';
 
 export interface RendererOptions {
   /** Total bytes of decoded scene images kept in GPU textures (default 128 MiB). */
@@ -548,6 +550,35 @@ export class Renderer {
       gl.disable(gl.BLEND);
     }
     timer.end();
+  }
+
+  /**
+   * Reads a 2x2 grid of small blocks from the last rendered frame and reduces
+   * them to four palette stops, dark to bright. Call right after `render`,
+   * while the default framebuffer still holds the composite; returns null when
+   * there is no frame or it is black.
+   */
+  sampleColors(): Palette[] | null {
+    const gl = this.gl;
+    if (!gl || !this.ok || this.disposed) return null;
+    const w = this.width;
+    const h = this.height;
+    const size = 16;
+    if (w < size || h < size) return null;
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+    const block = new Uint8Array(size * size * 4);
+    const pixels = new Uint8Array(block.length * 4);
+    let offset = 0;
+    for (let gy = 0; gy < 2; gy++) {
+      for (let gx = 0; gx < 2; gx++) {
+        const x = Math.max(0, Math.min(w - size, Math.round(((gx + 0.5) * w) / 2 - size / 2)));
+        const y = Math.max(0, Math.min(h - size, Math.round(((gy + 0.5) * h) / 2 - size / 2)));
+        gl.readPixels(x, y, size, size, gl.RGBA, gl.UNSIGNED_BYTE, block);
+        pixels.set(block, offset);
+        offset += block.length;
+      }
+    }
+    return reducePalette(pixels);
   }
 
   /**
