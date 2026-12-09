@@ -66,6 +66,14 @@ const MIDI_LOOKAHEAD = 0.012;
 const MIDI_NOTE_LENGTH = 0.06;
 const STAT_INTERVAL = 0.5;
 const ENERGY_TAU = 0.2;
+/**
+ * Model input trim: a quiet input (laptop microphone) is raised towards this
+ * loud block level before the log compression, never cut, by at most
+ * TRIM_MAX_DB and at TRIM_SLEW_DB_PER_S. Mastered music is already above it.
+ */
+const TRIM_TARGET = 10 ** (-20 / 20);
+const TRIM_MAX_DB = 40;
+const TRIM_SLEW_DB_PER_S = 3;
 const DEMO_PERIOD = 60 / 128;
 const DEMO_METER = 4;
 const DEMO_BARS = 48;
@@ -112,6 +120,7 @@ export class ShowPipeline {
   private lastFeatures: BeatFeatures | null = null;
   private lastLoud = 0;
   private energy = 0;
+  private trimDb = 0;
   private readonly stepTimes: number[] = [];
   private readonly leads: number[] = [];
   private lastStat = 0;
@@ -181,7 +190,6 @@ export class ShowPipeline {
     envelopes.push(samples);
     const kickHit = envelopes.takeKickHit();
     if (kickHit) structure.noteKick();
-    envelopes.takeSnareHit();
     const v = envelopes.value;
     // Fast path: the director confirms a drop on the kick onset itself, long
     // before the beat's features exist.
@@ -197,6 +205,7 @@ export class ShowPipeline {
       energy: this.energy,
     });
 
+    this.updateTrim(samples.length);
     const frames = mel.push(samples, local);
     if (mel.takeSkip()) {
       // Unreachable while the checks above hold; keeps the model and the
@@ -210,7 +219,7 @@ export class ShowPipeline {
       const k = first + i;
       const frame = frames[i];
       const frameWall = wall.wall(this.contextTime(k * HOP));
-      const spec = spectral.push(mel.magnitude, frame);
+      const spec = spectral.push(mel.magnitudes[i], frame);
       structure.onFrame(frameWall, { rms: v.rms }, spec);
       const t0 = this.now();
       const [beat, downbeat] = await model.step(frame, k);
@@ -221,6 +230,14 @@ export class ShowPipeline {
       if (evt) this.onSclmBeat(evt, beat);
     }
     this.poll();
+  }
+
+  private updateTrim(n: number): void {
+    const loud = this.parts.envelopes.loudLevel;
+    const want = loud > 0 ? Math.min(TRIM_MAX_DB, Math.max(0, 20 * Math.log10(TRIM_TARGET / loud))) : 0;
+    const step = (TRIM_SLEW_DB_PER_S * n) / SAMPLE_RATE;
+    this.trimDb += Math.max(-step, Math.min(step, want - this.trimDb));
+    this.parts.mel.gain = 10 ** (this.trimDb / 20);
   }
 
   /** Fire due alarms, hand over due MIDI clock bytes and report stats. */
@@ -347,6 +364,8 @@ export class ShowPipeline {
     this.lastFeatures = null;
     this.lastLoud = 0;
     this.energy = 0;
+    this.trimDb = 0;
+    this.parts.mel.gain = 1;
     this.stepTimes.length = 0;
     this.leads.length = 0;
     this.tickInterval = 0;
@@ -359,9 +378,12 @@ export class ShowPipeline {
   /** Every director output goes through here so the visual offset is applied once. */
   private forward(out: { cues?: CueMsg[]; mod?: ModMsg } | null): void {
     if (!out) return;
-    if (out.mod) this.sink.mod(out.mod);
-    if (!out.cues) return;
     const offset = this.settings.visualOffsetMs / 1000;
+    if (out.mod) {
+      const mod = out.mod.dropAt !== undefined ? { ...out.mod, dropAt: out.mod.dropAt + offset } : out.mod;
+      this.sink.mod(mod);
+    }
+    if (!out.cues) return;
     for (const cue of out.cues) this.sink.cue({ ...cue, at: cue.at + offset });
   }
 

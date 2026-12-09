@@ -1,7 +1,9 @@
 /**
  * Tempo/bar clock. Locks on two detected beats, follows tempo with a small EMA,
  * ignores isolated off-grid beats and coasts on synthetic beats for a few bars
- * before unlocking.
+ * before unlocking. It also unlocks when most recent detected beats miss the
+ * grid: a lock at a wrong tempo near a simple ratio of the true one (2:1, 5:3,
+ * often taken on noise in a breakdown) keeps hitting the grid every few beats.
  *
  * Meter and bar phase: beats that carry the model's downbeat activation go
  * through a `MeterFilter` (a forward HMM over meter and position in the bar);
@@ -52,6 +54,9 @@ export interface ClockSnapshot {
 }
 
 const VOTES = 16;
+/** Detected beats remembered for the fit check, and how many of them must fit the grid. */
+const FIT_WINDOW = 8;
+const FIT_MIN = 5;
 const DOWNBEAT_MEMORY = 3;
 const AGREE_MAX_BARS = 8;
 /** Posterior a meter needs before the clock switches to it. */
@@ -79,6 +84,7 @@ export class BeatClock {
   private pendingDownbeat = false;
   private phaseSet = false;
   private offGrid = 0;
+  private readonly fits: boolean[] = [];
   private syntheticBeats = 0;
   private readonly votes: number[] = [];
   /** Beat indices of the most recent flagged downbeats. */
@@ -162,6 +168,7 @@ export class BeatClock {
     this.pendingDownbeat = false;
     this.phaseSet = false;
     this.offGrid = 0;
+    this.fits.length = 0;
     this.syntheticBeats = 0;
     this.votes.length = 0;
     this.downs.length = 0;
@@ -203,6 +210,7 @@ export class BeatClock {
     this.meterBeats = 4;
     this.barIndex = 0;
     this.offGrid = 0;
+    this.fits.length = 0;
     this.syntheticBeats = 0;
     this.pendingFirst = null;
     this.locked = true;
@@ -214,8 +222,8 @@ export class BeatClock {
     if (this.pendingDownbeat) this.downs.push(0);
     this.pendingDownbeat = false;
     let barStart = false;
+    this.filter?.reset();
     if (this.filter && evt.downbeatLogit !== undefined) {
-      this.filter.reset();
       if (this.pendingFirstLogit !== null) this.filter.observe(this.pendingFirstLogit);
       this.filter.step(evt.downbeatLogit);
       barStart = this.applyFilter();
@@ -235,6 +243,7 @@ export class BeatClock {
       const bound = this.maxSlew * this.periodSec;
       if (Math.abs(err) <= bound) {
         this.lastBeatAt += err;
+        this.noteFit(true);
         // The beat was already counted (usually by a synthetic beat that the
         // late detection now corrects), so a downbeat flag may move the bar
         // phase but must not count the bar a second time.
@@ -247,13 +256,7 @@ export class BeatClock {
       }
       // A beat this far from the grid (but closer than half a period) cannot be
       // absorbed as jitter; count it towards the off-grid unlock.
-      this.offGrid += 1;
-      if (this.offGrid >= 3) {
-        this.locked = false;
-        this.pendingFirst = null;
-        this.offGrid = 0;
-      }
-      return { advanced: 0, barStart: false, locked: this.locked };
+      return this.missGrid();
     }
     const predicted = this.lastBeatAt + n * this.periodSec;
     if (n >= 1 && Math.abs(w - predicted) <= 0.125 * this.periodSec) {
@@ -275,6 +278,7 @@ export class BeatClock {
       );
       this.offGrid = 0;
       this.syntheticBeats = 0;
+      this.noteFit(true);
       const total = this.beatInBar + n;
       const crossed = Math.floor(total / this.meterBeats);
       this.beatInBar = total % this.meterBeats;
@@ -293,11 +297,25 @@ export class BeatClock {
       }
       return { advanced: n, barStart, locked: true };
     }
+    return this.missGrid();
+  }
+
+  private noteFit(fit: boolean): void {
+    this.fits.push(fit);
+    if (this.fits.length > FIT_WINDOW) this.fits.shift();
+  }
+
+  /** A detected beat off the grid: unlock after three in a row or when too few recent beats fit. */
+  private missGrid(): BeatAdvance {
     this.offGrid += 1;
-    if (this.offGrid >= 3) {
+    this.noteFit(false);
+    const fitting = this.fits.filter(Boolean).length;
+    if (this.offGrid >= 3 || (this.fits.length >= FIT_WINDOW && fitting < FIT_MIN)) {
       this.locked = false;
       this.pendingFirst = null;
       this.offGrid = 0;
+      this.fits.length = 0;
+      this.filter?.reset();
     }
     return { advanced: 0, barStart: false, locked: this.locked };
   }
@@ -319,6 +337,7 @@ export class BeatClock {
       this.locked = false;
       this.pendingFirst = null;
       this.syntheticBeats = 0;
+      this.filter?.reset();
       return { advanced: 0, barStart: crossed > 0, locked: false };
     }
     return { advanced: 1, barStart: crossed > 0, locked: true };

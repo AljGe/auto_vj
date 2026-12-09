@@ -15,6 +15,12 @@ export const DIRECTOR_STATES: readonly DirectorState[] = ['AMBIENT', 'GROOVE', '
 
 export type Palette = [number, number, number];
 
+/**
+ * The two sides of the Duality show: `light` (Aero gloss, brainrot, drops) and
+ * `dark` (the inner landscape: breakdowns and aftermath).
+ */
+export type World = 'light' | 'dark';
+
 export interface GridMsg {
   type: 'grid';
   beat: boolean;
@@ -67,13 +73,17 @@ export interface ModMsg {
   dropConf?: number;
   /** Style set the director picks scenes from; absent when it uses the whole catalog. */
   style?: string;
+  /** Side of the show in Duality mode; absent in every other style mode. */
+  world?: World;
 }
 
 /**
  * Section events an overlay ("sting") can be bound to. `predrop` fires one bar
- * before a predicted drop (countdowns); `phrase` on every phrase boundary.
+ * before a predicted drop (countdowns); `countin` two bars before a confident
+ * drop forecast (raised by the visuals from `dropAt`, never sent by the
+ * director); `phrase` on every phrase boundary.
  */
-export type StingTrigger = 'drop' | 'predrop' | 'buildup' | 'breakdown' | 'peak' | 'groove' | 'phrase' | 'manual';
+export type StingTrigger = 'drop' | 'predrop' | 'countin' | 'buildup' | 'breakdown' | 'peak' | 'groove' | 'phrase' | 'manual';
 
 /**
  * Strobe cycles per beat. Values below 1 are one flash every 2 or 4 beats
@@ -84,9 +94,12 @@ export type StrobeSubdivision = 0.25 | 0.5 | 1 | 2 | 4 | 8 | 16;
 export type Cue =
   /**
    * `fx` names the transition effect of an `xfade` (`TRANSITIONS`); absent or
-   * unknown means a plain dissolve. A hard cut carries none.
+   * unknown means a plain dissolve. `cross` is set in Duality mode on the cut
+   * that changes side, naming the side it enters. A hard cut carries no `fx`
+   * except on a crossing: it still lands on its beat, and the visuals play the
+   * effect over the beat that follows.
    */
-  | { kind: 'cut'; sceneId: string; transition: 'hard' | 'xfade'; xfadeMs: number; fx?: string }
+  | { kind: 'cut'; sceneId: string; transition: 'hard' | 'xfade'; xfadeMs: number; fx?: string; cross?: World }
   | { kind: 'flash'; amp: number; border?: boolean }
   /**
    * `subdivision` is the musical rate the director chose and already keeps at
@@ -96,7 +109,8 @@ export type Cue =
   | { kind: 'strobe'; on: boolean; subdivision: StrobeSubdivision; maxHz: number }
   | { kind: 'blackout'; on: boolean }
   /** A section event at `CueMsg.at`; period/meter let consumers animate in beats. */
-  | { kind: 'sting'; trigger: StingTrigger; period: number; meter: number };
+  /** `world` is set in Duality mode: only stings of that side (or of both) may play. */
+  | { kind: 'sting'; trigger: StingTrigger; period: number; meter: number; world?: World };
 
 export interface CueMsg {
   type: 'cue';
@@ -134,7 +148,10 @@ export interface ShowSettings {
   calibrationFlash: boolean;
   midiClockOut: boolean;
   downbeatNote: boolean;
-  /** `auto` cycles the style sets, `all` ignores them, any other value pins that set. */
+  /**
+   * `duality` swings between the light and dark sets with the music, `auto`
+   * cycles the sets, `all` ignores them, any other value pins that set.
+   */
   styleSet?: string;
   /** Transition ids the director must not pick. */
   transitionsOff?: string[];
@@ -151,7 +168,7 @@ export const DEFAULT_SHOW_SETTINGS: ShowSettings = {
   calibrationFlash: false,
   midiClockOut: true,
   downbeatNote: true,
-  styleSet: 'auto',
+  styleSet: 'duality',
   transitionsOff: [],
   phraseFx: true,
 };

@@ -31,6 +31,11 @@ export interface DirectorConfig {
   returnFastStepDb: number;
   /** A kickless build drops on a kick no softer than this below the groove's kicks (dB). */
   buildKickMarginDb: number;
+  /**
+   * A build's drop is confirmed when its beat is no softer than this below the
+   * groove's kicks (dB); also the floor a fast-path drop is retracted under.
+   */
+  buildConfirmDb: number;
   /** Length of the level measurement after a kick onset (ms). */
   probeMs: number;
   /** PEAK winds down once two bars sit this far below its first bars (dB). */
@@ -68,6 +73,7 @@ export const DEFAULT_DIRECTOR_CONFIG: DirectorConfig = {
   returnMarginDb: 1.5,
   returnFastStepDb: 1,
   buildKickMarginDb: 3,
+  buildConfirmDb: 6,
   probeMs: 16,
   peakExitDb: 4,
   peakMaxBars: 32,

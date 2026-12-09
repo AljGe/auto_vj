@@ -104,6 +104,8 @@ export class BeatModelStep implements BeatStepper {
   private steps = 0;
   private generation = 0;
   private inFlight = false;
+  /** The three int64 scalars fed every step, rewritten in place. */
+  private readonly scalars = new BigInt64Array(3);
 
   constructor(
     private readonly backend: OrtBackend,
@@ -126,11 +128,15 @@ export class BeatModelStep implements BeatStepper {
   /** Feed one log-mel frame; returns [beat sum logit, downbeat logit]. */
   async step(frame: Float32Array, frameIdx: number): Promise<[number, number]> {
     const slot = this.steps % this.frames;
+    const scalars = this.scalars;
+    scalars[0] = BigInt(frameIdx);
+    scalars[1] = BigInt(Math.min(this.steps, this.frames));
+    scalars[2] = BigInt(slot);
     const feeds: Record<string, unknown> = {
       spect: this.backend.tensor('float32', frame, [1, 1, this.manifest.nMels]),
-      frame_idx: this.backend.tensor('int64', BigInt64Array.from([BigInt(frameIdx)]), [1]),
-      cache_len: this.backend.tensor('int64', BigInt64Array.from([BigInt(Math.min(this.steps, this.frames))]), [1]),
-      slot: this.backend.tensor('int64', BigInt64Array.from([BigInt(slot)]), [1]),
+      frame_idx: this.backend.tensor('int64', scalars.subarray(0, 1), [1]),
+      cache_len: this.backend.tensor('int64', scalars.subarray(1, 2), [1]),
+      slot: this.backend.tensor('int64', scalars.subarray(2, 3), [1]),
     };
     const used = this.state;
     for (const name of CONV_INPUTS) feeds[name] = used.conv.get(name);

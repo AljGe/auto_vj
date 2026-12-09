@@ -8,16 +8,26 @@
  * only holds leakage or noise floor never reads as loud.
  *
  * `kick` is the transient part of the low band (follower minus its own slow
- * average): it pulses on kicks and fades on a sustained bass note. Kick and
- * snare hits are onset based: a short peak-hold envelope has to jump above
- * its own lagged copy, so a held sub or a slow swell does not fire. (The
- * first sound out of digital silence has no reference and counts as an onset.)
+ * average): it pulses on kicks and fades on a sustained bass note. `snare` is
+ * the snare band gated by an onset latch: a short peak-hold envelope has to
+ * jump above its own lagged copy, so a held noise floor or a slow swell does
+ * not read as a hit; the latch then decays over ~0.12 s. (The first sound out
+ * of digital silence has no reference and counts as an onset.)
  */
 
 const ATTACK_S = 0.003;
 const PEAK_DECAY_S = 5;
-const SILENCE_RMS = 0.001; // -60 dBFS
-const ONSET_MIN = 0.001;
+/**
+ * Silence and the smallest onset: -60 dBFS, or this far below the input's own
+ * loud level when that is lower, so a quiet microphone is not mistaken for
+ * silence. Never below SILENCE_FLOOR.
+ */
+const QUIET_ABS = 0.001;
+const QUIET_REL = 10 ** (-50 / 20);
+const ONSET_REL = 10 ** (-40 / 20);
+const SILENCE_FLOOR = 10 ** (-90 / 20);
+/** Decay of the loud-level reference: 6 dB a minute. */
+const LOUD_DECAY_DB_PER_S = 0.1;
 const BAND_FLOOR = 0.02; // band reference never drops more than 34 dB below the loudest band
 const KICK_FLOOR = 0.25; // a kick sits within ~12 dB of the loudest band; less is leakage
 const KICK_SLOW_S = 0.25;
@@ -34,6 +44,8 @@ interface OnsetConfig {
 
 const KICK_ONSET: OnsetConfig = { holdS: 0.0145, lagS: 0.012, jump: 0.22, globalFloor: 0.08, refractoryS: 0.1 };
 const SNARE_ONSET: OnsetConfig = { holdS: 0.006, lagS: 0.012, jump: 0.4, globalFloor: 0.04, refractoryS: 0.045 };
+/** Decay of the snare onset latch: the audible tail of a hit. */
+const SNARE_HIT_DECAY_S = 0.12;
 
 class Biquad {
   b0 = 0;
@@ -104,8 +116,8 @@ class OnsetDetector {
     this.sinceHit = this.refractory;
   }
 
-  /** Feed one rectified sample; `globalPeak` is the loudest band's peak. */
-  process(rect: number, globalPeak: number): boolean {
+  /** Feed one rectified sample; `globalPeak` is the loudest band's peak, `minLevel` the quietest onset. */
+  process(rect: number, globalPeak: number, minLevel: number): boolean {
     if (rect > this.blockMax) this.blockMax = rect;
     if (++this.blockFill >= HOLD_BLOCK) {
       this.blocks[this.blockIndex] = this.blockMax;
@@ -125,7 +137,7 @@ class OnsetDetector {
       this.sinceHit >= this.refractory &&
       jump >= this.cfg.jump * this.peak &&
       det >= this.cfg.globalFloor * globalPeak &&
-      det > ONSET_MIN
+      det > minLevel
     ) {
       this.sinceHit = 0;
       return true;
@@ -173,9 +185,13 @@ export class BandEnvelopes {
   private readonly kickOnset: OnsetDetector;
   private readonly snareOnset: OnsetDetector;
   private pendingKick = false;
-  private pendingSnare = false;
+  private snareHit = 0;
+  private readonly snareHitDecay: number;
+  private loudRef = 0;
+  private readonly loudDecayPerSample: number;
 
   constructor(sampleRate: number) {
+    this.loudDecayPerSample = 10 ** (-LOUD_DECAY_DB_PER_S / 20 / sampleRate);
     const make = (filters: [('lp' | 'hp'), number, number?][], release: number): Band => ({
       filters: filters.map(([type, f, q]) => {
         const b = new Biquad();
@@ -203,6 +219,12 @@ export class BandEnvelopes {
     this.kickDetect[1].set('lp', 120, sampleRate);
     this.kickOnset = new OnsetDetector(KICK_ONSET, sampleRate);
     this.snareOnset = new OnsetDetector(SNARE_ONSET, sampleRate);
+    this.snareHitDecay = Math.exp(-1 / (SNARE_HIT_DECAY_S * sampleRate));
+  }
+
+  /** Peak block RMS of the input, decaying 6 dB a minute: the input's loud level. */
+  get loudLevel(): number {
+    return this.loudRef;
   }
 
   get value(): BandValues {
@@ -212,6 +234,9 @@ export class BandEnvelopes {
   push(samples: Float32Array): void {
     let sumSquares = 0;
     const { kick, snare, mid, air } = this.bands;
+    const ref = this.loudRef > 0 ? this.loudRef : 1;
+    const quiet = Math.max(SILENCE_FLOOR, Math.min(QUIET_ABS, ref * QUIET_REL));
+    const onsetMin = Math.max(SILENCE_FLOOR, Math.min(QUIET_ABS, ref * ONSET_REL));
     const decay = this.peakDecay;
     for (let i = 0; i < samples.length; i++) {
       const x = samples[i];
@@ -233,16 +258,18 @@ export class BandEnvelopes {
       this.kickPulsePeak = Math.max(this.kickPulsePeak * decay, pulse);
       const kickRef = Math.max(this.kickPulsePeak, KICK_LEVEL_FLOOR * kick.peak, KICK_FLOOR * global, 1e-4);
       kick.value = Math.min(1, pulse / kickRef);
-      snare.value = Math.min(1, snare.env / Math.max(snare.peak, floor));
       mid.value = Math.min(1, mid.env / Math.max(mid.peak, floor));
       air.value = Math.min(1, air.env / Math.max(air.peak, floor));
 
       const kickFast = Math.abs(this.kickDetect[1].process(this.kickDetect[0].process(x)));
-      if (this.kickOnset.process(kickFast, global)) this.pendingKick = true;
-      if (this.snareOnset.process(snareRect, global)) this.pendingSnare = true;
+      if (this.kickOnset.process(kickFast, global, onsetMin)) this.pendingKick = true;
+      if (this.snareOnset.process(snareRect, global, onsetMin)) this.snareHit = 1;
+      else this.snareHit *= this.snareHitDecay;
+      snare.value = Math.min(1, snare.env / Math.max(snare.peak, floor), this.snareHit);
     }
     const rms = samples.length > 0 ? Math.sqrt(sumSquares / samples.length) : 0;
-    if (rms < SILENCE_RMS) {
+    this.loudRef = Math.max(rms, this.loudRef * this.loudDecayPerSample ** samples.length);
+    if (rms < quiet) {
       kick.value = snare.value = mid.value = air.value = 0;
     }
     this.values.kick = kick.value;
@@ -255,12 +282,6 @@ export class BandEnvelopes {
   takeKickHit(): boolean {
     const hit = this.pendingKick;
     this.pendingKick = false;
-    return hit;
-  }
-
-  takeSnareHit(): boolean {
-    const hit = this.pendingSnare;
-    this.pendingSnare = false;
     return hit;
   }
 
@@ -277,7 +298,8 @@ export class BandEnvelopes {
     this.kickOnset.reset();
     this.snareOnset.reset();
     this.pendingKick = false;
-    this.pendingSnare = false;
+    this.snareHit = 0;
+    this.loudRef = 0;
     this.values.kick = this.values.snare = this.values.mid = this.values.air = this.values.rms = 0;
   }
 

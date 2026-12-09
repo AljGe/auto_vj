@@ -1,6 +1,6 @@
 /** Style sets: named groups of scenes the director stays inside and cycles between. */
 
-import type { Palette } from './types';
+import type { DirectorState, Palette, World } from './types';
 
 export interface StyleSet {
   id: string;
@@ -11,11 +11,15 @@ export interface StyleSet {
   palette: [Palette, Palette, Palette, Palette];
   /** 0: the director palette as is; 1: the set's palette only. */
   weight: number;
+  /** Side of the Duality show the set plays on; none: not used in Duality mode. */
+  world?: World;
 }
 
 /** Operator choice: cycle automatically, ignore sets, or pin one set by id. */
 export const STYLE_AUTO = 'auto';
 export const STYLE_ALL = 'all';
+/** Swing between the light and dark sets with the music. */
+export const STYLE_DUALITY = 'duality';
 
 /**
  * Built-in sets, in cycling order. Scenes name the sets they belong to; a set
@@ -34,11 +38,12 @@ export const STYLE_SETS: readonly StyleSet[] = [
       [0.93, 0.9, 1.0],
     ],
     weight: 0.6,
+    world: 'dark',
   },
   {
     id: 'extinct',
     name: 'Extinct Futures',
-    blurb: 'Frutiger Aero, Y2K chrome, hyperbloom, outrun, op-art: futures nobody uses any more',
+    blurb: 'Frutiger Aero, Vectorhearts, Pixel Plaza, Y2K chrome, hyperbloom, outrun, op-art: futures nobody uses any more',
     palette: [
       [0.03, 0.42, 0.95],
       [0.18, 0.85, 0.88],
@@ -46,6 +51,7 @@ export const STYLE_SETS: readonly StyleSet[] = [
       [0.96, 0.62, 0.95],
     ],
     weight: 0.4,
+    world: 'light',
   },
   {
     id: 'fossil-record',
@@ -58,6 +64,7 @@ export const STYLE_SETS: readonly StyleSet[] = [
       [0.55, 0.25, 0.95],
     ],
     weight: 0.45,
+    world: 'light',
   },
   {
     id: 'light-lab',
@@ -113,4 +120,21 @@ export function tintPalette(palette: Palette[], styleId: string): Palette[] {
     const s = set.palette[i % 4];
     return [c[0] + w * (s[0] - c[0]), c[1] + w * (s[1] - c[1]), c[2] + w * (s[2] - c[2])] as Palette;
   });
+}
+
+/** The side a set plays on in Duality mode, if any. */
+export function worldOf(styleId: string): World | undefined {
+  return styleSetById(styleId)?.world;
+}
+
+/**
+ * The side a state belongs to. Breakdowns and the wind-down are the dark
+ * side; grooves, drops and peaks the light side. A build stays where it
+ * started, so a build out of a breakdown rises in the dark and the drop
+ * snaps to the light.
+ */
+export function worldFor(state: DirectorState, current: World): World {
+  if (state === 'AMBIENT' || state === 'COOLDOWN') return 'dark';
+  if (state === 'BUILDUP') return current;
+  return 'light';
 }

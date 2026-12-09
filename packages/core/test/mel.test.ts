@@ -122,4 +122,20 @@ describe('MelFrontend', () => {
     expect([...again.keys()]).toEqual([...fresh.keys()]);
     for (const [k, frame] of again) expect(Array.from(frame)).toEqual(Array.from(fresh.get(k)!));
   });
+
+  it('returns distinct per-frame magnitudes when one block produces multiple frames', () => {
+    const fbanks = new Float32Array(N_BINS * N_MELS).fill(0.01);
+    const mel = new MelFrontend(fbanks);
+    // First 600 samples silent, next 2000 samples a bright 4 kHz tone.
+    const block = new Float32Array(2600);
+    for (let i = 600; i < block.length; i++) block[i] = Math.sin((2 * Math.PI * 4000 * i) / 22050);
+    const frames = mel.push(block, 0);
+    expect(frames.length).toBeGreaterThanOrEqual(4);
+    expect(mel.magnitudes.length).toBe(frames.length);
+    const energy = (m: Float32Array) => m.reduce((s, v) => s + v * v, 0);
+    // Frame 0 sits in silence, frame 3 sits in the tone: they must not alias each other.
+    expect(energy(mel.magnitudes[0])).toBeLessThan(1e-6);
+    expect(energy(mel.magnitudes[frames.length - 1])).toBeGreaterThan(1e-2);
+    expect(Array.from(mel.magnitudes[frames.length - 1])).toEqual(Array.from(mel.magnitude));
+  });
 });

@@ -52,7 +52,6 @@ function addNoiseBurst(out: Float32Array, at: number, amp: number, decay: number
 
 interface Trace {
   kickHits: number[];
-  snareHits: number[];
   time: number[];
   kick: number[];
   snare: number[];
@@ -60,13 +59,12 @@ interface Trace {
 }
 
 function run(env: BandEnvelopes, signal: Float32Array, offset = 0): Trace {
-  const trace: Trace = { kickHits: [], snareHits: [], time: [], kick: [], snare: [], air: [] };
+  const trace: Trace = { kickHits: [], time: [], kick: [], snare: [], air: [] };
   for (let pos = 0; pos < signal.length; pos += QUANTUM) {
     const end = Math.min(pos + QUANTUM, signal.length);
     env.push(signal.subarray(pos, end));
     const t = offset + end / SR;
     if (env.takeKickHit()) trace.kickHits.push(t);
-    if (env.takeSnareHit()) trace.snareHits.push(t);
     trace.time.push(t);
     trace.kick.push(env.value.kick);
     trace.snare.push(env.value.snare);
@@ -95,7 +93,7 @@ describe('BandEnvelopes', () => {
     const env = new BandEnvelopes(SR);
     const trace = run(env, tone(3000, 0.2));
     expect(maxIn(trace, trace.kick, 0, 0.2)).toBeLessThan(0.15);
-    expect(env.value.snare).toBeGreaterThan(0.5);
+    expect(maxIn(trace, trace.snare, 0, 0.2)).toBeGreaterThan(0.5);
   });
 
   it('reports one kick hit per burst', () => {
@@ -166,17 +164,23 @@ describe('BandEnvelopes', () => {
     expect(maxIn(trace, trace.snare, 0.5, 1)).toBeLessThan(0.1);
   });
 
-  it('fires snare hits on noise bursts but not on steady noise', () => {
+  it('opens the snare band on noise bursts but not on steady noise', () => {
     const rand = rng(11);
     const bursts = new Float32Array(3 * SR);
-    for (let t = 0.5; t < 2.9; t += 0.25) addNoiseBurst(bursts, t, 0.5, 0.03, false, rand);
+    const at: number[] = [];
+    for (let t = 0.5; t < 2.9; t += 0.25) {
+      at.push(t);
+      addNoiseBurst(bursts, t, 0.5, 0.03, false, rand);
+    }
     const env = new BandEnvelopes(SR);
-    expect(run(env, bursts).snareHits.length).toBe(10);
+    const trace = run(env, bursts);
+    for (const t of at) expect(maxIn(trace, trace.snare, t, t + 0.1)).toBeGreaterThan(0.8);
 
     const steady = new Float32Array(3 * SR);
     for (let i = 0; i < steady.length; i++) steady[i] = 0.3 * Math.min(1, i / (0.5 * SR)) * rand();
     env.reset();
-    expect(run(env, steady).snareHits.length).toBeLessThanOrEqual(1);
+    const flat = run(env, steady);
+    expect(maxIn(flat, flat.snare, 0.6, 3)).toBeLessThan(0.2);
   });
 
   it('reads zero in silence', () => {

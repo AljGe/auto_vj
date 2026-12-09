@@ -578,4 +578,43 @@ describe('ShowPipeline demo and envelopes', () => {
       expect(rig.envs[rig.envs.length - 1].wallTime).toBeCloseTo(contextEnd + 0.05, 9);
     }
   });
+
+  it('applies visualOffsetMs to mod.dropAt so it aligns with predrop and drop cues', () => {
+    const offsetMs = 120;
+    const rig = makeRig({ visualOffsetMs: offsetMs });
+    rig.now = 3;
+    rig.pipeline.startDemo();
+    const beat = 60 / 128;
+    const bar = 4 * beat;
+    while (rig.now < 3 + 25 * bar) {
+      rig.now += 0.004;
+      rig.pipeline.poll();
+    }
+    const predrop = rig.cues.find((c) => c.msg.cue.kind === 'sting' && c.msg.cue.trigger === 'predrop')!;
+    const dropCut = rig.cues.find((c) => c.msg.cue.kind === 'cut' && c.msg.cue.sceneId === 'drp')!;
+    const forecast = rig.mods.find((m) => m.msg.dropAt !== undefined && (m.msg.dropConf ?? 0) >= 0.5)!;
+    expect(predrop).toBeDefined();
+    expect(dropCut).toBeDefined();
+    expect(forecast).toBeDefined();
+    expect(forecast.msg.dropAt!).toBeCloseTo(dropCut.msg.at, 6);
+    expect(forecast.msg.dropAt!).toBeCloseTo(predrop.msg.at + bar, 6);
+  });
+
+  it('feeds each frame of a multi-frame block its own magnitude spectrum', async () => {
+    const rig = makeRig();
+    const seen: Float32Array[] = [];
+    const origPush = rig.pipeline['parts'].spectral.push.bind(rig.pipeline['parts'].spectral);
+    rig.pipeline['parts'].spectral.push = (mag, mel) => {
+      seen.push(mag.slice());
+      return origPush(mag, mel);
+    };
+    const block = new Float32Array(2600);
+    for (let i = 600; i < block.length; i++) block[i] = Math.sin((2 * Math.PI * 4000 * i) / SAMPLE_RATE);
+    await rig.pipeline.pushQuantum(block, 0, 120);
+    expect(seen.length).toBeGreaterThanOrEqual(4);
+    const firstEnergy = seen[0].reduce((s, v) => s + v * v, 0);
+    const lastEnergy = seen[seen.length - 1].reduce((s, v) => s + v * v, 0);
+    expect(firstEnergy).toBeLessThan(1e-6);
+    expect(lastEnergy).toBeGreaterThan(1e-2);
+  });
 });

@@ -508,6 +508,42 @@ describe('ShowDirector drops', () => {
     expect(rig.director.state).toBe('DROP');
   });
 
+  it('measures the armed beat from its first onset, not a softer second one', () => {
+    const rig = new Rig();
+    rig.groove(8, -6);
+    rig.beats(2, QUIET);
+    rig.bars(3, { ...GAP, levelDb: -20 });
+    rig.beats(2, { ...GAP, levelDb: -20 });
+    rig.beats(METER + 2, { ...GAP, levelDb: -20 });
+    while (rig.beatInBar !== 1) rig.beat({ ...GAP, levelDb: -20 });
+    // The bar-line kick is hard enough; a bass note 14 ms later is not, and it
+    // lands just before the probe window closes.
+    const t = rig.lastWall + DEFAULT_DIRECTOR_CONFIG.kickLatencyMs / 1000;
+    const hard = 10 ** (-5 / 20);
+    const soft = 10 ** (-20 / 20);
+    rig.director.onAudio(t, true, hard);
+    rig.director.onAudio(t + 0.0058, false, hard);
+    rig.director.onAudio(t + 0.0116, false, hard);
+    rig.director.onAudio(t + 0.0145, true, soft);
+    rig.director.onAudio(t + 0.0174, false, soft);
+    expect(rig.director.state).toBe('DROP');
+  });
+
+  it('retracts a kickless build drop whose beat is far under the groove', () => {
+    const rig = new Rig();
+    rig.groove(8, -6);
+    rig.beats(2, QUIET);
+    rig.bars(3, { ...GAP, levelDb: -20 });
+    rig.beats(2, { ...GAP, levelDb: -20 });
+    rig.beats(METER + 2, { ...GAP, levelDb: -20 });
+    while (rig.beatInBar !== 1) rig.beat({ ...GAP, levelDb: -20 });
+    rig.kick(-5);
+    expect(rig.director.state).toBe('DROP');
+    // The beat's features: a kick, but 14 dB under the groove's kicks.
+    rig.beat({ ...GAP, kickPresent: true, levelDb: -20 });
+    expect(rig.director.state).toBe('BUILDUP');
+  });
+
   for (const pattern of [
     { name: 'one kick per bar in 3/4', meter: 3, every: 3 },
     { name: 'one kick per bar in 4/4', meter: 4, every: 4 },
@@ -990,5 +1026,246 @@ describe('style sets', () => {
     const rig = new Rig({ scenes: [{ id: 'p', tags: ['GROOVE'], styles: ['inner-landscape'] }] });
     const mod = rig.beat().mod;
     expect(mod.style).toBe('inner-landscape');
+  });
+});
+
+describe('duality', () => {
+  const DUAL: CatalogScene[] = [
+    { id: 'aero-gro', tags: ['GROOVE', 'BUILDUP'], styles: ['extinct'] },
+    { id: 'aero-drp', tags: ['DROP', 'PEAK'], styles: ['extinct'] },
+    { id: 'fossil-gro', tags: ['GROOVE', 'BUILDUP'], styles: ['fossil-record'] },
+    { id: 'fossil-drp', tags: ['DROP', 'PEAK'], styles: ['fossil-record'] },
+    { id: 'inner-amb', tags: ['AMBIENT', 'COOLDOWN'], styles: ['inner-landscape'] },
+    { id: 'inner-bld', tags: ['BUILDUP', 'AMBIENT'], styles: ['inner-landscape'] },
+    { id: 'lab', tags: ['GROOVE', 'AMBIENT', 'DROP'], styles: ['light-lab'] },
+  ];
+  const sideOf = (id: string) => (id.startsWith('inner') ? 'dark' : id.startsWith('lab') ? 'none' : 'light');
+  const darkFx = new Set(TRANSITIONS.filter((t) => t.worlds.includes('dark')).map((t) => t.id));
+
+  it('is the default and swings with the music: groove light, breakdown and its build dark, drop light', () => {
+    expect(DEFAULT_SHOW_SETTINGS.styleSet).toBe('duality');
+    const rig = new Rig({ scenes: DUAL });
+    rig.groove(8, -6);
+    expect(rig.director.world).toBe('light');
+    expect(rig.beat().mod.world).toBe('light');
+    const grooveEnd = rig.cues.length;
+    rig.beats(2, QUIET);
+    expect(rig.director.state).toBe('AMBIENT');
+    expect(rig.director.world).toBe('dark');
+    expect(rig.director.style).toBe('inner-landscape');
+    const breakdown = ofKind(rig.cues.slice(grooveEnd), 'sting');
+    expect(breakdown.map((s) => [s.trigger, s.world])).toEqual([['breakdown', 'dark']]);
+
+    rig.bars(3, { ...GAP, levelDb: -20 });
+    rig.beats(2, { ...GAP, levelDb: -20 });
+    expect(rig.director.state).toBe('BUILDUP');
+    expect(rig.director.world).toBe('dark');
+    rig.beats(METER + 2, { ...GAP, levelDb: -20 });
+    while (rig.beatInBar !== 1) rig.beat({ ...GAP, levelDb: -20 });
+    const beforeDrop = rig.cues.length;
+    rig.kick(-5);
+    expect(rig.director.state).toBe('DROP');
+    expect(rig.director.world).toBe('light');
+    const dropCut = ofKind(rig.cues.slice(beforeDrop), 'cut');
+    expect(dropCut.length).toBe(1);
+    expect(sideOf(dropCut[0].sceneId)).toBe('light');
+    expect(dropCut[0].sceneId.endsWith('-drp')).toBe(true);
+    expect(ofKind(rig.cues.slice(beforeDrop), 'sting')[0].world).toBe('light');
+
+    // Dark-side crossfades only use transitions made for the dark side.
+    const cuts = ofKind(rig.cues, 'cut');
+    for (const c of cuts) expect(sideOf(c.sceneId)).not.toBe('none');
+    for (const c of cuts.filter((c) => sideOf(c.sceneId) === 'dark' && c.fx)) expect(darkFx.has(c.fx!)).toBe(true);
+    expect(cuts.some((c) => sideOf(c.sceneId) === 'dark')).toBe(true);
+
+    // The cuts that change side say so: the glass breaks into the dark; the drop stays a hard cut, blown out into the light.
+    const crossing = cuts.filter((c) => c.cross);
+    expect(crossing.map((c) => [c.cross, c.transition, c.fx ?? null])).toEqual([
+      ['dark', 'xfade', 'glass-drain'],
+      ['light', 'hard', 'blowout'],
+    ]);
+    expect(crossing[1]).toEqual(dropCut[0]);
+    // Kept for crossings: never drawn for an ordinary cut.
+    for (const c of cuts.filter((c) => !c.cross)) expect(['glass-drain', 'blowout']).not.toContain(c.fx);
+  });
+
+  it('a crossing transition switched off falls back to the side\'s own pool', () => {
+    const rig = new Rig({ scenes: DUAL, settings: { transitionsOff: ['glass-drain'] } });
+    rig.groove(8, -6);
+    rig.beats(2, QUIET);
+    rig.bars(3, QUIET);
+    const into = ofKind(rig.cues, 'cut').find((c) => c.cross === 'dark')!;
+    expect(into.transition).toBe('xfade');
+    expect(into.fx).not.toBe('glass-drain');
+    expect(darkFx.has(into.fx!)).toBe(true);
+  });
+
+  it('moves to the other light set on the next return to the light side', () => {
+    const rig = new Rig({ scenes: DUAL });
+    rig.groove(8, -6);
+    const first = rig.director.style;
+    rig.beats(2, QUIET);
+    rig.bars(3, QUIET);
+    expect(rig.director.world).toBe('dark');
+    rig.groove(2, 0);
+    rig.groove(2, -6);
+    expect(rig.director.state).toBe('GROOVE');
+    expect(rig.director.world).toBe('light');
+    expect(['extinct', 'fossil-record']).toContain(rig.director.style);
+    expect(rig.director.style).not.toBe(first);
+    const last = ofKind(rig.cues, 'cut').pop()!;
+    expect(sideOf(last.sceneId)).toBe('light');
+  });
+
+  it('falls back to auto cycling without sets on both sides, and leaves mods and stings unmarked', () => {
+    const rig = new Rig({ scenes: DUAL.filter((s) => sideOf(s.id) !== 'dark') });
+    expect(rig.director.duality).toBe(false);
+    expect(rig.director.world).toBeNull();
+    const res = rig.beat();
+    expect(res.mod.world).toBeUndefined();
+    rig.bars(DEFAULT_DIRECTOR_CONFIG.styleMaxBars + 1);
+    expect(rig.director.style).not.toBe('extinct');
+    for (const s of ofKind(rig.cues, 'sting')) expect(s.world).toBeUndefined();
+
+    const auto = new Rig({ scenes: DUAL, settings: { styleSet: 'auto' } });
+    expect(auto.director.world).toBeNull();
+    expect(auto.beat().mod.world).toBeUndefined();
+  });
+
+  it('nextStyle steps within the side on screen', () => {
+    const rig = new Rig({ scenes: DUAL });
+    rig.bars(2);
+    const from = rig.director.style;
+    const cut = rig.director.command('nextStyle', rig.wall);
+    expect(cut.length).toBe(1);
+    expect(rig.director.world).toBe('light');
+    expect(rig.director.style).not.toBe(from);
+    expect(sideOf((cut[0].cue as CueOf<'cut'>).sceneId)).toBe('light');
+  });
+});
+
+describe('retraction, dissolve opt-out, and Donk scoping', () => {
+  it('restores hue, leftBuildBeat, peak stats and strobe state on retract', () => {
+    const rig = new Rig({
+      scenes: [
+        { id: 'amb', tags: ['AMBIENT'] },
+        { id: 'gro', tags: ['GROOVE'] },
+        { id: 'bld', tags: ['BUILDUP'] },
+        // DROP scene also carries BUILDUP so queueCut alone would have cancelled the cut back.
+        { id: 'drp', tags: ['DROP', 'BUILDUP'] },
+      ],
+    });
+    rig.bars(8);
+    const preMod = rig.buildWithGap().mod;
+    const preHuePalette = preMod.palette;
+    rig.director.setActiveScene('bld');
+    rig.kick();
+    expect(rig.director.state).toBe('DROP');
+    expect(rig.director.activeScene).toBe('drp');
+    // Retract on the next beat (still in GAP, no kick).
+    const retracted = rig.beat(GAP);
+    expect(rig.director.state).toBe('BUILDUP');
+    expect(retracted.mod.palette).toEqual(preHuePalette);
+    expect(ofKind(retracted.cues, 'strobe').map((s) => s.on)).toEqual([false]);
+    // On the next bar line, the director cuts back away from the DROP scene.
+    const beforeBar = rig.cues.length;
+    rig.bars(1, GAP);
+    expect(ofKind(rig.cues.slice(beforeBar), 'cut').some((c) => c.sceneId === 'bld')).toBe(true);
+  });
+
+  it('respects transitionsOff when dissolve and all smooth transitions are disabled', () => {
+    const allSmooth = TRANSITIONS.filter((t) => !t.crossing && t.smooth).map((t) => t.id);
+    expect(allSmooth).toContain('dissolve');
+    const rig = new Rig({ settings: { transitionsOff: allSmooth } });
+    rig.bars(8);
+    rig.beat();
+    const from = rig.cues.length;
+    rig.beats(2, QUIET);
+    rig.bars(2, QUIET);
+    const ambCuts = ofKind(rig.cues.slice(from), 'cut').filter((c) => c.sceneId === 'amb');
+    expect(ambCuts.length).toBeGreaterThan(0);
+    for (const c of ambCuts) {
+      expect(c.transition).toBe('hard');
+      expect(c.fx).toBeUndefined();
+    }
+  });
+
+  it('scopes Donk transitions to Fossil Record, while allowing explicit opt-in', () => {
+    const donk = new Set(TRANSITIONS.filter((t) => t.family === 'donk').map((t) => t.id));
+    const nonDonkPunch = TRANSITIONS.filter((t) => !t.crossing && t.punch && t.family !== 'donk').map((t) => t.id);
+
+    const extinct = new Rig({
+      scenes: [
+        { id: 'e1', tags: ['GROOVE'], styles: ['extinct'] },
+        { id: 'e2', tags: ['GROOVE'], styles: ['extinct'] },
+      ],
+      settings: { styleSet: 'extinct', cutRate: 2 },
+    });
+    extinct.bars(80);
+    const extinctFx = ofKind(extinct.cues, 'cut').map((c) => c.fx).filter((x): x is string => Boolean(x));
+    expect(extinctFx.length).toBeGreaterThan(4);
+    for (const fx of extinctFx) expect(donk.has(fx)).toBe(false);
+
+    const fossil = new Rig({
+      scenes: [
+        { id: 'f1', tags: ['GROOVE'], styles: ['fossil-record'] },
+        { id: 'f2', tags: ['GROOVE'], styles: ['fossil-record'] },
+      ],
+      settings: { styleSet: 'fossil-record', cutRate: 2 },
+    });
+    fossil.bars(120);
+    const fossilFx = ofKind(fossil.cues, 'cut').map((c) => c.fx).filter((x): x is string => Boolean(x));
+    expect(fossilFx.some((fx) => donk.has(fx))).toBe(true);
+
+    // Explicit opt-in: disabling all non-Donk punch transitions lets Donk run outside Fossil Record.
+    const optIn = new Rig({
+      scenes: [
+        { id: 'e1', tags: ['GROOVE'], styles: ['extinct'] },
+        { id: 'e2', tags: ['GROOVE'], styles: ['extinct'] },
+      ],
+      settings: { styleSet: 'extinct', cutRate: 2, transitionsOff: nonDonkPunch },
+    });
+    optIn.bars(25);
+    const optInFx = ofKind(optIn.cues, 'cut').map((c) => c.fx).filter((x): x is string => Boolean(x));
+    expect(optInFx.length).toBeGreaterThan(2);
+    for (const fx of optInFx) expect(donk.has(fx)).toBe(true);
+  });
+
+  it('scopes Extinct Futures transitions to the extinct set, not Fossil Record or dark side', () => {
+    const extinctFxSet = new Set(TRANSITIONS.filter((t) => t.family === 'extinct').map((t) => t.id));
+    expect(extinctFxSet).toEqual(new Set(['aero-wipe', 'ink-bloom', 'alegria-wipe']));
+
+    const extinct = new Rig({
+      scenes: [
+        { id: 'e1', tags: ['GROOVE'], styles: ['extinct'] },
+        { id: 'e2', tags: ['GROOVE'], styles: ['extinct'] },
+      ],
+      settings: { styleSet: 'extinct', cutRate: 2 },
+    });
+    extinct.bars(120);
+    const extinctFx = ofKind(extinct.cues, 'cut').map((c) => c.fx).filter((x): x is string => Boolean(x));
+    expect(extinctFx.some((fx) => extinctFxSet.has(fx))).toBe(true);
+
+    const fossil = new Rig({
+      scenes: [
+        { id: 'f1', tags: ['GROOVE'], styles: ['fossil-record'] },
+        { id: 'f2', tags: ['GROOVE'], styles: ['fossil-record'] },
+      ],
+      settings: { styleSet: 'fossil-record', cutRate: 2 },
+    });
+    fossil.bars(80);
+    const fossilFx = ofKind(fossil.cues, 'cut').map((c) => c.fx).filter((x): x is string => Boolean(x));
+    for (const fx of fossilFx) expect(extinctFxSet.has(fx)).toBe(false);
+
+    const inner = new Rig({
+      scenes: [
+        { id: 'i1', tags: ['AMBIENT'], styles: ['inner-landscape'] },
+        { id: 'i2', tags: ['AMBIENT'], styles: ['inner-landscape'] },
+      ],
+      settings: { styleSet: 'inner-landscape', cutRate: 2 },
+    });
+    inner.bars(80, QUIET);
+    const innerFx = ofKind(inner.cues, 'cut').map((c) => c.fx).filter((x): x is string => Boolean(x));
+    for (const fx of innerFx) expect(extinctFxSet.has(fx)).toBe(false);
   });
 });

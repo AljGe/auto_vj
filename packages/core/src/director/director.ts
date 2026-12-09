@@ -37,6 +37,14 @@
  * cooldown or ambient phrase cut after `styleMaxBars`; never inside a build,
  * drop or peak, so a build and its drop share one look.
  *
+ * Duality. With the `duality` choice and a catalog that has sets on both
+ * sides, the side follows the music instead of a timer: breakdowns and the
+ * wind-down are the dark side, grooves, drops and peaks the light side, and a
+ * build stays on the side it began on (a build out of a breakdown rises in the
+ * dark and its drop snaps to the light). Each change of side moves to the
+ * next set of that side; within a side, sets still rotate after
+ * `styleMaxBars`. Transitions and stings are drawn from the side on screen.
+ *
  * Forecast. Every mod carries the director's guess of the next drop (`dropAt`,
  * `dropConf`) so the visuals can build towards it: an armed beat, otherwise the
  * phrase boundary a running build points at, otherwise the next boundary of a
@@ -48,8 +56,8 @@
 import type { BeatFeatures } from '../features/structure';
 import { DEFAULT_DIRECTOR_CONFIG, type DirectorConfig } from './defaults';
 import { modFor, mulberry32, paletteFor } from './palettes';
-import { STYLE_ALL, STYLE_AUTO, styleOrder, tintPalette } from './styles';
-import { TRANSITION_DEFAULT, transitionPool } from './transitions';
+import { STYLE_ALL, STYLE_AUTO, STYLE_DUALITY, styleOrder, tintPalette, worldFor, worldOf } from './styles';
+import { TRANSITION_DEFAULT, crossingFx, transitionPool } from './transitions';
 import type {
   Cue,
   CueMsg,
@@ -61,6 +69,7 @@ import type {
   ShowSettings,
   StingTrigger,
   StrobeSubdivision,
+  World,
 } from './types';
 import { DEFAULT_SHOW_SETTINGS } from './types';
 
@@ -95,8 +104,19 @@ interface Provisional {
   state: DirectorState;
   stateSince: number;
   lastDropBeat: number;
+  leftBuildBeat: number;
   anchor: number;
+  anchorSet: boolean;
   phraseLen: number;
+  peakSum: number;
+  peakCount: number;
+  hue: number;
+  strobeTop: number;
+  activeSceneId: string;
+  world: World;
+  styleId: string;
+  styleSince: number;
+  worldSet: Record<World, string>;
 }
 
 /** Short level measurement that starts on a kick onset. */
@@ -106,6 +126,8 @@ interface Probe {
   n: number;
   armed: Armed | null;
   kickAt: number;
+  /** Director state when the probe started; a change makes the probe stale. */
+  state: DirectorState;
 }
 
 const RECENT = 2;
@@ -159,6 +181,9 @@ export class ShowDirector {
   private styles: string[] = [];
   private styleId = '';
   private styleSince = 0;
+  /** Duality side on screen, and the set each side last used. */
+  private worldValue: World = 'light';
+  private worldSet: Record<World, string> = { light: '', dark: '' };
   private tension = 0;
   private lastLevel = -60;
 
@@ -194,7 +219,7 @@ export class ShowDirector {
   private anchorSet = false;
   private phraseLen: number;
   private lastCutBeat = NEVER;
-  private pendingCut: { sceneId: string; xfadeMs: number } | null = null;
+  private pendingCut: { sceneId: string; xfadeMs: number; cross?: World } | null = null;
   private strobe: StrobeState = STROBE_OFF;
   /** Index into STROBE_RATES of the fastest rate under the cap at the current tempo. */
   private strobeTop = -1;
@@ -288,6 +313,8 @@ export class ShowDirector {
     this.activeTags = [];
     this.recent = [];
     this.styleSince = 0;
+    this.worldSet = { light: '', dark: '' };
+    if (this.duality) this.enterWorld(worldFor(this.stateValue, this.worldValue));
   }
 
   setCatalog(scenes: CatalogScene[]): void {
@@ -299,6 +326,7 @@ export class ShowDirector {
       this.styleId = this.styles[0] ?? '';
       this.styleSince = this.beat;
     }
+    if (this.duality && worldOf(this.styleId) !== this.worldValue) this.enterWorld(this.worldValue);
   }
 
   applySettings(s: ShowSettings): void {
@@ -312,6 +340,9 @@ export class ShowDirector {
       if (this.styleId !== pinned) this.styleSince = this.beat;
       this.styleId = pinned;
     }
+    if (this.duality && worldOf(this.styleId) !== worldFor(this.stateValue, this.worldValue)) {
+      this.enterWorld(worldFor(this.stateValue, this.worldValue));
+    }
     if (this.style !== before) this.restyle();
   }
 
@@ -321,6 +352,23 @@ export class ShowDirector {
     if (choice === STYLE_ALL || this.styles.length === 0) return '';
     if (choice !== STYLE_AUTO && this.styles.includes(choice)) return choice;
     return this.styleId;
+  }
+
+  /** Duality mode is chosen and the catalog has sets on both sides. */
+  get duality(): boolean {
+    if ((this.settings.styleSet ?? STYLE_AUTO) !== STYLE_DUALITY) return false;
+    return this.worldSets('light').length > 0 && this.worldSets('dark').length > 0;
+  }
+
+  /** Sets rotate on their own: auto mode, or Duality without sets on both sides. */
+  private get cycling(): boolean {
+    const choice = this.settings.styleSet ?? STYLE_AUTO;
+    return choice === STYLE_AUTO || (choice === STYLE_DUALITY && !this.duality);
+  }
+
+  /** The Duality side on screen; null outside Duality mode. */
+  get world(): World | null {
+    return this.duality ? this.worldValue : null;
   }
 
   /** Style set ids the catalog uses, in cycling order. */
@@ -405,8 +453,11 @@ export class ShowDirector {
       const lateConfirmed =
         candidate !== null && candidate.beat === this.beat - step && this.featuresConfirm(candidate, level);
       // A build that keeps its kick up to the drop: only the features show it.
+      // A build that never had a kick has no peak to compare against, so it
+      // goes through the armed path (with its own margin) instead.
       const gapless =
         this.stateValue === 'BUILDUP' &&
+        this.buildPeak > NEVER &&
         this.beat - this.stateSince >= 2 * unit &&
         prevWasBarStart &&
         (f.lowReturn === true || level - this.buildPeak >= this.cfg.dropStepDb);
@@ -430,9 +481,10 @@ export class ShowDirector {
     this.updateForecast(f);
 
     if (this.pendingCut && input.barStart && this.settings.autoDirector) {
-      const { sceneId, xfadeMs } = this.pendingCut;
+      const { sceneId, xfadeMs, cross } = this.pendingCut;
       this.pendingCut = null;
-      cues.push(this.cutMsg(sceneId, 'xfade', xfadeMs, at, this.pickFx(this.stateValue, false)));
+      const fx = (cross && crossingFx(cross, this.settings.transitionsOff ?? [])) || this.pickFx(this.stateValue, false);
+      cues.push(fx ? this.cutMsg(sceneId, 'xfade', xfadeMs, at, fx, cross) : this.cutMsg(sceneId, 'hard', 0, at, null, cross));
     }
     if (!changed && this.stateValue === before) this.onPhrase(input.barStart, at, cues);
 
@@ -472,9 +524,28 @@ export class ShowDirector {
         this.takeDrop(a, kickAt, cues);
         return { cues, mod: this.modMsg() };
       }
-      this.probe = { until: wallTime + this.cfg.probeMs / 1000, sum: rms * rms, n: 1, armed: a, kickAt };
+      // A second onset inside the window must not replace the first probe: the
+      // armed beat gets one measurement, and the earliest onset is the kick.
+      // A reference probe (armed null) yields to the armed one: the drop matters more.
+      if (!this.probe || this.probe.armed === null) {
+        this.probe = {
+          until: wallTime + this.cfg.probeMs / 1000,
+          sum: rms * rms,
+          n: 1,
+          armed: a,
+          kickAt,
+          state: this.stateValue,
+        };
+      }
     } else if (!this.probe && this.inKickSection()) {
-      this.probe = { until: wallTime + this.cfg.probeMs / 1000, sum: rms * rms, n: 1, armed: null, kickAt };
+      this.probe = {
+        until: wallTime + this.cfg.probeMs / 1000,
+        sum: rms * rms,
+        n: 1,
+        armed: null,
+        kickAt,
+        state: this.stateValue,
+      };
     }
     return out;
   }
@@ -485,9 +556,10 @@ export class ShowDirector {
     // A manual cut replaces whatever the director had queued.
     this.pendingCut = null;
     if (cmd === 'nextStyle') {
-      const choice = this.settings.styleSet ?? STYLE_AUTO;
       // A pinned or ignored set is the operator's own choice; there is nothing to step.
-      if (choice !== STYLE_AUTO || this.styles.length < 2) return [];
+      if (this.duality) {
+        if (this.worldSets(this.worldValue).length < 2) return [];
+      } else if (!this.cycling || this.styles.length < 2) return [];
       this.advanceStyle();
     }
     const sceneId = this.choose(this.stateValue);
@@ -538,6 +610,7 @@ export class ShowDirector {
       dropConf: 0,
     };
     if (this.style !== '') msg.style = this.style;
+    if (this.duality) msg.world = this.worldValue;
     if (this.forecastBeat >= this.beat && this.stateValue !== 'DROP') {
       msg.dropAt = this.beatWall + (this.forecastBeat - this.beat) * this.period;
       msg.dropConf = this.forecastConf;
@@ -594,6 +667,14 @@ export class ShowDirector {
     this.stateValue = next;
     this.stateSince = entryBeat;
     this.armed = null;
+    let cross: World | undefined;
+    if (this.duality) {
+      const side = worldFor(next, this.worldValue);
+      if (side !== this.worldValue) {
+        this.enterWorld(side);
+        cross = side;
+      }
+    }
 
     switch (next) {
       case 'DROP': {
@@ -605,7 +686,8 @@ export class ShowDirector {
         this.hue = (this.hue + 0.382) % 1;
         this.sting('drop', at, cues);
         if (this.settings.autoDirector) {
-          cues.push(this.cutMsg(this.choose('DROP'), 'hard', 0, at));
+          const fx = cross ? crossingFx(cross, this.settings.transitionsOff ?? []) : null;
+          cues.push(this.cutMsg(this.choose('DROP'), 'hard', 0, at, fx, cross));
           this.flash(1, at, cues);
         }
         break;
@@ -614,15 +696,15 @@ export class ShowDirector {
         this.sting('peak', at, cues);
         break;
       case 'COOLDOWN':
-        this.queueCut('COOLDOWN', ['COOLDOWN', 'GROOVE'], 2 * barMs);
+        this.queueCut('COOLDOWN', ['COOLDOWN', 'GROOVE'], 2 * barMs, cross);
         break;
       case 'AMBIENT':
         // The breakdown began where the kick stopped.
         if (prev !== 'BUILDUP') this.setAnchor(this.nearestBarStart(entryBeat - this.kickAbsent));
         this.breakdownLevel = null;
         this.sting('breakdown', at, cues);
-        if (this.styleDue(this.cfg.styleMinBars)) this.advanceStyle();
-        this.queueCut('AMBIENT', ['AMBIENT'], 2 * barMs);
+        if (!this.duality && this.styleDue(this.cfg.styleMinBars)) this.advanceStyle();
+        this.queueCut('AMBIENT', ['AMBIENT'], 2 * barMs, cross);
         break;
       case 'GROOVE':
         if (prev === 'AMBIENT') {
@@ -631,7 +713,7 @@ export class ShowDirector {
           this.grooveCount = 0;
         }
         this.sting('groove', at, cues);
-        this.queueCut('GROOVE', ['GROOVE', 'COOLDOWN'], barMs);
+        this.queueCut('GROOVE', ['GROOVE', 'COOLDOWN'], barMs, cross);
         break;
       case 'BUILDUP':
         // A build detected soon after a section change belongs to that phrase.
@@ -648,14 +730,19 @@ export class ShowDirector {
     }
   }
 
-  /** Queue a crossfade for the next bar line unless the scene on screen already fits. */
-  private queueCut(state: DirectorState, fitting: DirectorState[], xfadeMs: number): void {
+  /**
+   * Queue a crossfade for the next bar line unless the scene on screen already
+   * fits. `cross`: the Duality side this section change entered.
+   */
+  private queueCut(state: DirectorState, fitting: DirectorState[], xfadeMs: number, cross?: World): void {
     if (!this.settings.autoDirector) return;
     if (this.activeSceneId !== '' && this.inStyle(this.activeSceneId) && fitting.some((t) => this.activeTags.includes(t))) {
       this.pendingCut = null;
       return;
     }
-    this.pendingCut = { sceneId: this.choose(state), xfadeMs };
+    // A cut that replaces one still queued for a change of side carries the crossing on.
+    const side = cross ?? this.pendingCut?.cross;
+    this.pendingCut = side ? { sceneId: this.choose(state), xfadeMs, cross: side } : { sceneId: this.choose(state), xfadeMs };
   }
 
   private setAnchor(beat: number): void {
@@ -733,7 +820,7 @@ export class ShowDirector {
   /** The slow path: the features of an armed beat, one beat later. */
   private featuresConfirm(a: Armed, level: number): boolean {
     if (a.minDb === null) return true;
-    if (a.from === 'build') return this.grooveLevel === null || level >= this.grooveLevel - 6;
+    if (a.from === 'build') return this.grooveLevel === null || level >= this.grooveLevel - this.cfg.buildConfirmDb;
     if (this.grooveLevel === null || level < this.grooveLevel - this.cfg.returnMarginDb) return false;
     return this.breakdownLevel === null || level - this.breakdownLevel >= this.cfg.returnStepDb;
   }
@@ -749,7 +836,10 @@ export class ShowDirector {
       }
       return null;
     }
-    if (this.armed !== a || this.stateValue === 'DROP' || this.kickRef === null || a.minDb === null) return null;
+    // The beat announcement clears `armed`; that must not orphan a probe it
+    // started. Only a section change makes the measurement stale: the drop is
+    // still taken for the probe's own beat, one beat late at worst.
+    if (this.stateValue !== probe.state || this.kickRef === null || a.minDb === null) return null;
     if (db < this.kickRef + a.minDb) return null;
     const cues: CueMsg[] = [];
     this.takeDrop(a, probe.kickAt, cues);
@@ -762,17 +852,30 @@ export class ShowDirector {
     const floorDb =
       a.from === 'breakdown'
         ? (this.breakdownLevel ?? -100) + this.cfg.returnStepDb / 2
-        : this.buildPeak > NEVER
-          ? this.buildPeak - 6
-          : -100;
+        : this.grooveLevel !== null
+          ? this.grooveLevel - this.cfg.buildConfirmDb
+          : this.buildPeak > NEVER
+            ? this.buildPeak - 6
+            : -100;
     this.provisional = {
       beat: a.beat,
       floorDb,
       state: this.stateValue,
       stateSince: this.stateSince,
       lastDropBeat: this.lastDropBeat,
+      leftBuildBeat: this.leftBuildBeat,
       anchor: this.anchor,
+      anchorSet: this.anchorSet,
       phraseLen: this.phraseLen,
+      peakSum: this.peakSum,
+      peakCount: this.peakCount,
+      hue: this.hue,
+      strobeTop: this.strobeTop,
+      activeSceneId: this.activeSceneId,
+      world: this.worldValue,
+      styleId: this.styleId,
+      styleSince: this.styleSince,
+      worldSet: { ...this.worldSet },
     };
     this.enterState('DROP', at, cues, a.beat);
     this.updateStrobe(at, cues);
@@ -783,10 +886,28 @@ export class ShowDirector {
     this.stateValue = p.state;
     this.stateSince = p.stateSince;
     this.lastDropBeat = p.lastDropBeat;
+    this.leftBuildBeat = p.leftBuildBeat;
     this.anchor = p.anchor;
+    this.anchorSet = p.anchorSet;
     this.phraseLen = p.phraseLen;
-    if (p.state === 'BUILDUP') this.leftBuildBeat = NEVER;
-    this.queueCut(p.state, [p.state], this.period * this.unit * 1000);
+    this.peakSum = p.peakSum;
+    this.peakCount = p.peakCount;
+    this.hue = p.hue;
+    this.strobeTop = p.strobeTop;
+    let cross: World | undefined;
+    if (this.duality && this.worldValue !== p.world) {
+      this.worldValue = p.world;
+      this.styleId = p.styleId;
+      this.styleSince = p.styleSince;
+      this.worldSet = { ...p.worldSet };
+      cross = p.world;
+    }
+    const xfadeMs = this.period * this.unit * 1000;
+    if (this.settings.autoDirector && p.activeSceneId !== '' && p.activeSceneId !== this.activeSceneId && this.inStyle(p.activeSceneId)) {
+      this.pendingCut = cross ? { sceneId: p.activeSceneId, xfadeMs, cross } : { sceneId: p.activeSceneId, xfadeMs };
+    } else {
+      this.queueCut(p.state, [p.state], xfadeMs, cross);
+    }
   }
 
   /** Build escalation and the `predrop` sting. */
@@ -869,9 +990,13 @@ export class ShowDirector {
     if (restyle) this.advanceStyle();
     const sceneId = this.choose(s);
     const punch = this.settings.phraseFx !== false && (s === 'GROOVE' || s === 'PEAK') ? this.pickFx(s, true) : null;
-    if (s === 'AMBIENT') cues.push(this.cutMsg(sceneId, 'xfade', 2 * barMs, at, this.pickFx(s, false)));
-    else if (s === 'COOLDOWN' || restyle) cues.push(this.cutMsg(sceneId, 'xfade', barMs, at, this.pickFx(s, false)));
-    else if (punch) cues.push(this.cutMsg(sceneId, 'xfade', this.period * 1000, at, punch));
+    if (s === 'AMBIENT') {
+      const fx = this.pickFx(s, false);
+      cues.push(fx ? this.cutMsg(sceneId, 'xfade', 2 * barMs, at, fx) : this.cutMsg(sceneId, 'hard', 0, at));
+    } else if (s === 'COOLDOWN' || restyle) {
+      const fx = this.pickFx(s, false);
+      cues.push(fx ? this.cutMsg(sceneId, 'xfade', barMs, at, fx) : this.cutMsg(sceneId, 'hard', 0, at));
+    } else if (punch) cues.push(this.cutMsg(sceneId, 'xfade', this.period * 1000, at, punch));
     else cues.push(this.cutMsg(sceneId, 'hard', 0, at));
     if (s === 'PEAK' && this.settings.intensity >= 0.5) this.flash(0.5, at, cues);
     this.hue = (this.hue + 0.137 + 0.1 * this.rand()) % 1;
@@ -928,18 +1053,41 @@ export class ShowDirector {
   }
 
   private sting(trigger: StingTrigger, at: number, cues: CueMsg[]): void {
-    cues.push({ type: 'cue', at, cue: { kind: 'sting', trigger, period: this.period, meter: this.meter } });
+    const cue: Cue = { kind: 'sting', trigger, period: this.period, meter: this.meter };
+    if (this.duality) cue.world = this.worldValue;
+    cues.push({ type: 'cue', at, cue });
   }
 
-  /** Auto mode only: the current set has run at least this many bars. */
+  /** Auto or Duality mode only: the current set has run at least this many bars. */
   private styleDue(bars: number): boolean {
-    if ((this.settings.styleSet ?? STYLE_AUTO) !== STYLE_AUTO || this.styles.length < 2) return false;
+    if (this.duality) {
+      if (this.worldSets(this.worldValue).length < 2) return false;
+    } else if (!this.cycling || this.styles.length < 2) return false;
     return this.beat - this.styleSince >= bars * this.unit;
   }
 
+  /** The next set: of the side on screen in Duality mode, of all sets otherwise. */
   private advanceStyle(): void {
-    const i = this.styles.indexOf(this.styleId);
-    this.styleId = this.styles[(i + 1) % this.styles.length];
+    const pool = this.duality ? this.worldSets(this.worldValue) : this.styles;
+    const i = pool.indexOf(this.styleId);
+    this.styleId = pool[(i + 1) % pool.length];
+    this.styleSince = this.beat;
+    if (this.duality) this.worldSet[this.worldValue] = this.styleId;
+  }
+
+  /** Set ids of one Duality side the catalog uses, in cycling order. */
+  private worldSets(world: World): string[] {
+    return this.styles.filter((id) => worldOf(id) === world);
+  }
+
+  /** Change side: the set after the one this side used last. */
+  private enterWorld(world: World): void {
+    const pool = this.worldSets(world);
+    this.worldValue = world;
+    if (pool.length === 0) return;
+    const last = pool.indexOf(this.worldSet[world]);
+    this.styleId = last < 0 ? pool[0] : pool[(last + 1) % pool.length];
+    this.worldSet[world] = this.styleId;
     this.styleSince = this.beat;
   }
 
@@ -988,8 +1136,9 @@ export class ShowDirector {
    * every punch transition is switched off.
    */
   private pickFx(state: DirectorState, punch: boolean): string | null {
-    const pool = transitionPool(state, punch, this.settings.transitionsOff ?? []);
-    if (pool.length === 0) return punch ? null : TRANSITION_DEFAULT;
+    const off = this.settings.transitionsOff ?? [];
+    const pool = transitionPool(state, punch, off, this.world ?? undefined, this.style || undefined);
+    if (pool.length === 0) return punch || off.includes(TRANSITION_DEFAULT) ? null : TRANSITION_DEFAULT;
     const fresh = pool.filter((t) => !this.recentFx.includes(t.id));
     const list = fresh.length > 0 ? fresh : pool;
     const id = list[Math.floor(this.fxRand() * list.length)].id;
@@ -998,12 +1147,13 @@ export class ShowDirector {
     return id;
   }
 
-  private cutMsg(sceneId: string, transition: 'hard' | 'xfade', xfadeMs: number, at: number, fx?: string | null): CueMsg {
+  private cutMsg(sceneId: string, transition: 'hard' | 'xfade', xfadeMs: number, at: number, fx?: string | null, cross?: World): CueMsg {
     this.activeSceneId = sceneId;
     this.activeTags = this.catalog.find((s) => s.id === sceneId)?.tags.slice() ?? [];
     this.lastCutBeat = this.beat;
     const cue: Cue = { kind: 'cut', sceneId, transition, xfadeMs };
-    if (transition === 'xfade' && fx) cue.fx = fx;
+    if ((transition === 'xfade' || cross) && fx) cue.fx = fx;
+    if (cross) cue.cross = cross;
     return { type: 'cue', at, cue };
   }
 }

@@ -38,10 +38,17 @@ export class MelFrontend {
   private nextFrame = 0;
   private streamEnd = 0;
   private skipped = false;
+  /**
+   * Linear gain applied inside the log compression only, so the model sees a
+   * quiet input near its training level; `magnitude` stays unscaled.
+   */
+  gain = 1;
   /** Magnitude spectrum of the most recent frame (513 bins). */
   readonly magnitude = new Float32Array(N_BINS);
+  /** Per-frame magnitude spectra aligned with the frames returned by the latest push(). */
+  readonly magnitudes: Float32Array[] = [];
+  private readonly magPool: Float32Array[] = [];
   private readonly mel = new Float32Array(N_MELS);
-
   constructor(fbanks: Float32Array) {
     if (fbanks.length !== N_BINS * N_MELS) {
       throw new Error(`MelFrontend: expected ${N_BINS * N_MELS} filterbank values, got ${fbanks.length}`);
@@ -70,11 +77,23 @@ export class MelFrontend {
     this.streamEnd = samplePos + samples.length;
     this.append(samples, samplePos);
     const frames: Float32Array[] = [];
+    this.magnitudes.length = 0;
     const available = samplePos + samples.length;
     for (;;) {
       const needed = this.nextFrame === 0 ? Math.max(HALF, PREFIX) : this.nextFrame * HOP + HALF;
       if (needed > available) break;
+      const prev = frames.length - 1;
+      if (prev >= 0) {
+        let copy = this.magPool[prev];
+        if (!copy) {
+          copy = new Float32Array(N_BINS);
+          this.magPool[prev] = copy;
+        }
+        copy.set(this.magnitude);
+        this.magnitudes[prev] = copy;
+      }
       frames.push(this.computeFrame(this.nextFrame));
+      this.magnitudes.push(this.magnitude);
       this.nextFrame++;
     }
     return frames;
@@ -100,6 +119,7 @@ export class MelFrontend {
     this.streamEnd = 0;
     this.skipped = false;
     this.magnitude.fill(0);
+    this.magnitudes.length = 0;
   }
 
   /** Restart at `samplePos`: the next frame is the first whose window starts there. */
@@ -178,7 +198,8 @@ export class MelFrontend {
       for (let m = 0; m < N_MELS; m++) mel[m] += mag * fbanks[base + m];
     }
     const out = new Float32Array(N_MELS);
-    for (let m = 0; m < N_MELS; m++) out[m] = Math.log1p(1000 * mel[m]);
+    const scaleMel = 1000 * this.gain;
+    for (let m = 0; m < N_MELS; m++) out[m] = Math.log1p(scaleMel * mel[m]);
     return out;
   }
 

@@ -20,11 +20,22 @@ export class Timeline {
   }
 
   cancel(id: number): void {
-    this.alarms = this.alarms.filter((a) => a.id !== id);
+    this.removeWhere((a) => a.id === id);
   }
 
   cancelTag(tag: string): void {
-    this.alarms = this.alarms.filter((a) => a.tag !== tag);
+    this.removeWhere((a) => a.tag === tag);
+  }
+
+  /** In place: this runs on the beat path, so it must not allocate. */
+  private removeWhere(drop: (a: Alarm) => boolean): void {
+    const alarms = this.alarms;
+    let kept = 0;
+    for (let i = 0; i < alarms.length; i++) {
+      const a = alarms[i];
+      if (!drop(a)) alarms[kept++] = a;
+    }
+    alarms.length = kept;
   }
 
   /**

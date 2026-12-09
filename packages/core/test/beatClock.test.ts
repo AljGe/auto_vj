@@ -55,6 +55,31 @@ describe('BeatClock', () => {
     expect(third.locked).toBe(false);
   });
 
+  it('drops a lock at 5:3 of the true tempo that the true beats keep grazing, and relocks', () => {
+    const clock = new BeatClock();
+    const wrong = (3 * BPM128) / 5;
+    feed(clock, [1, 1 + wrong]);
+    expect(clock.snapshot(1 + wrong).bpm).toBeCloseTo(213.3, 0);
+    const start = 1 + 5 * wrong;
+    const beats = Array.from({ length: 16 }, (_, i) => start + i * BPM128);
+    const out = feed(clock, beats);
+    expect(out.some((o) => !o.locked)).toBe(true);
+    expect(out[out.length - 1].locked).toBe(true);
+    expect(clock.snapshot(beats[beats.length - 1]).bpm).toBeCloseTo(128, 0);
+  });
+
+  it('keeps a correct lock through one spurious beat in four', () => {
+    const clock = new BeatClock();
+    const times: number[] = [];
+    for (let i = 0; i < 32; i++) {
+      times.push(1 + i * BPM128);
+      if (i >= 2 && i % 4 === 2) times.push(1 + (i + 0.4) * BPM128);
+    }
+    const out = feed(clock, times);
+    expect(out.slice(2).every((o) => o.locked)).toBe(true);
+    expect(clock.snapshot(times[times.length - 1]).bpm).toBeCloseTo(128, 1);
+  });
+
   it('votes the meter down to 3 after two 3-beat downbeat spacings', () => {
     const clock = new BeatClock();
     const t0 = 2;
@@ -173,6 +198,39 @@ describe('BeatClock', () => {
     const { starts } = bars(clock, 2, 16, [0, 3, 6, 9, 12, 15]);
     expect(clock.meter).toBe(3);
     expect(starts.filter((i) => i >= 6)).toEqual([6, 9, 12, 15]);
+  });
+
+  it('resets MeterFilter on unlock and on logit-less relock', () => {
+    const clock = new BeatClock();
+    const t0 = 1;
+    // Lock with strong 3/4 downbeat logits so MeterFilter locks onto 3/4.
+    for (let i = 0; i < 18; i++) {
+      clock.onBeat({
+        wallTime: t0 + i * BPM128,
+        downbeat: i % 3 === 0,
+        downbeatLogit: i % 3 === 0 ? 5 : -5,
+        detected: true,
+      });
+    }
+    expect(clock.meter).toBe(3);
+    // Unlock via three off-grid beats.
+    let res = { advanced: 0, barStart: false, locked: true };
+    for (let i = 0; i < 3; i++) {
+      res = clock.onBeat({
+        wallTime: t0 + (18 + i) * BPM128 + 0.35 * BPM128,
+        downbeat: false,
+        detected: true,
+      });
+    }
+    expect(res.locked).toBe(false);
+    // Relock without downbeatLogit (e.g. MIDI clock / demo), then supply weak 4/4 logits.
+    const t1 = t0 + 25 * BPM128;
+    clock.onBeat({ wallTime: t1, downbeat: true, detected: true });
+    clock.onBeat({ wallTime: t1 + BPM128, downbeat: false, detected: true });
+    expect(clock.meter).toBe(4);
+    // A single neutral/4/4 logit must not flip back to the stale pre-unlock 3/4 posterior.
+    clock.onBeat({ wallTime: t1 + 2 * BPM128, downbeat: false, downbeatLogit: -2, detected: true });
+    expect(clock.meter).toBe(4);
   });
 });
 

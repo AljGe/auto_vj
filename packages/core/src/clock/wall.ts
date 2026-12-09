@@ -9,19 +9,29 @@
 export class ContextWallClock {
   private readonly deltas: number[] = [];
   private readonly capacity = 100;
+  /** Smallest delta in `deltas`; recomputed only when that one is evicted. */
+  private min = Infinity;
 
   onQuantum(contextTimeEnd: number, recvPerfMs: number): void {
-    this.deltas.push(recvPerfMs / 1000 - contextTimeEnd);
-    if (this.deltas.length > this.capacity) this.deltas.shift();
+    const delta = recvPerfMs / 1000 - contextTimeEnd;
+    this.deltas.push(delta);
+    if (delta < this.min) this.min = delta;
+    if (this.deltas.length > this.capacity) {
+      const gone = this.deltas.shift()!;
+      if (gone === this.min) {
+        let min = Infinity;
+        for (const d of this.deltas) if (d < min) min = d;
+        this.min = min;
+      }
+    }
   }
 
   wall(contextTime: number): number {
-    let min = Infinity;
-    for (const d of this.deltas) if (d < min) min = d;
-    return contextTime + (Number.isFinite(min) ? min : 0);
+    return contextTime + (Number.isFinite(this.min) ? this.min : 0);
   }
 
   reset(): void {
     this.deltas.length = 0;
+    this.min = Infinity;
   }
 }

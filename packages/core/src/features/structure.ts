@@ -63,10 +63,26 @@ const TENSION_ATTACK = 0.6;
 const TENSION_RELEASE = 0.6;
 const TENSION_HOLD_RELEASE = 0.04;
 const LOW_RETURN = 0.1;
+/** A returning low end must reach this share of the input's usual low share on kick beats. */
+const LOW_PRESENT = 0.4;
+/** Kick beats remembered for the input's usual low share. */
+const LOW_REF_BEATS = 128;
+const LOW_REF_MIN_BEATS = 8;
+const LOW_REF_FLOOR = 0.02;
+/**
+ * Level fall (dB) a low-end return may show against the beats before it. An
+ * input that hardly carries the low end (usual share below 0.3) hears little of
+ * the bass coming back and much of the build's risers going away.
+ */
+const RETURN_FALL_DB = 1;
+const RETURN_FALL_BANDLIMITED_DB = 6;
 const KICK_GAP_BEATS = 6;
 const LOW_RETURN_REFRACTORY = 4;
 const QUIET_DROP_DB = 15;
-const SILENCE_DB = -55;
+/** A beat this far below the loudest recent beat is silence (never louder than SILENCE_FLOOR_DB). */
+const SILENCE_REL_DB = -50;
+const SILENCE_FLOOR_DB = -90;
+const LOUD_DECAY_DB_PER_BEAT = 0.1;
 const KICK_CARRY_FRAMES = 2;
 
 function mean(values: number[], from = 0, to = values.length): number {
@@ -146,6 +162,8 @@ export class StructureFeatures {
   private levels: number[] = [];
   private onsetCounts: number[] = [];
   private lowRatios: number[] = [];
+  private kickLows: number[] = [];
+  private loudDb = -Infinity;
   private rollRates: number[] = [];
   private kickless = 0;
   private sinceLowReturn = LOW_RETURN_REFRACTORY;
@@ -224,21 +242,33 @@ export class StructureFeatures {
     const lo = percentile(this.levels, 0.2);
     const loud = clamp01((levelDb - lo) / Math.max(6, hi - lo));
 
-    const audible = levelDb > SILENCE_DB;
+    this.loudDb = Math.max(levelDb, this.loudDb - LOUD_DECAY_DB_PER_BEAT);
+    const audible = levelDb > Math.max(SILENCE_FLOOR_DB, this.loudDb + SILENCE_REL_DB);
     const recentMax = Math.max(...this.levels.slice(Math.max(0, n - 9), Math.max(1, n - 1)));
     const quiet = !audible || levelDb < recentMax - QUIET_DROP_DB;
     this.quietBeats = quiet ? this.quietBeats + 1 : 0;
 
     // Compared with the highest low share of the last two bars, so a sparse
     // kick pattern (half-time, 3/4) does not look like the bass coming back.
+    // Shares are scaled by the input's usual low share on kick beats: a
+    // band-limited input (laptop microphone) carries a fraction of the low end.
+    const lowRef = this.kickLows.length >= LOW_REF_MIN_BEATS ? Math.max(LOW_REF_FLOOR, percentile(this.kickLows, 0.5)) : 1;
     const lowBefore = n > 1 ? Math.max(...this.lowRatios.slice(Math.max(0, n - 9), n - 1)) : lowRatio;
     const levelBefore = n > 1 ? mean(this.levels, n - 5, n - 1) : levelDb;
+    const lowPresent = lowRef === 1 || lowRatio >= LOW_PRESENT * lowRef;
+    const limited = clamp01((0.6 - lowRef) / 0.3);
+    const allowedFall = RETURN_FALL_DB + limited * (RETURN_FALL_BANDLIMITED_DB - RETURN_FALL_DB);
     const lowReturn =
       kickPresent &&
       n > 4 &&
+      lowPresent &&
       this.sinceLowReturn >= LOW_RETURN_REFRACTORY &&
-      levelDb >= levelBefore - 1 &&
-      (lowRatio - lowBefore >= LOW_RETURN || this.kickless >= KICK_GAP_BEATS);
+      levelDb >= levelBefore - allowedFall &&
+      ((lowRatio - lowBefore) / Math.min(1, lowRef) >= LOW_RETURN || this.kickless >= KICK_GAP_BEATS);
+    if (kickPresent && audible) {
+      this.kickLows.push(lowRatio);
+      if (this.kickLows.length > LOW_REF_BEATS) this.kickLows.shift();
+    }
     this.kickless = kickPresent ? 0 : this.kickless + 1;
     this.sinceLowReturn = lowReturn ? 0 : this.sinceLowReturn + 1;
 
@@ -336,6 +366,8 @@ export class StructureFeatures {
     this.levels = [];
     this.onsetCounts = [];
     this.lowRatios = [];
+    this.kickLows = [];
+    this.loudDb = -Infinity;
     this.rollRates = [];
     this.kickless = 0;
     this.sinceLowReturn = LOW_RETURN_REFRACTORY;
