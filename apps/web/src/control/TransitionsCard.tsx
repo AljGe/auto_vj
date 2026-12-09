@@ -34,7 +34,7 @@ const Chip = memo(function Chip({
   on: boolean;
   live: boolean;
 }) {
-  const pace = t.smooth && t.punch ? 'bar or beat' : t.punch ? 'one beat' : 'a bar or more';
+  const pace = t.minBeats ? `at least ${t.minBeats} beats` : t.smooth && t.punch ? 'bar or beat' : t.punch ? 'one beat' : 'a bar or more';
   return (
     <span className={['fx', on ? '' : 'off', live ? 'playing' : ''].join(' ').trim()} data-fx={t.id}>
       <button type="button" className="fx-fire" title={`Cut to the next scene through ${t.name} now (${pace})`} onClick={() => engine.fireTransition(t.id)}>

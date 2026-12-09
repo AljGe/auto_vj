@@ -285,8 +285,13 @@ iris, light wipe), classic slideware ones (cube, flip, doors, page curl, crumple
 paper, shatter, blinds, checkerboard), **Extinct Futures** wipes (Aero water wipe,
 Vectorhearts ink, Alegria arm, auto-picked in Extinct Futures) and extinct novelty ones,
 the **Donk** family (star wipe, heart wipe, newspaper spin, tube off, dial-up, goo,
-meteor, hypno spiral, jelly), which the director scopes to **Fossil Record** (or uses if
-all other transitions are switched off). The director picks smooth ones for its bar-long
+meteor, hypno spiral, jelly, Rex chomp: a T-rex behind the screen bites through the
+glass on the beats, cracking it and knocking shards out, then drags the rest away; egg hatch: the screen cracks like an eggshell
+on the beats and a baby rex pops out; iris peek: a cartoon iris shuts, a rex bursts
+through the black card and roars; claw tear: talon slashes rip the screen, then peel it
+off like wallpaper), which the director scopes to **Fossil Record** (or uses if
+all other transitions are switched off). These four gags always run at least a bar
+(`minBeats` in the transition registry), on phrase cuts and from the Fire length alike. The director picks smooth ones for its bar-long
 three. With **Beat transitions on phrase cuts** on (the default), groove and peak phrase
 hard. In the Transitions card, click a name to cut to the next scene through it now,
 over the **Fire length**, and untick it to keep the director from picking it; **all** and
@@ -326,9 +331,9 @@ from the current set and pulls the palette towards the set's own colours.
 
 | Set | Scenes | Look |
 |---|---|---|
-| Inner Landscape | `portal`, `lumen-stag`, `omen`, `deep`, and the depthscapes `forest-moon`, `rainbow-stag`, `barren`, `megalodon`, `fallen-rex`, `suburb-portal`, `ridge-omen` | biospiritual night photography: a radiant opening in the clouds over a suburban treeline, a stag made of light, a forest fire under meteors; still photographs turned into slow 2.5D shots |
+| Inner Landscape | `portal`, `lumen-stag`, `omen`, `deep`, and the depthscapes `forest-moon`, `rainbow-stag`, `barren`, `megalodon`, `fallen-rex`, `suburb-portal`, `ridge-omen` | biospiritual night photography: a radiant opening in the clouds over a suburban treeline, a stag made of light, a forest fire under meteors; still photographs turned into slow 2.5D shots (in `forest-moon` a stag of light now and then crosses the clearing) |
 | Extinct Futures | `aero`, `vectorhearts`, `pixel-plaza`, `y2k`, `hyperbloom`, `mercury`, `plasma`, `acid-wave`, `horizon`, `optik` | Frutiger Aero (with caustic water and 2007-style equalizer bars), Vectorhearts / Metro Grunge silhouette dancer, Pixel Plaza (2000s Flash isometric club/icy plaza with BPM-dancing pixel avatars and melody speech bubbles), Y2K chrome, hyperbloom, acid house, outrun, op-art |
-| Fossil Record | `meteor-season`, `memphis`, `homepage` | dinosaurs under a meteor shower, Memphis confetti, a Web 1.0 page with a beat hit counter |
+| Fossil Record | `meteor-season`, `memphis`, `homepage`, `glass-rex` | dinosaurs under a meteor shower, Memphis confetti, a Web 1.0 page with a beat hit counter, a box-art T-rex headbanging into the screen glass on every beat |
 | Light Lab | `nebula`, `kaleido-feedback`, `ink-flow`, `optik`, `deep`, `ridgeline`, `plasma`, `burst-particles` | abstract; director palette untouched |
 | Warehouse | `tunnel`, `corridor`, `laser-fans`, `fracture`, `starfield-warp`, `riser-rings`, `burst-particles`, `blocks`, `ridgeline` | club geometry in red, amber and UV |
 
@@ -552,6 +557,21 @@ from `beat_this_live_zero.ckpt` (and, with `--variant`, `beat_this_live.ckpt` an
 ONNX Runtime parity before writing `apps/web/public/models/`. Some upstream *training*
 files are under restricted licences; the shipped weights are MIT. `LICENSE.beat_this_live.txt`
 ships next to the model.
+
+The rex head in `glass-rex` and the `chomp`, `egg-hatch` and `iris-peek` transitions is the
+T-rex of Quaternius' **Animated Dinosaur Pack** (https://quaternius.com, CC0). It ships
+as a signed distance volume, `apps/web/public/models/rex-head.png`, baked from the pack's
+`Trex.glb` (a GLB copy is in the `codepawl/quaternius-glb` dataset on Hugging Face) with
+`cd tools/model && uv run python bake_rex.py Trex.glb ../../apps/web/public/models/rex-head.png`
+(about 4 minutes). The shaders split the jaw from the head along the model's mouth gap
+(`dnLips` in `packages/visuals/src/scenes/dino.ts`); re-measure it if you bake another model.
+
+The stag in `lumen-stag` and `forest-moon` is the Stag of Quaternius' **Ultimate Animated
+Animal Pack** (https://quaternius.com, CC0; `Stag.glb` from the pack's Poly Pizza page). Its
+Walk clip ships as a 16-frame side-view sprite sheet of normals and depth,
+`apps/web/public/models/stag-walk.png`, baked with
+`cd tools/model && uv run python bake_stag.py Stag.glb ../../apps/web/public/models/stag-walk.png`
+(about 15 seconds); the shaders light it and step it on the beat.
 
 ## Checks
 

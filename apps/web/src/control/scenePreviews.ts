@@ -246,6 +246,7 @@ export class ScenePreviews {
       slotB: null,
       mix: 1,
       fx: '',
+      xfadeBeats: 0,
       beatPhase: 0,
       barPhase: 0,
       beat: 0,

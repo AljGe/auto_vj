@@ -12,7 +12,7 @@
 import type { Palette } from '@autovj/core';
 import { sceneImageUrl, type FrameState, type SceneImage, type SceneSpec, type SlotState } from '../engine/showState';
 import { wrapScene } from '../importShaders';
-import { TRANSITION_IDS, transitionSource } from '../transitions';
+import { TRANSITION_IDS, transitionImages, transitionSource } from '../transitions';
 import { SCENE_UNIFORMS, type SceneUniform } from '../shaderProtocol';
 import { GpuTimer, type GpuTiming } from './gpuTimer';
 import { BLOOM_DOWN, BLOOM_PREFILTER, BLOOM_UP, BORDER, COMPOSITE, COPY, VERTEX } from './passes';
@@ -369,13 +369,15 @@ export class Renderer {
 
   /** Start loading any image of `spec` that is missing and mark the rest as used now. */
   private ensureImages(spec: SceneSpec): void {
-    for (const image of spec.images ?? []) {
-      const url = sceneImageUrl(image);
-      this.activeImageUrls.add(url);
-      const entry = this.images.get(url);
-      if (entry) entry.lastUsed = this.frameCounter;
-      else this.loadImage(image);
-    }
+    for (const image of spec.images ?? []) this.ensureImage(image);
+  }
+
+  private ensureImage(image: SceneImage): void {
+    const url = sceneImageUrl(image);
+    this.activeImageUrls.add(url);
+    const entry = this.images.get(url);
+    if (entry) entry.lastUsed = this.frameCounter;
+    else this.loadImage(image);
   }
 
   private loadImage(image: SceneImage): void {
@@ -493,6 +495,7 @@ export class Renderer {
       const spec = this.sceneById.get(state.id);
       for (const image of spec?.images ?? []) this.activeImageUrls.add(sceneImageUrl(image));
     }
+    if (f.slotB) for (const image of transitionImages(f.fx)) this.ensureImage(image);
 
     const timer = this.timer!;
     timer.begin(this.sceneScale);
@@ -596,7 +599,12 @@ export class Renderer {
     gl.useProgram(p.program);
     bindTexture(gl, p, 'texA', 0, a.tex);
     bindTexture(gl, p, 'texB', 1, b.tex);
+    const ref = transitionImages(f.fx)[0];
+    const image = ref !== undefined ? this.images.get(sceneImageUrl(ref)) : undefined;
+    bindTexture(gl, p, 'uImage0', 2, image?.tex ?? this.blackTex);
+    setUniform2f(gl, p, 'uImage0Res', image?.tex ? image.w : 0, image?.tex ? image.h : 0);
     setUniform1f(gl, p, 'uProgress', f.mix);
+    setUniform1f(gl, p, 'uSpan', f.xfadeBeats);
     setUniform2f(gl, p, 'uResolution', out.w, out.h);
     const seed = f.slotB?.cam ?? f.cam;
     const seedLoc = location(gl, p, 'uSeed');
@@ -615,6 +623,7 @@ export class Renderer {
       p = this.makeProgram(transitionSource(key));
       if (!p) console.error(`autovj: transition "${key}" failed to compile`);
       this.transitions.set(key, p);
+      for (const image of transitionImages(key)) if (!this.images.has(sceneImageUrl(image))) this.loadImage(image);
     }
     return p;
   }
