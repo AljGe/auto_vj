@@ -90,6 +90,9 @@ def main() -> None:
     matte = np.where((band > 0) & (band < 1), matte, sky.astype(np.float32))
     matte = np.where(sure_sky, 1.0, matte)
 
+    # Pack the soft sky matte into the alpha channel of <id>-depth.png (RGBA) so
+    # the shader reads depth + plate depth + matte from one texture without an extra
+    # 16 MB texture bind, and still save <id>-matte.png for inspection.
     Image.fromarray(np.round(matte * 255).astype(np.uint8)).save(OUT / f"{scene_id}-matte.png", optimize=True)
 
     # The land ends where the matte says (a pixel with any land in it is land), and
@@ -104,10 +107,12 @@ def main() -> None:
     edge = (band > 0) & (band < 1)
     land = matte < 0.98
     packed = np.where(edge, np.where(land, nearest, 0), packed)
-    out = d.astype(np.uint8)
+    out = np.zeros((d.shape[0], d.shape[1], 4), dtype=np.uint8)
     out[..., 0] = packed >> 8
     out[..., 1] = packed & 255
-    Image.fromarray(out).save(OUT / f"{scene_id}-depth.png", optimize=True)
+    out[..., 2] = d[..., 2].astype(np.uint8)
+    out[..., 3] = np.round(np.clip(matte, 0.0, 1.0) * 255).astype(np.uint8)
+    Image.fromarray(out, mode="RGBA").save(OUT / f"{scene_id}-depth.png", optimize=True)
     print(scene_id, "sky %.1f %%, soft %.1f %%" % (100 * matte.mean(), 100 * ((matte > 0.02) & (matte < 0.98)).mean()))
 
 

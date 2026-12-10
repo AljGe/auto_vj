@@ -16,26 +16,36 @@ A depth map gives a beam in the air the depth of whatever lies behind it, so und
 parallax the beam slides with the background while the spot it hits moves with the
 subject. This finds the beam pixels by their colour (a hue near the scene's laser
 colour, clearly stronger than the grey around it), paints them out of the photo with
-LaMa (see plate.py) into `<id>-clean.jpg`, and writes the light they added
-(photo minus clean) to `<id>-beams.jpg`. The scene draws the clean photo and adds the
+LaMa (see plate.py) into `<id>-clean.jpg`, and writes the light they added (photo
+minus clean; what stands alone in it is left out) to `<id>-beams.jpg`.
+The scene draws the clean photo and adds the
 beams back at one depth, the subject's, given by `beams` in its `depthscape(...)` line;
 this prints a suggestion (the depth where the beam cores land). Run after prepare.py and
 before plate.py, which then paints its plate from the clean photo:
 
-    uv run tools/landscapes/beams.py ID R,G,B [--mask]
+    uv run tools/landscapes/beams.py ID R,G,B [--mask] [--light-only]
 
 R,G,B is the beam colour 0..1 (the scene's laser colour). `--mask` writes `<id>-beams-mask.png`
-to the current directory for checking.
+to the current directory for checking. `--light-only` keeps `<id>-clean.jpg` and writes
+`<id>-beams.jpg` again: after fill.py has repainted a haze out of the clean photo, so that
+the haze rides the beam layer too.
 """
 
 import sys
 from pathlib import Path
 
 import numpy as np
+from PIL import Image, ImageFilter
 from PIL import Image
-
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from plate import OUT, box, grow, inpaint  # noqa: E402
+
+
+def lifted(rgb: np.ndarray, clean: np.ndarray) -> np.ndarray:
+    """The light the beams added: the photo minus the clean photo, less what stands alone (a speck a repainted clean photo does not reproduce)."""
+    light = np.clip(rgb - clean, 0, 255)
+    around = box(box(light.mean(-1), 12), 12)
+    return (light * np.clip((around - 3) / 9, 0, 1)[..., None]).round().astype(np.uint8)
 
 
 def main() -> None:
@@ -46,6 +56,10 @@ def main() -> None:
     key = np.array([float(v) for v in args[1].split(",")], dtype=np.float32)
     key /= np.linalg.norm(key)
     rgb = np.asarray(Image.open(OUT / f"{scene_id}.jpg").convert("RGB")).astype(np.float32)
+    if "--light-only" in sys.argv:
+        clean = np.asarray(Image.open(OUT / f"{scene_id}-clean.jpg").convert("RGB")).astype(np.float32)
+        Image.fromarray(lifted(rgb, clean)).save(OUT / f"{scene_id}-beams.jpg", quality=90, optimize=True)
+        return
     depth = np.asarray(Image.open(OUT / f"{scene_id}-depth.png").convert("RGB")).astype(np.float32)
     near = (depth[..., 0] * 256 + depth[..., 1]) / 65535
 
@@ -78,15 +92,13 @@ def main() -> None:
     clean = inpaint(rgb.astype(np.uint8), hole).astype(np.float32)
     # LaMa tends to carry the surrounding glow on into the fill: take the key
     # colour's excess over the tint just outside the hole back out of it.
-    kd = (key - key.mean()) / np.linalg.norm(key - key.mean())
     ring = grow(hole, 48) & ~hole
     ref = box(box(np.where(ring, along, 0.0), 48), 48) / np.maximum(box(box(ring.astype(np.float32), 48), 48), 1e-4)
     tint = np.maximum(((clean - clean.mean(-1, keepdims=True)) * kd).sum(-1) - ref, 0.0)
     clean = np.clip(clean - tint[..., None] * kd, 0, 255)
     clean = np.where(hole[..., None], clean, rgb)
-    light = np.clip(rgb - clean, 0, 255)
     Image.fromarray(clean.astype(np.uint8)).save(OUT / f"{scene_id}-clean.jpg", quality=84, optimize=True, progressive=True)
-    Image.fromarray(np.round(light).astype(np.uint8)).save(OUT / f"{scene_id}-beams.jpg", quality=90, optimize=True)
+    Image.fromarray(lifted(rgb, clean)).save(OUT / f"{scene_id}-beams.jpg", quality=90, optimize=True)
     print(scene_id, "beam %.1f %%" % (100 * beam.mean()), "suggested beams depth %.2f" % landing)
 
 

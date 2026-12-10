@@ -219,26 +219,57 @@ vec3 sgLight(StagHit h, vec2 q, vec3 white, vec3 cool) {
 const STAG = `${INNER}
 #define SG_TEX iChannel1
 #define SG_RES iChannelResolution[1].xy
-${STAG_SPRITE}vec3 forest(vec2 p, vec2 sp, float scroll, float stepPh, float glowAmt, vec3 holy, vec3 tint, vec3 fogCol) {
-  vec3 col = fogCol * (0.6 + 0.6 * smoothstep(0.5, -0.1, p.y));
-  float density = mix(2.5, 6.0, uParams[0]);
+${STAG_SPRITE}vec3 forest(vec2 p, vec2 sp, float scroll, float stepPh, float glowAmt, vec3 holy, vec3 tint, vec3 fogCol, float t) {
+  // Twilight sky behind the distant clearing, softly lit above the stag.
+  vec3 nightSky = rich(uPalette[0], 0.55) * 0.05;
+  vec3 duskSky = mix(fogCol * 1.4, tint * 0.24, 0.45);
+  vec3 col = mix(duskSky, nightSky, smoothstep(-0.15, 0.55, p.y));
+  float skyGlow = exp(-length((p - vec2(sp.x, 0.12)) * vec2(1.1, 1.8)) * 2.4);
+  col += mix(tint, holy, 0.65) * 0.24 * skyGlow * glowAmt;
+  // Soft moonlit clouds drifting behind the canopy.
+  float cld = fbm3(vec2(p.x * 1.6 + scroll * 0.08 + t * 0.4, p.y * 3.8 + uCam.y * 7.0));
+  col += (fogCol * 0.8 + holy * 0.14 * skyGlow) * smoothstep(0.38, 0.78, cld) * smoothstep(-0.08, 0.48, p.y);
+  // Distant canopy horizon silhouette.
+  float farTop = canopy(p.x * 1.1 + scroll * 0.12, -0.05, 11.0 + floor(uCam.z * 5.0));
+  float farMask = smoothstep(farTop + 0.012, farTop - 0.012, p.y);
+  col = mix(col, mix(nightSky * 1.2, fogCol * 0.7, 0.55), farMask * 0.82);
+
+  float density = mix(2.4, 5.6, uParams[0]);
   for (int k = 3; k >= 0; k--) {
     float fk = float(k);
-    float z = 1.0 + fk * 0.9;
+    float z = 1.0 + fk * 0.85;
     float x = p.x * z + scroll / z + fk * 7.3;
     float cell = floor(x * density / z);
     float h = hash11(cell * 1.7 + fk * 13.1);
-    float cx = (cell + 0.5 + 0.6 * (h - 0.5)) * z / density;
-    float w = (0.025 + 0.03 * hash11(cell * 3.1 + fk)) / sqrt(z);
-    float dx = x - cx;
-    float trunk = smoothstep(w, w * 0.8, abs(dx)) * step(0.25, h);
-    float bark = 0.7 + 0.6 * gnoise(vec2(dx / w * 3.0, p.y * 30.0 / z + cell));
+    float h2 = hash11(cell * 4.3 + fk * 9.7);
+    float cx = (cell + 0.5 + 0.58 * (h - 0.5)) * z / density;
+    // Slight organic trunk lean, buttress flare near ground, and gentle sway in width.
+    float yAbove = max(p.y + 0.24, 0.0);
+    float lean = (h2 - 0.5) * 0.08 * yAbove + 0.012 * sin(p.y * 5.0 + cell * 2.1);
+    float flare = 1.0 + 0.65 * exp(-yAbove * 14.0);
+    float taper = max(0.55, 1.0 - yAbove * 0.42);
+    float w = (0.022 + 0.028 * hash11(cell * 3.1 + fk)) * flare * taper / sqrt(z);
+    float dx = x - (cx + lean);
+    float trunk = smoothstep(w * 1.05, w * 0.78, abs(dx)) * step(0.24, h);
+    // High overhanging boughs/foliage cluster on taller trees.
+    float crownY = 0.22 + 0.22 * h2;
+    float bough = 0.0;
+    if (p.y > crownY - 0.12 && h > 0.35) {
+      float bnoise = fbm3(vec2(x * 7.0 + cell, p.y * 9.0 + fk * 3.0));
+      float span = 0.22 / sqrt(z);
+      bough = smoothstep(0.46, 0.68, bnoise) * smoothstep(span, span * 0.2, abs(dx)) * smoothstep(crownY - 0.12, crownY + 0.08, p.y);
+    }
+    float treeMask = clamp(max(trunk, bough * 0.92), 0.0, 1.0);
+    float bark = 0.68 + 0.64 * gnoise(vec2(dx / max(w, 1e-4) * 3.2, p.y * 28.0 / z + cell));
     float screenX = (cx - scroll / z - fk * 7.3) / z;
-    float light = exp(-abs(screenX - sp.x) * 4.0) * glowAmt;
-    float side = clamp(0.5 + 0.5 * sign(sp.x - screenX) * dx / w, 0.0, 1.0);
-    float fog = 1.0 - exp(-fk * 0.55);
-    vec3 trunkCol = (tint * 0.02 + (holy * 0.5 + tint * 0.5) * light * (0.15 + 0.85 * side * side) / z) * bark;
-    col = mix(col, mix(trunkCol, fogCol, fog), trunk);
+    float light = exp(-abs(screenX - sp.x) * 3.8) * glowAmt;
+    float side = clamp(0.5 + 0.5 * sign(sp.x - screenX) * dx / max(w, 1e-4), 0.0, 1.0);
+    // Backlit silhouette rim where the luminous stag shines past the edge of a trunk.
+    float rim = smoothstep(w * 0.6, w * 1.05, abs(dx)) * trunk * light * (0.45 + 0.85 * side);
+    float fog = 1.0 - exp(-fk * 0.52);
+    vec3 trunkCol = (tint * 0.018 + (holy * 0.55 + tint * 0.45) * light * (0.14 + 0.86 * side * side) / z) * bark;
+    trunkCol += holy * rim * 0.55 / z;
+    col = mix(col, mix(trunkCol, fogCol, fog), treeMask);
   }
   return col;
 }
@@ -260,46 +291,57 @@ void mainImage(out vec4 outColor, in vec2 fragCoord) {
   float refl = step(p.y, ground);
   vec2 pr = p;
   if (refl > 0.5) {
+    float wd0 = ground - p.y;
     pr.y = 2.0 * ground - p.y;
-    pr.x += 0.0015 * sin(p.y * 90.0 + uSceneTime * 2.0) * smoothstep(0.0, 0.08, ground - p.y);
+    pr.x += (0.0022 * sin(p.y * 85.0 + uSceneTime * 2.1) + 0.0012 * cos(p.x * 26.0 - uSceneTime * 1.4)) * smoothstep(0.0, 0.06, wd0);
   }
   vec2 qr = (pr - sp) / size;
-  vec3 col = forest(pr, sp, scroll, stepPh, glowAmt, holy, tint, fogCol);
+  vec3 col = forest(pr, sp, scroll, stepPh, glowAmt, holy, tint, fogCol, t);
 
   // Mist band lit by the stag.
   float mist = fbm3(vec2(pr.x * 2.0 + t * 3.0, pr.y * 6.0) + uCam.yz * 9.0);
   float near = exp(-length((pr - sp - vec2(0.05, 0.2)) * vec2(1.2, 2.5)) * 2.2);
-  col += (fogCol * 2.0 + holy * near * glowAmt * 0.6) * smoothstep(0.35, 0.8, mist) * smoothstep(0.25, -0.15, pr.y);
+  col += (fogCol * 2.0 + holy * near * glowAmt * 0.65) * smoothstep(0.35, 0.8, mist) * smoothstep(0.28, -0.16, pr.y);
 
-  // Shaft from above.
-  float shaft = exp(-sq((pr.x - sp.x - 0.04 - 0.15 * (pr.y - ground)) * 7.0)) * smoothstep(ground, 0.5, pr.y);
-  col += holy * shaft * 0.18 * (0.6 + 0.4 * uBeat + 0.6 * uAnticipation);
+  // Parting divine shaft from above, streaked softly.
+  float sx = pr.x - sp.x - 0.04 - 0.14 * (pr.y - ground);
+  float shaft = exp(-sq(sx * 6.5)) * smoothstep(ground, 0.5, pr.y);
+  float streak = 0.65 + 0.5 * gnoise(vec2(sx * 18.0, pr.y * 2.2 + t * 2.0));
+  col += holy * shaft * streak * 0.22 * (0.6 + 0.4 * uBeat + 0.6 * uAnticipation);
 
   // The stag: a white hart made of light, overexposed like a photograph of
-  // something too bright, a faint current moving under its coat; it lights the
-  // mist round it and the water at its feet.
+  // something too bright, with a subtle pentimento ghost stride trailing behind it.
   StagHit sh = sgStag(qr / 0.5, stepPh);
+  StagHit shGhost = sgStag((qr - vec2(-0.045, 0.012)) / 0.5, stepPh - 0.08);
   float d = sh.dist * 0.5 * size;
   float inside = sh.cover;
   vec2 fq = qr * vec2(6.0, 4.0) + vec2(-t * 3.0, t * 2.0);
   float flow = fbm3(fq + fbm3(fq * 0.7 + 3.0));
-  vec3 white = holy * glowAmt * (0.9 + 0.2 * uBeat);
+  vec3 white = holy * glowAmt * (0.92 + 0.22 * uBeat);
   vec3 cool = mix(tint, uPalette[2], 0.4) * 0.6 * glowAmt;
+  // Pentimento spectral under-echo behind the moving hart.
+  vec3 ghostBody = sgLight(shGhost, (qr - vec2(-0.045, 0.012)) / 0.5, white, cool);
+  col += ghostBody * shGhost.cover * (1.0 - inside) * (0.14 + 0.12 * uTension + 0.08 * uMid);
   vec3 body = sgLight(sh, qr / 0.5, white, cool) * (0.85 + 0.3 * flow);
   col = mix(col, body, inside);
-  col += white * (0.3 * exp(-d * 250.0) + 0.25 * exp(-d * 35.0)) * sh.halo * (1.0 - inside);
-  col += mix(white, cool, 0.4) * 0.12 * exp(-length((pr - sp - vec2(0.0, 0.18)) * vec2(1.4, 2.2)) * 4.0);
-  col += white * 0.25 * exp(-sq((pr.x - sp.x) * 4.0)) * exp(-abs(pr.y - ground) * 40.0);
+  col += white * (0.32 * exp(-d * 240.0) + 0.28 * exp(-d * 32.0)) * sh.halo * (1.0 - inside);
+  col += mix(white, cool, 0.4) * 0.14 * exp(-length((pr - sp - vec2(0.0, 0.18)) * vec2(1.4, 2.2)) * 3.8);
+  col += white * 0.28 * exp(-sq((pr.x - sp.x) * 3.8)) * exp(-abs(pr.y - ground) * 38.0);
 
   // Motes shed from the outline, drifting up.
   float mote = motes(pr * 30.0 + vec2(0.0, -uSceneTime * 0.5 - 0.8 * uFlow), 0.08 + 0.4 * uParams[2], 300.0);
-  col += holy * mote * (exp(-max(d, 0.0) * 12.0) * 2.0 * sh.halo + 0.01) * (0.7 + 1.5 * uAir);
+  col += holy * mote * (exp(-max(d, 0.0) * 12.0) * 2.0 * sh.halo + 0.012) * (0.7 + 1.5 * uAir);
 
   if (refl > 0.5) {
     float wd = ground - p.y;
-    col *= 0.45 * (1.0 - smoothstep(0.0, 0.3, wd) * 0.5);
-    col += holy * 0.25 * pow(max(gnoise(vec2(p.x * 30.0, wd * 200.0 - uSceneTime)), 1e-6), 6.0) * exp(-abs(p.x - sp.x) * 3.0);
-    col = mix(col, fogCol, smoothstep(0.004, 0.0, wd) * 0.5);
+    col *= 0.48 * (1.0 - smoothstep(0.0, 0.32, wd) * 0.48);
+    // Concentric water ripple expanding from the stag's step on every beat.
+    float rp = fract(uBeatTime * 0.5);
+    float rad = length(vec2((p.x - sp.x) * 1.1, wd * 5.2));
+    float ring = exp(-sq((rad - rp * 0.42) * 36.0)) * (1.0 - rp) * exp(-wd * 10.0);
+    col += holy * ring * 0.42 * glowAmt;
+    col += holy * 0.26 * pow(max(gnoise(vec2(p.x * 30.0, wd * 200.0 - uSceneTime)), 1e-6), 6.0) * exp(-abs(p.x - sp.x) * 2.8);
+    col = mix(col, fogCol, smoothstep(0.005, 0.0, wd) * 0.55);
   }
   col *= 0.85 + 0.25 * uEnergy;
   outColor = vec4(photo(col, fragCoord, p), 1.0);
@@ -448,8 +490,8 @@ void mainImage(out vec4 outColor, in vec2 fragCoord) {
  * spots, or scan fans that draw a line along its contours. Params: drift, fog,
  * light, lasers.
  */
-// Added only to scenes with a beam layer: iChannel0 is otherwise the feedback channel.
-const BEAM_LAYER = `  // Beams painted into the photo, lifted onto their own layer (iChannel0) at the
+// Added only to scenes with a beam layer (uses the fourth image channel).
+const BEAM_LAYER = `  // Beams painted into the photo, lifted onto their own layer at the
   // depth where they land: they move with the subject, and nearer things cover them.
   if (iChannelResolution[0].x > 1.0) {
     vec2 buv = viewUv(base, BEAMS);
@@ -459,23 +501,238 @@ const BEAM_LAYER = `  // Beams painted into the photo, lifted onto their own lay
   }
 `;
 
-const DEPTHSCAPE = `${INNER}
-float nearAt(vec2 uv) {
+/** Shared depth, world projection, Hi-Z, and laser choreography helpers for prepass and main pass. */
+const DEPTHSCAPE_SHARED = `float nearAt(vec2 uv) {
   return dot(texture(iChannel2, uv).rg, vec2(65280.0, 255.0) / 65535.0);
 }
-// The background plate's depth rides in the depth map's blue channel.
 float depthOf(vec2 uv, bool plate) {
   return plate ? texture(iChannel2, uv).b : nearAt(uv);
 }
-// A pseudo-distance for a depth value (1 nearest), and a pixel's surface point:
-// camera at the origin looking down +z, picture height 1 at distance 1.
+// Conservative Hi-Z (max, min) depth range for photo or plate at a UV and mip level.
+vec2 hiZRange(vec2 uv, float lod, bool plate) {
+  vec4 h = textureLod(uDepthHiZ, clamp(uv, 0.001, 0.999), lod);
+  return plate ? h.ga : h.rb;
+}
+float hiZMax(vec2 uv, float lod, bool plate) {
+  return hiZRange(uv, lod, plate).x;
+}
+// Pseudo-distance for a depth value (1 nearest), camera at origin looking down +z.
 float depthZ(float n) {
   return 1.0 / (0.06 + 0.94 * n);
 }
 vec3 toWorld(vec2 uv, float n) {
   float z = depthZ(n);
-  vec2 ka = vec2(iChannelResolution[1].x / iChannelResolution[1].y, 1.0);
+  vec2 ka = vec2(iChannelResolution[1].x / max(iChannelResolution[1].y, 1.0), 1.0);
   return vec3((uv - 0.5) * ka * z, z);
+}
+float laserGate(out float block, out vec3 hb, out float scan, out float sweep, out float spread) {
+  float lasers = uParams[3];
+  block = floor(uBarTime / 4.0);
+  float inBlock = uBarTime - block * 4.0;
+  float pick = hash11(block * 7.31 + uCam.y * 91.0);
+  float forced = max(step(0.25, uAnticipation), step(uSinceDrop, 8.0));
+  float on = max(step(pick, lasers * 0.72), forced) * step(0.01, lasers);
+  on *= smoothstep(0.0, 0.25, inBlock) * smoothstep(4.0, 3.75, inBlock);
+  hb = vec3(hash11(block * 3.1 + 0.7), hash11(block * 5.7 + 1.3), hash11(block * 9.3 + 2.9));
+  // Favor individual beams (~82%) over volumetric scan fans (~18%).
+  scan = step(0.82, hash11(block * 2.3 + 4.1));
+  sweep = sin(TAU * uBeatTime / 16.0 + hb.y * TAU)
+        + 0.20 * sin(TAU * uBeatTime / 4.0 + hb.z * TAU) * (0.35 + 0.65 * uEnergy);
+  spread = (0.072 + 0.075 * hb.z) * (0.85 + 0.35 * uTension + 0.25 * uAnticipation);
+  return on;
+}
+// Distant off-frame 3D projector rigs: always well outside the picture and far away
+// so individual beams sweep across the landscape in clean, gently converging shafts.
+vec3 laserSource(vec3 hb, vec2 ka) {
+  int side = int(floor(hb.x * 5.0));
+  vec2 O;
+  float sz;
+  if (side == 0) { O = vec2(-0.35 - 0.40 * hb.y, 1.55 + 0.35 * hb.z); sz = mix(2.6, 5.2, hb.z); }
+  else if (side == 1) { O = vec2(0.50 + 0.55 * (hb.y - 0.5), 1.65 + 0.45 * hb.z); sz = mix(2.8, 5.8, hb.z); }
+  else if (side == 2) { O = vec2(1.35 + 0.40 * hb.y, 1.55 + 0.35 * hb.z); sz = mix(2.6, 5.2, hb.z); }
+  else if (side == 3) { O = vec2(-0.65 - 0.35 * hb.y, 1.15 + 0.35 * hb.z); sz = mix(2.4, 4.8, hb.z); }
+  else { O = vec2(1.65 + 0.35 * hb.y, 1.15 + 0.35 * hb.z); sz = mix(2.4, 4.8, hb.z); }
+  return vec3((O - 0.5) * ka * sz, sz);
+}
+vec3 laserBeamAim(int i, int count, vec3 hb, float sweep, float spread) {
+  float k = float(i) - 0.5 * float(count - 1);
+  vec2 T = vec2(
+    0.34 + 0.32 * hb.y + spread * k + 0.14 * sweep,
+    0.16 + 0.36 * hb.z + 0.05 * sin(TAU * uBeatTime / 8.0 + k * 1.1)
+  );
+  T = clamp(T, 0.14, 0.86);
+  float tn = max(nearAt(T), 0.14);
+  return toWorld(T, tn);
+}
+void laserScanPlane(
+  int i,
+  vec3 hb,
+  vec3 S,
+  vec2 ka,
+  out vec3 dA,
+  out vec3 dB,
+  out vec3 n,
+  out vec3 uPerp,
+  out float spanAngle
+) {
+  float row = 0.18 + 0.44 * (0.5 + 0.5 * sin(TAU * uBeatTime / 16.0 + hb.y * TAU + float(i) * 2.2));
+  float tilt = 0.075 * (hb.x - 0.5) + 0.035 * sin(TAU * uBeatTime / 8.0 + float(i));
+  vec2 Au = vec2(0.08, clamp(row + tilt, 0.10, 0.84));
+  vec2 Bu = vec2(0.92, clamp(row - tilt, 0.10, 0.84));
+  // Smooth world-space scan depth (avoid wild single-pixel Z flips between twigs and sky).
+  float zSweep = mix(2.0, 4.5, 0.5 + 0.5 * sin(TAU * uBeatTime / 32.0 + hb.z * TAU + float(i) * 1.7));
+  if (uDepthHiZRes.x > 1.0) {
+    vec2 midR = hiZRange(vec2(0.5, row), 3.0, false);
+    float zMid = depthZ(clamp(mix(midR.y, midR.x, 0.45), 0.14, 0.72));
+    zSweep = mix(zSweep, zMid, 0.45);
+  }
+  float zCant = 0.28 * (hb.y - 0.5);
+  vec3 A = vec3((Au - 0.5) * ka * (zSweep - zCant), zSweep - zCant);
+  vec3 B = vec3((Bu - 0.5) * ka * (zSweep + zCant), zSweep + zCant);
+  dA = normalize(A - S);
+  dB = normalize(B - S);
+  n = normalize(cross(dA, dB));
+  uPerp = normalize(cross(n, dA));
+  spanAngle = acos(clamp(dot(dA, dB), -0.9999, 0.9999));
+}
+`;
+
+/**
+ * Shared 512x2 RGBA16F pre-pass for Depthscapes: traces beam hit points (row 0,
+ * x = 0..5) and 1D angular occlusion strips for up to two volumetric scan fans
+ * (row 0 & row 1, x = 0..511), accelerated by Hi-Z empty-space skipping.
+ */
+const DEPTHSCAPE_PREPASS = `${INNER}
+${DEPTHSCAPE_SHARED}
+// Clip a ray against one frustum half-space dot(N, S + D*t) >= 0.
+bool clipHalfSpace(vec3 N, vec3 S, vec3 D, inout float tMin, inout float tMax) {
+  float a = dot(N, S);
+  float b = dot(N, D);
+  if (abs(b) < 1e-6) return a >= 0.0;
+  float t = -a / b;
+  if (b > 0.0) tMin = max(tMin, t);
+  else tMax = min(tMax, t);
+  return tMin <= tMax;
+}
+// Trace a ray from distant off-screen S along unit direction D to its first surface crossing.
+// Analytically jumps straight to the camera frustum entry so zero steps are wasted off-screen.
+vec4 traceLaserRay(vec3 S, vec3 D, vec2 ka, float maxDist) {
+  float tMin = 0.08;
+  float tMax = maxDist;
+  vec2 h = 0.5 * ka;
+  if (!clipHalfSpace(vec3( 1.0,  0.0, h.x), S, D, tMin, tMax)) return vec4(S + D * maxDist, -maxDist);
+  if (!clipHalfSpace(vec3(-1.0,  0.0, h.x), S, D, tMin, tMax)) return vec4(S + D * maxDist, -maxDist);
+  if (!clipHalfSpace(vec3( 0.0,  1.0, h.y), S, D, tMin, tMax)) return vec4(S + D * maxDist, -maxDist);
+  if (!clipHalfSpace(vec3( 0.0, -1.0, h.y), S, D, tMin, tMax)) return vec4(S + D * maxDist, -maxDist);
+  float tStart = tMin;
+  float t = tStart;
+  float tPrev = tStart;
+  bool seenClear = true;
+  bool hasHiZ = uDepthHiZRes.x > 1.0;
+  for (int j = 0; j < 88; j++) {
+    vec3 X = S + D * t;
+    float localT = t - tStart;
+    float dt = 0.028 + 0.016 * localT;
+    if (X.z > 0.08) {
+      vec2 xu = X.xy / X.z / ka + 0.5;
+      if (xu.x >= 0.0 && xu.x <= 1.0 && xu.y >= 0.0 && xu.y <= 1.0) {
+        // Ignore grazing hits in the outer cropped border right where the beam enters the frame.
+        bool borderMargin = (xu.x < 0.045 || xu.x > 0.955 || xu.y > 0.935) && localT < 0.85;
+        if (!borderMargin) {
+          if (hasHiZ && X.z < depthZ(hiZMax(xu, 0.0, false)) - 0.14) {
+            seenClear = true;
+            tPrev = t;
+            t += dt * 2.4;
+            if (t > tMax) break;
+            continue;
+          }
+          float zs = depthZ(nearAt(xu));
+          if (X.z <= zs) {
+            seenClear = true;
+          } else if (seenClear && X.z < zs * 1.24 + 0.25) {
+            float ta = tPrev, tb = t;
+            for (int r = 0; r < 7; r++) {
+              float tm = 0.5 * (ta + tb);
+              vec3 M = S + D * tm;
+              vec2 mu = clamp(M.xy / max(M.z, 0.08) / ka + 0.5, 0.0, 1.0);
+              if (M.z > depthZ(nearAt(mu))) tb = tm; else ta = tm;
+            }
+            vec3 H = S + D * tb;
+            vec2 hu = clamp(H.xy / max(H.z, 0.08) / ka + 0.5, 0.0, 1.0);
+            H = toWorld(hu, nearAt(hu));
+            return vec4(H, length(H - S));
+          } else if (localT < 0.001 && X.z < zs * 1.15 + 0.2) {
+            vec3 H = toWorld(xu, nearAt(xu));
+            return vec4(H, length(H - S));
+          }
+        }
+      } else {
+        seenClear = true;
+      }
+    }
+    tPrev = t;
+    t += dt;
+    if (t > tMax) break;
+  }
+  return vec4(S + D * maxDist, -maxDist);
+}
+void mainImage(out vec4 outColor, in vec2 fragCoord) {
+  outColor = vec4(0.0);
+  if (iChannelResolution[2].x < 2.0) return;
+  float block, scan, sweep, spread;
+  vec3 hb;
+  float on = laserGate(block, hb, scan, sweep, spread);
+  if (on <= 0.001) return;
+  vec2 ka = vec2(iChannelResolution[1].x / max(iChannelResolution[1].y, 1.0), 1.0);
+  vec3 S = laserSource(hb, ka);
+  int px = int(fragCoord.x);
+  int py = int(fragCoord.y);
+  if (scan < 0.5) {
+    int count = 4 + int(floor(hb.y * 2.99));
+    if (py != 0 || px >= count) return;
+    vec3 PT = laserBeamAim(px, count, hb, sweep, spread);
+    vec3 D = normalize(PT - S);
+    outColor = traceLaserRay(S, D, ka, 36.0);
+  } else {
+    int count = 1 + int(floor(hb.z * 1.99));
+    if (py >= count) return;
+    vec3 dA, dB, n, uPerp;
+    float spanAngle;
+    laserScanPlane(py, hb, S, ka, dA, dB, n, uPerp, spanAngle);
+    float u = (float(px) + 0.5) / iResolution.x;
+    float ang = u * spanAngle;
+    vec3 D = normalize(dA * cos(ang) + uPerp * sin(ang));
+    vec4 hit = traceLaserRay(S, D, ka, 36.0);
+    float tHit = hit.w > 0.0 ? hit.w : 36.0;
+    outColor = vec4(tHit, hit.z, hit.w > 0.0 ? 1.0 : 0.0, 0.0);
+  }
+}`;
+
+const DEPTHSCAPE = `${INNER}
+${DEPTHSCAPE_SHARED}
+// Tileable 3-octave noise in 1 hardware bilinear tap from the 256x256 uNoise texture.
+float texFbm(vec2 p) {
+  vec4 n = texture(uNoise, p * 0.085);
+  return n.r * 0.56 + n.g * 0.29 + n.b * 0.15;
+}
+// Two-tap domain-warped organic cloud/mist noise (smoother and ~6x faster than 5-octave fbm).
+float texCloud(vec2 p, vec2 drift) {
+  vec4 a = texture(uNoise, p * 0.072 + drift);
+  vec4 b = texture(uNoise, p * 0.165 - drift * 0.62 + (a.ra - 0.5) * 0.22);
+  return a.r * 0.40 + a.g * 0.24 + b.r * 0.20 + b.b * 0.16;
+}
+// Chromaticity-preserving soft highlight knee so stacked actor/portal glows keep color and structure.
+vec3 softGlow(vec3 c, float knee) {
+  float l = max(luma(c), 1e-5);
+  return c * (1.0 / (1.0 + l / max(knee, 1e-4)));
+}
+// Subtle split-tone & shadow-shaped film grain without duplicating COMPOSITE's vignette.
+vec3 depthPhoto(vec3 col, vec2 fragCoord) {
+  float l = luma(col);
+  col *= mix(vec3(0.94, 0.98, 1.06), vec3(1.04, 1.0, 0.94), smoothstep(0.06, 0.85, l));
+  float g = hash21(fragCoord + fract(uSceneTime * 7.13) * 311.0) - 0.5;
+  float grainAmt = (0.016 + 0.026 * sqrt(max(l, 0.0))) * smoothstep(2.4, 0.35, l);
+  return max(col + g * grainAmt, 0.0);
 }
 vec2 coverUv(vec2 fragCoord) {
   vec2 img = max(iChannelResolution[1].xy, vec2(1.0));
@@ -489,7 +746,7 @@ vec2 coverUv(vec2 fragCoord) {
 // The camera: eye offset (parallax), dolly (near and far layers scale apart),
 // zoom and roll. A depth z (1 nearest) at picture point b is seen at viewUv.
 const float FOCUS = 0.45;
-// How much of this pixel is open sky behind everything (an actor's soft sky matte).
+// How much of this pixel is open sky behind everything (packed sky matte or depth sky).
 float gSky = 0.0;
 // The photo's and the background plate's hits for this pixel, and the photo's share.
 vec2 gPhotoUv;
@@ -498,13 +755,18 @@ float gPlateNear = 1.0;
 vec3 gPlateCol;
 float gPhotoW = 1.0;
 vec2 gEye;
+// Screen derivatives of the undisplaced picture point: the march jumps across depth
+// edges inside a pixel quad, so implicit mip selection would blur every silhouette.
+vec2 gBdx;
+vec2 gBdy;
 float gDolly;
 float gZoom;
 float gRoll;
 vec2 rollBy(vec2 c, float a) {
   float ia = iChannelResolution[1].x / max(iChannelResolution[1].y, 1.0);
   c.x *= ia;
-  c = mat2(cos(a), sin(a), -sin(a), cos(a)) * c;
+  float ca = cos(a), sa = sin(a);
+  c = mat2(ca, sa, -sa, ca) * c;
   c.x /= ia;
   return c;
 }
@@ -515,33 +777,76 @@ vec2 viewUv(vec2 b, float z) {
   float d = z - FOCUS;
   return b + gEye * d - (b - 0.5) * gDolly * d;
 }
-// Steep parallax over the photo's or the plate's depth: the first crossing,
-// bisected and landed by the secant so the hit follows the depth smoothly.
+// Photo tone curve: gentle filmic contrast in display space (COMPOSITE applies toLinear + ACES).
+vec3 photoTone(vec3 c) {
+  return pow(max(c, vec3(1e-6)), vec3(1.12)) * 1.08;
+}
+// Henyey-Greenstein Mie forward-scattering phase function for mist/haze.
+float hgPhase(float cosTheta, float g) {
+  float g2 = g * g;
+  return (1.0 - g2) / (4.0 * PI * pow(max(1.0 + g2 - 2.0 * g * cosTheta, 1e-4), 1.5));
+}
+// Interleaved Gradient Noise (smoother than white noise for low-tap raymarching).
+float ign(vec2 p) {
+  return fract(52.9829189 * fract(dot(p, vec2(0.06711056, 0.00583715))));
+}
+// Hi-Z accelerated steep parallax over the photo's or plate's depth:
+// skips empty sky in 3 taps, leaps coarse empty space via 8x8 Hi-Z min/max tiles,
+// and keeps 1-texel precision on silhouette cliffs/wires.
 vec2 march(vec2 base, int steps, bool plate) {
-  float z = 1.0;
-  float dz = 1.0 / float(steps);
-  vec2 uv = viewUv(base, z);
+  vec2 slide = gEye - (base - 0.5) * gDolly;
+  vec2 uv1 = base + slide * (1.0 - FOCUS);
+  vec2 uv0 = base - slide * FOCUS;
+  float zStart = 1.0;
+  bool hasHiZ = uDepthHiZRes.x > 1.0;
+  if (hasHiZ) {
+    // Five taps whose tiles (8 texels << lod) are at least as wide as the gap between them,
+    // so no near object along the ray falls between tiles and is stepped over.
+    float gapTex = 0.25 * max(abs(slide.x) * iChannelResolution[2].x, abs(slide.y) * iChannelResolution[2].y);
+    float lod = clamp(ceil(log2(max(gapTex, 8.0) / 8.0)), 0.0, 5.0);
+    float spanMax = 0.0;
+    for (int i = 0; i < 5; i++) spanMax = max(spanMax, hiZMax(mix(uv0, uv1, float(i) * 0.25), lod, plate));
+    if (spanMax <= 0.004) return clamp(uv0, 0.002, 0.998);
+    zStart = min(1.0, spanMax + 0.025);
+  }
+  float dz = zStart / float(steps);
+  vec2 dUv = -slide * dz;
+  float z = zStart;
+  vec2 uv = base + slide * (z - FOCUS);
   float prevZ = z;
   float prevGap = depthOf(uv, plate) - z;
-  for (int i = 0; i < 72; i++) {
-    if (i >= steps) break;
+  if (prevGap >= 0.0) return clamp(uv, 0.002, 0.998);
+  for (int i = 0; i < 164; i++) {
+    if (z <= 0.0) break;
+    if (hasHiZ && z > 0.06) {
+      vec2 r0 = hiZRange(uv, 0.0, plate);
+      vec2 r1 = hiZRange(uv + dUv * 4.0, 0.0, plate);
+      float tMax = max(r0.x, r1.x);
+      if (z - 4.0 * dz > tMax + 0.015) {
+        prevZ = z;
+        prevGap = tMax - z;
+        z -= 4.0 * dz;
+        uv += 4.0 * dUv;
+        continue;
+      }
+    }
     float gap = depthOf(uv, plate) - z;
     if (gap >= 0.0) {
       float zA = prevZ, gA = prevGap, zB = z, gB = gap;
       for (int j = 0; j < 5; j++) {
         float zm = 0.5 * (zA + zB);
-        float gm = depthOf(viewUv(base, zm), plate) - zm;
+        float gm = depthOf(base + slide * (zm - FOCUS), plate) - zm;
         if (gm >= 0.0) { zB = zm; gB = gm; } else { zA = zm; gA = gm; }
       }
       z = mix(zA, zB, clamp(gA / min(gA - gB, -1e-5), 0.0, 1.0));
-      return clamp(viewUv(base, z), 0.002, 0.998);
+      return clamp(base + slide * (z - FOCUS), 0.002, 0.998);
     }
     prevZ = z;
     prevGap = gap;
     z -= dz;
-    uv = viewUv(base, z);
+    uv += dUv;
   }
-  return clamp(uv, 0.002, 0.998);
+  return clamp(uv0, 0.002, 0.998);
 }
 //ACTORFN
 // Cuts land on downbeats: every fourth bar, and some bars between.
@@ -551,17 +856,14 @@ bool cutBar(float b) {
 void mainImage(out vec4 outColor, in vec2 fragCoord) {
   vec2 p = centered(fragCoord);
   if (iChannelResolution[1].x < 2.0) {
-    // Image not loaded yet: the night it will come out of.
-    outColor = vec4(photo(vec3(0.004, 0.005, 0.008), fragCoord, p), 1.0);
+    outColor = vec4(depthPhoto(vec3(0.004, 0.005, 0.008), fragCoord), 1.0);
     return;
   }
   float t = uSceneTime;
-  float drift = mix(0.3, 1.6, uParams[0]);
+  float drift = mix(0.3, 1.5, uParams[0]);
   float seed = uCam.x * TAU;
-  // Camera shots: on a cut bar the view snaps to a new angle on the downbeat
-  // (about a tenth of a second, critically damped) and creeps in until the
-  // next cut. Between, a glacial orbit; the forecast drop winds a vertigo
-  // dolly, the drop slams in, the kick breathes.
+  // State-aware camera motion: meditative smooth glide in AMBIENT/COOLDOWN,
+  // crisp critically-damped downbeat angle cuts in GROOVE/BUILDUP/DROP/PEAK.
   float bar = floor(uBarTime);
   float shot = bar - 3.0;
   for (int k = 0; k < 4; k++) {
@@ -572,252 +874,368 @@ void mainImage(out vec4 outColor, in vec2 fragCoord) {
     if (cutBar(shot - float(k))) { prev = shot - float(k); break; }
   }
   float since = max(uBarTime - shot, 0.0);
-  float snap = 1.0 - (1.0 + 45.0 * since) * exp(-45.0 * since);
-  float moves = mix(0.3, 1.3, uParams[0]);
+  bool calm = (uState == 0 || uState == 4);
+  float rate = calm ? 2.4 : 40.0;
+  float snap = 1.0 - (1.0 + rate * since) * exp(-rate * since);
+  float moves = mix(0.28, 1.15, uParams[0]);
   vec4 h0 = vec4(hash11(prev * 1.37 + 0.2), hash11(prev * 2.91 + 0.5), hash11(prev * 4.13 + 0.8), hash11(prev * 5.77 + 0.3)) - 0.5;
   vec4 h1 = vec4(hash11(shot * 1.37 + 0.2), hash11(shot * 2.91 + 0.5), hash11(shot * 4.13 + 0.8), hash11(shot * 5.77 + 0.3)) - 0.5;
   vec4 pose = mix(h0, h1, snap) * moves;
-  gEye = pose.xy * vec2(0.075, 0.045) + 0.014 * drift * vec2(sin(t * 0.071 + seed), 0.6 * cos(t * 0.053 + seed * 1.7));
-  gDolly = pose.z * 0.5 + 0.05 * min(since, 4.0) * moves + 0.22 * uAnticipation + 0.35 * exp(-uSinceDrop * 2.5) + 0.03 * uKick;
-  gRoll = pose.w * 0.05;
-  // Zoom keeps the shifted, scaled and rolled layers inside the picture.
-  float reach = max(abs(gEye.x), abs(gEye.y)) * 0.55 * 2.0 + abs(gDolly) * 0.55;
-  gZoom = (1.04 + 0.03 * drift * (0.5 - 0.5 * cos(t * 0.021 + seed))) * (1.0 + reach) * (1.0 + abs(gRoll) * 0.9);
+  gEye = pose.xy * vec2(0.064, 0.038) + 0.012 * drift * vec2(sin(t * 0.071 + seed), 0.6 * cos(t * 0.053 + seed * 1.7))
+       + 0.002 * vec2(sin(t * 0.31 + seed * 1.3), cos(t * 0.27 + seed));
+  float dropPush = (0.16 * uAnticipation + 0.25 * exp(-uSinceDrop * 2.5)) * mix(0.35, 0.85, uParams[0]);
+  gDolly = clamp(pose.z * 0.38 + 0.035 * min(since, 4.0) * moves + dropPush + 0.022 * uKick, -0.32, 0.42);
+  gRoll = pose.w * 0.038 + 0.004 * sin(t * 0.19 + seed);
+  // Keep layers safely inside the frame without over-cropping wide landscapes.
+  float reach = max(abs(gEye.x), abs(gEye.y)) * 1.02 + abs(gDolly) * 0.50;
+  gZoom = clamp((1.02 + 0.022 * drift * (0.5 - 0.5 * cos(t * 0.021 + seed))) * (1.0 + reach) * (1.0 + abs(gRoll) * 0.82), 1.02, 1.38);
   vec2 eye = gEye;
   float zoom = gZoom;
   vec2 base = screenBase(fragCoord);
+  gBdx = dFdx(base);
+  gBdy = dFdy(base);
 
-  // Steep parallax: march from the near plane back; the focus plane stays put.
-  // Steps scale with how far the view slides across the map (about two
-  // texels a step), so thin shapes (antlers, twigs) are not stepped over.
-  float travel = (abs(eye.x) + abs(eye.y) + length(base - 0.5) * abs(gDolly)) * iChannelResolution[2].x;
-  int steps = int(clamp(travel * 0.5, 24.0, 72.0));
+  // Parallax raymarch: ~1.1-texel step budget accelerated by Hi-Z 4-step leaps so thin wires stay solid.
+  vec2 slide = eye - (base - 0.5) * gDolly;
+  float travel = (abs(slide.x) * iChannelResolution[2].x + abs(slide.y) * iChannelResolution[2].y);
+  int steps = int(clamp(travel * 0.9, 28.0, 160.0));
   vec2 uv = march(base, steps, false);
   float near = nearAt(uv);
-  vec3 col = texture(iChannel1, uv).rgb;
+  vec3 rawCol = textureGrad(iChannel1, uv, gBdx, gBdy).rgb;
   gPhotoUv = uv;
   gPhotoNear = near;
-  // Where the move uncovers what the photo never saw, the hit lands on a depth
-  // wall and one texel smears over many pixels: a texel covers 1 - s pixels
-  // (in area), s the depth slope along the slide, so s well below 0 is a smear. There the background plate shows
-  // instead, marched on its own depth. At rest s is 0 and the photo is untouched.
-  if (iChannelResolution[3].x > 1.0) {
-    vec2 tx = 1.0 / iChannelResolution[2].xy;
-    vec2 grad = vec2(nearAt(uv + vec2(tx.x, 0.0)) - nearAt(uv - vec2(tx.x, 0.0)),
-                     nearAt(uv + vec2(0.0, tx.y)) - nearAt(uv - vec2(0.0, tx.y))) / (2.0 * tx);
-    float slope = dot(grad, eye - (base - 0.5) * gDolly);
-    float photoW = 1.0 - smoothstep(0.6, 2.0, -slope);
-    if (photoW < 0.999) {
-      vec2 puv = march(base, steps, true);
-      // Where even the plate runs out (a reveal wider than its strip), a soft
-      // blur of it, like fog, rather than streaks.
-      vec2 pgrad = vec2(depthOf(puv + vec2(tx.x, 0.0), true) - depthOf(puv - vec2(tx.x, 0.0), true),
-                        depthOf(puv + vec2(0.0, tx.y), true) - depthOf(puv - vec2(0.0, tx.y), true)) / (2.0 * tx);
-      float plateW = 1.0 - smoothstep(0.6, 2.0, -dot(pgrad, eye - (base - 0.5) * gDolly));
-      vec3 plate = mix(textureLod(iChannel3, puv, 5.0).rgb, texture(iChannel3, puv).rgb, plateW);
-      col = mix(plate, col, photoW);
-      near = mix(depthOf(puv, true), near, photoW);
-      gPlateNear = depthOf(puv, true);
-      gPlateCol = plate;
-      gPhotoW = photoW;
-      if (photoW < 0.5) uv = puv;
+
+  // Disocclusion fill from the background plate: Hi-Z min/max range skips flat land tiles completely.
+  bool hasHiZ = uDepthHiZRes.x > 1.0;
+  vec2 tx = 1.0 / max(iChannelResolution[2].xy, vec2(1.0));
+  if (iChannelResolution[3].x > 1.0 && near > 0.015) {
+    bool hasCliff = true;
+    if (hasHiZ) {
+      vec2 r0 = hiZRange(uv, 0.0, false);
+      vec2 r1 = hiZRange(uv - slide * 0.035, 0.0, false);
+      hasCliff = (max(r0.x, r1.x) - min(r0.y, r1.y)) > 0.035;
+    }
+    if (hasCliff) {
+      float nL = nearAt(uv - vec2(tx.x, 0.0));
+      float nR = nearAt(uv + vec2(tx.x, 0.0));
+      float nD = nearAt(uv - vec2(0.0, tx.y));
+      float nU = nearAt(uv + vec2(0.0, tx.y));
+      vec2 grad = vec2(nR - nL, nU - nD) / (2.0 * tx);
+      float slope = dot(grad, slide);
+      // Require a disocclusion cliff (not a gentle oblique road/hill slope).
+      float photoW = 1.0 - smoothstep(0.75, 2.0, -slope);
+      if (photoW < 0.999) {
+        vec2 puv = march(base, steps, true);
+        float pNear = depthOf(puv, true);
+        vec2 pgrad = vec2(depthOf(puv + vec2(tx.x, 0.0), true) - depthOf(puv - vec2(tx.x, 0.0), true),
+                          depthOf(puv + vec2(0.0, tx.y), true) - depthOf(puv - vec2(0.0, tx.y), true)) / (2.0 * tx);
+        float plateW = 1.0 - smoothstep(1.2, 3.0, -dot(pgrad, slide));
+        vec3 plate = textureGrad(iChannel3, puv, gBdx, gBdy).rgb;
+        if (plateW < 0.99) {
+          plate = mix(textureLod(iChannel3, puv, 2.5).rgb, plate, plateW);
+        }
+        // Trim the 1-px foreground fringe where secant lands mid-cliff.
+        float cleanW = smoothstep(0.18, 0.92, photoW);
+        rawCol = mix(plate, rawCol, cleanW);
+        near = mix(pNear, near, cleanW);
+        gPlateNear = pNear;
+        gPlateCol = plate;
+        gPhotoW = cleanW;
+        uv = mix(puv, uv, cleanW);
+      }
     }
   }
+  // Photo pixels just beyond a near edge carry some of the object; once a move opens the
+  // edge they would trail it as a contour, so they take the registered plate instead.
+  if (iChannelResolution[3].x > 1.0 && gPhotoW > 0.999 && (!hasHiZ || hiZRange(uv, 0.0, false).x - near > 0.05)) {
+    vec2 f = 1.5 * tx;
+    float nMax = max(max(nearAt(uv + vec2(f.x, 0.0)), nearAt(uv - vec2(f.x, 0.0))),
+                     max(nearAt(uv + vec2(0.0, f.y)), nearAt(uv - vec2(0.0, f.y))));
+    float jump = nMax - near;
+    float fringe = smoothstep(0.04, 0.10, jump) * smoothstep(0.5, 1.5, jump * length(slide * iChannelResolution[2].xy));
+    if (fringe > 0.0) rawCol = mix(rawCol, textureGrad(iChannel3, uv, gBdx, gBdy).rgb, fringe);
+  }
+  vec3 albedo = rawCol;
+  vec3 col = photoTone(rawCol);
   //BEAMS
-  col = pow(max(col, vec3(1e-6)), vec3(1.7)) * 1.2;
   //ACTOR
 
-  // The light: behind everything nearer than its own depth.
+  // Unified 4-tap bilateral central-difference surface normal & silhouette detector (shared by light, rim, lasers).
+  vec2 ka = vec2(iChannelResolution[1].x / max(iChannelResolution[1].y, 1.0), 1.0);
+  vec3 P = toWorld(uv, near);
+  vec2 nStep = 1.8 / max(iResolution.xy * zoom, vec2(1.0));
+  float sR = near, sL = near, sU = near, sD = near;
+  if (near > 0.015) {
+    sR = nearAt(clamp(uv + vec2(nStep.x, 0.0), 0.001, 0.999));
+    sL = nearAt(clamp(uv - vec2(nStep.x, 0.0), 0.001, 0.999));
+    sU = nearAt(clamp(uv + vec2(0.0, nStep.y), 0.001, 0.999));
+    sD = nearAt(clamp(uv - vec2(0.0, nStep.y), 0.001, 0.999));
+  }
+  // Bilateral derivative: choose the shallower depth side across cliffs so silhouettes never spike normals.
+  vec3 dPx = abs(sR - near) < abs(near - sL)
+    ? (toWorld(uv + vec2(nStep.x, 0.0), sR) - P)
+    : (P - toWorld(uv - vec2(nStep.x, 0.0), sL));
+  vec3 dPy = abs(sU - near) < abs(near - sD)
+    ? (toWorld(uv + vec2(0.0, nStep.y), sU) - P)
+    : (P - toWorld(uv - vec2(0.0, nStep.y), sD));
+  vec3 surfN = cross(dPx, dPy);
+  float nLen = length(surfN);
+  surfN = nLen > 1e-6 ? surfN / nLen : vec3(0.0, 0.0, -1.0);
+  if (surfN.z > 0.0) surfN = -surfN;
+
+  // The light: behind everything nearer than its own depth, harmonized subtly with the show palette.
   vec2 L = LIGHT.xy;
   float lightDepth = LIGHT.z;
   float ld = lightDepth - FOCUS;
   vec2 Ls = rollBy((L - 0.5 - eye * ld) / (1.0 - gDolly * ld) * zoom, -gRoll) + 0.5;
-  vec2 dl = (uv - L) * vec2(iChannelResolution[1].x / iChannelResolution[1].y, 1.0);
+  vec2 dl = (uv - L) * ka;
   float behind = mix(smoothstep(lightDepth + 0.08, lightDepth - 0.02, near), 1.0, gSky);
-  float swell = mix(0.4, 1.6, uParams[2]) * (0.75 + 0.25 * sin(t * 0.37) + 0.35 * uKick + 1.4 * uAnticipation + 0.6 * exp(-uSinceDrop * 0.6));
+  float swell = mix(0.4, 1.40, uParams[2]) * (0.76 + 0.22 * sin(t * 0.37) + 0.28 * uKick + 0.95 * uAnticipation + 0.50 * exp(-uSinceDrop * 0.6));
+  vec3 lightTint = mix(TINT, mix(vec3(1.0, 0.97, 0.93), uPalette[3], 0.35), 0.18);
   float r = length(dl);
-  vec3 glow = TINT * swell * (0.5 * exp(-r * 9.0) + 0.12 * exp(-r * 2.5));
-  col += glow * behind;
+  // Actor scenes draw their own sky light core; keep shared LIGHT glow restrained so highlights retain color.
+  float lightGain = HAS_ACTOR > 0 ? 0.36 : 0.85;
+  vec3 glow = lightTint * swell * lightGain * (0.38 * exp(-r * 8.5) + 0.10 * exp(-r * 2.4));
+  col += softGlow(glow, 1.35) * behind;
 
-  // Rays: march the depth map towards the light; open sky and far gaps let light through.
+  // Subtle physically-grounded directional bounce from LIGHT onto facing surfaces in the photograph.
+  vec3 lightPos = toWorld(L, lightDepth);
+  vec3 toLight3 = normalize(lightPos - P);
+  float lightDist = length(lightPos - P);
+  float ndotl = max(dot(surfN, toLight3), 0.0);
+  float bounceAtten = exp(-lightDist * 0.22) * (1.0 - gSky) * smoothstep(0.05, 0.25, near);
+  col += lightTint * albedo * ndotl * bounceAtten * swell * 0.24 * (0.85 + 0.28 * uBeat);
+
+  // Volumetric god rays: early-out outside falloff + 10 IGN-jittered Hi-Z taps (smooth & L1-cached).
   vec2 suv = fragCoord / iResolution.xy;
-  vec2 toL = Ls - suv;
-  float shafts = 0.0;
-  const int TAPS = 14;
-  float j = hash21(fragCoord + fract(t) * 97.0);
-  for (int i = 0; i < TAPS; i++) {
-    float f = (float(i) + j) / float(TAPS);
-    vec2 q = suv + toL * f;
-    vec2 quv = clamp(viewUv(screenBase(q * iResolution.xy), lightDepth), 0.0, 1.0);
-    shafts += smoothstep(lightDepth + 0.06, lightDepth - 0.04, nearAt(quv)) * (1.0 - f);
-  }
-  shafts /= float(TAPS) * 0.5;
   float fall = exp(-length((suv - Ls) * vec2(iResolution.x / iResolution.y, 1.0)) * 2.2);
-  col += TINT * shafts * fall * swell * 0.35 * (1.0 - 0.6 * near);
-
-  // Fog banks at two depths, drifting; each shows only where the picture lies behind it.
-  float fogAmt = mix(0.2, 1.1, uParams[1]) * (0.85 + 0.15 * uKick);
-  vec3 fogCol = mix(vec3(0.05, 0.06, 0.08), TINT * 0.35, 0.35) + TINT * 0.25 * fall * swell;
-  for (int k = 0; k < 2; k++) {
-    float fz = k == 0 ? 0.3 : 0.62;
-    vec2 fuv = viewUv(base, fz);
-    float sheet = fbm(vec2(fuv.x * 3.0 + t * 0.013 * (1.0 + float(k)) + float(k) * 7.0, fuv.y * 5.0 - t * 0.004));
-    sheet = smoothstep(0.35, 0.85, sheet) * smoothstep(0.85, 0.15, fuv.y + 0.2 * float(k));
-    float cover = mix(smoothstep(fz + 0.06, fz - 0.06, near), 1.0, gSky);
-    col = mix(col, fogCol, sheet * cover * fogAmt * (k == 0 ? 0.55 : 0.35));
+  if (fall * swell > 0.015) {
+    vec2 rayBase0 = base;
+    vec2 rayBase1 = screenBase(Ls * iResolution.xy);
+    float shafts = 0.0;
+    const int TAPS = 10;
+    float j = fract(ign(fragCoord) + fract(t * 0.73) * 0.6180339);
+    for (int i = 0; i < TAPS; i++) {
+      float f = (float(i) + j) / float(TAPS);
+      vec2 qb = mix(rayBase0, rayBase1, f);
+      float sampleZ = mix(0.42, lightDepth, f);
+      vec2 quv = clamp(viewUv(qb, sampleZ), 0.001, 0.999);
+      float occN = hasHiZ ? mix(hiZRange(quv, 0.0, false).y, hiZRange(quv, 0.0, false).x, 0.55) : nearAt(quv);
+      shafts += smoothstep(lightDepth + 0.06, lightDepth - 0.04, occN) * (1.0 - f);
+    }
+    shafts /= float(TAPS) * 0.5;
+    col += lightTint * shafts * fall * swell * (HAS_ACTOR > 0 ? 0.22 : 0.28) * (1.0 - 0.55 * near);
   }
-  // Distance haze, thickest in the far plane.
-  col = mix(col, fogCol * 0.8, mix((1.0 - near) * (1.0 - near), 1.0, gSky) * 0.35 * fogAmt);
 
-  // Lasers, an effect that comes and goes: on some four-bar blocks (more with
-  // the slider), always through the build before a drop and just after it.
-  // The picture is a 3D surface: every pixel a point at its depth. Each block
-  // a laser source sits far outside the frame. Beam blocks: a fan of rays aimed
-  // at points of the landscape, sweeping on the beat, traced through the depth
-  // map to the first surface they meet; they land there as a hard, blown-out
-  // spot with a spill of light on the surface around it, and show in the haze
-  // only in front of things. Scan blocks: fans of light whose plane cuts the
-  // landscape along a line that follows its contours and sweeps across it,
-  // with a faint fan in the haze. The light takes the surface's own colour.
-  // Fades over a quarter bar, never blinks.
-  float lasers = uParams[3];
-  float block = floor(uBarTime / 4.0);
-  float inBlock = uBarTime - block * 4.0;
-  float pick = hash11(block * 7.31 + uCam.y * 91.0);
-  float forced = max(step(0.25, uAnticipation), step(uSinceDrop, 8.0));
-  float laserOn = max(step(pick, lasers * 0.7), forced) * step(0.01, lasers);
-  laserOn *= smoothstep(0.0, 0.25, inBlock) * smoothstep(4.0, 3.75, inBlock);
+  // Directional depth-edge backlight halation: reuses unified 4-tap cross (zero extra texture fetches).
+  if (near > 0.18 && gSky < 0.95) {
+    float minNb = min(min(sR, sL), min(sU, sD));
+    vec2 edgeDir = vec2(sL - sR, sD - sU);
+    float edgeLen = length(edgeDir);
+    float facing = edgeLen > 1e-4 ? clamp(dot(edgeDir / edgeLen, normalize(L - uv + 1e-4)) * 0.55 + 0.55, 0.2, 1.1) : 0.6;
+    float silJump = clamp((near - minNb - 0.14) * 2.6, 0.0, 1.0) * smoothstep(0.18, 0.36, near);
+    col += lightTint * silJump * facing * (0.12 * fall * swell) * (0.85 + 0.25 * uBeat + 0.30 * uAnticipation);
+  }
+
+  // Depth-gated pentimento shimmer: luminous underpainting echo that stays behind nearer foreground silhouettes.
+  float pentAmt = (0.032 + 0.045 * uMid + 0.055 * uTension + 0.045 * uAnticipation) * (0.7 + 0.3 * sin(t * 0.41 + seed));
+  if (pentAmt > 0.015) {
+    vec2 pentOff = vec2(0.006 * sin(t * 0.23 + seed), 0.008 * cos(t * 0.19 + seed * 1.4));
+    vec2 pUv = clamp(uv + pentOff, 0.002, 0.998);
+    float pentGate = smoothstep(near + 0.06, near - 0.02, nearAt(pUv));
+    vec3 pentSrc = photoTone(textureGrad(iChannel1, pUv, gBdx, gBdy).rgb);
+    float pentLum = smoothstep(0.24, 0.88, luma(pentSrc)) * pentGate;
+    col += mix(pentSrc, lightTint * luma(pentSrc), 0.48) * pentLum * pentAmt;
+  }
+
+  // Depth-continuous height-exponential atmospheric fog + subtle aerial depth lift (fast uNoise taps).
+  float fogAmt = mix(0.18, 1.02, uParams[1]) * (0.88 + 0.12 * uKick);
+  vec3 twilight = mix(vec3(0.038, 0.050, 0.078), rich(uPalette[0], 0.45) * 0.10 + rich(uPalette[1], 0.45) * 0.085, 0.32);
+  vec3 fogCol = mix(twilight, lightTint * 0.30, 0.30) + lightTint * 0.20 * fall * swell;
+  float farFactor = mix(1.0 - near, 1.0, gSky);
+  float heightFade = smoothstep(0.84, 0.08, uv.y);
+  float optDepth = farFactor * farFactor * 0.32;
+  if (heightFade > 0.01) {
+    vec2 fuv1 = viewUv(base, 0.32);
+    float mist1 = texFbm(vec2(fuv1.x * 2.8 + t * 0.014, fuv1.y * 4.6 - t * 0.004));
+    float mist2 = 0.4;
+    if (near < 0.72) {
+      vec2 fuv2 = viewUv(base, 0.60);
+      mist2 = texFbm(vec2(fuv2.x * 3.4 + t * 0.024 + 7.0, fuv2.y * 5.2 - t * 0.005));
+    }
+    optDepth += (smoothstep(0.28, 0.82, mist1) * 0.55 * farFactor + smoothstep(0.32, 0.85, mist2) * 0.30 * max(0.0, 0.75 - near)) * heightFade;
+  }
+  float fogMix = 1.0 - exp(-optDepth * fogAmt * 1.12);
+  col = mix(col, fogCol, clamp(fogMix, 0.0, 0.80));
+  // Subtle aerial contrast lift in the far distance so foreground silhouettes pop cleanly in 3D.
+  col += twilight * farFactor * farFactor * (1.0 - gSky) * 0.14;
+
+  // Prepass-accelerated 3D volumetric lasers with true z=0 virtual camera ray,
+  // haze-coupled optics, Mie forward scatter, galvo scan sheets, and true cast shadows.
+  float block, scan, sweep, spread;
+  vec3 hb;
+  float laserOn = laserGate(block, hb, scan, sweep, spread);
   if (laserOn > 0.001) {
-    vec2 ka = vec2(iChannelResolution[1].x / iChannelResolution[1].y, 1.0);
-    float px = 1.3 / iResolution.y;
-    vec3 P = toWorld(uv, near);
-    vec3 albedo = texture(iChannel1, uv).rgb;
-    // The surface one pixel right and up (from the depth map, not from screen
-    // derivatives, which come in 2x2 blocks). Lines on the surface fade where
-    // the depth is too ragged (foliage) to carry them.
-    vec2 texel = 1.0 / (iResolution.xy * zoom);
-    float nx = nearAt(uv + vec2(texel.x, 0.0));
-    float ny = nearAt(uv + vec2(0.0, texel.y));
-    vec3 dPx = toWorld(uv + vec2(texel.x, 0.0), nx) - P;
-    vec3 dPy = toWorld(uv + vec2(0.0, texel.y), ny) - P;
-    float smoothSurface = smoothstep(0.06, 0.015, abs(nx - near) + abs(ny - near));
-    vec3 hb = vec3(hash11(block * 3.1 + 0.7), hash11(block * 5.7 + 1.3), hash11(block * 9.3 + 2.9));
-    int side = int(floor(hb.x * 5.0));
-    vec2 O = side == 0 ? vec2(-0.3, 1.25) : side == 1 ? vec2(0.5, 1.35) : side == 2 ? vec2(1.3, 1.25) : side == 3 ? vec2(-0.4, 0.75) : vec2(1.4, 0.8);
-    vec3 S = vec3((O - 0.5) * ka * 15.0, 15.0);
-    float haze = fbm3(vec2(base.x * 2.2 + t * 0.017, base.y * 3.0 - t * 0.007));
-    float scatter = 0.55 + 0.9 * smoothstep(0.25, 0.8, haze) * mix(0.6, 1.3, uParams[1]);
-    float sweep = sin(TAU * uBeatTime / 16.0 + hb.y * TAU);
-    float scan = step(0.55, hash11(block * 2.3 + 4.1));
+    float px = 1.25 / iResolution.y;
+    // True virtual camera ray extrapolated to z = 0 (eliminates near-field clipping for near > 0.85!).
+    vec3 Q0 = toWorld(viewUv(base, 0.95), 0.95);
+    vec3 Q1 = toWorld(viewUv(base, 0.15), 0.15);
+    vec3 camD = normalize(Q1 - Q0);
+    vec3 camO = Q0 - camD * (Q0.z / max(camD.z, 1e-4));
+    float tSurf = dot(P - camO, camD);
+    float smoothSurface = smoothstep(0.085, 0.015, max(abs(sR - sL), abs(sU - sD)));
+    vec3 S = laserSource(hb, ka);
+    float pulse = 0.86 + 0.30 * uKickPulse + 0.20 * uBeat + 0.28 * uAnticipation;
+    float fogScale = mix(0.65, 1.45, uParams[1]);
     vec3 air = vec3(0.0);
     vec3 lit = vec3(0.0);
+
     if (scan < 0.5) {
-      int count = 3 + int(floor(hb.y * 2.99));
-      float spread = 0.08 + 0.07 * hb.z;
-      for (int i = 0; i < 5; i++) {
+      int count = 4 + int(floor(hb.y * 2.99));
+      for (int i = 0; i < 6; i++) {
         if (i >= count) break;
-        float k = float(i) - 0.5 * float(count - 1);
         vec3 c = LASER.x < 0.0 ? 0.5 + 0.5 * cos(TAU * (float(i) / float(count) + vec3(0.0, 0.33, 0.67))) : LASER;
-        vec2 T = vec2(0.3 + 0.4 * hb.y + spread * k + 0.2 * sweep, 0.18 + 0.35 * hb.z + 0.06 * sin(TAU * uBeatTime / 8.0 + k));
-        T = clamp(T, 0.04, 0.96);
-        vec3 PT = toWorld(T, nearAt(T));
-        // Trace from the source to where the beam first crosses the visible
-        // surface (in front of it, then behind it within a thin shell), refine
-        // the crossing, and end the beam exactly on the surface: a tip left
-        // inside or behind an object would glow round its silhouette.
-        vec3 H = PT;
-        float fa = 0.0;
-        for (int j = 1; j <= 24; j++) {
-          float f = float(j) / 24.0;
-          vec3 X = mix(S, PT, f);
-          vec2 xu = X.xy / X.z / ka + 0.5;
-          if (xu.x < 0.0 || xu.x > 1.0 || xu.y < 0.0 || xu.y > 1.0) { fa = f; continue; }
-          float zs = depthZ(nearAt(xu));
-          if (X.z <= zs) { fa = f; continue; }
-          if (X.z < zs * 1.12 + 0.15) {
-            float fb = f;
-            for (int r = 0; r < 6; r++) {
-              float fm = 0.5 * (fa + fb);
-              vec3 M = mix(S, PT, fm);
-              vec2 mu = clamp(M.xy / M.z / ka + 0.5, 0.0, 1.0);
-              if (M.z > depthZ(nearAt(mu))) fb = fm; else fa = fm;
-            }
-            vec3 M = mix(S, PT, fb);
-            vec2 mu = clamp(M.xy / M.z / ka + 0.5, 0.0, 1.0);
-            H = toWorld(mu, nearAt(mu));
-            break;
-          }
-          fa = f;
-        }
-        // On the surface: a small hard spot, and the light spilling round it.
-        float dh = length(P - H);
-        float R = 0.9 * px * H.z;
-        float spot = smoothstep(R, 0.75 * R, dh);
-        float spill = exp(-dh / (7.0 * R));
-        lit += c * spill * (0.15 + 2.2 * albedo) + mix(c, vec3(1.0), 0.6) * spot * 3.2;
-        // In the air: the segment source-to-hit, only where it passes in front of the surface.
+        vec4 pre = texelFetch(uPrepass, ivec2(i, 0), 0);
+        vec3 H = pre.xyz;
+        bool hasHit = pre.w > 0.0;
         vec3 d2 = H - S;
-        float a = dot(P, P);
-        float e = dot(d2, d2);
-        float b = dot(P, d2);
-        float cc = dot(P, -S);
-        float ff = dot(d2, -S);
-        float den = max(a * e - b * b, 1e-6);
-        float tt = clamp((b * ff - cc * e) / den, 0.0, 1.0);
-        float ss = clamp((b * tt + ff) / e, 0.0, 1.0);
-        tt = clamp((b * ss - cc) / a, 0.0, 1.0);
-        vec3 gap = P * tt - (S + d2 * ss);
-        float zc = max(P.z * tt, 0.1);
-        float w = max(px * zc, 0.004 + 0.01 * ss);
-        float dist = length(gap);
-        float core = exp(-sq(dist / max(0.45 * w, px * zc)));
-        float body = 0.4 * exp(-sq(dist / (2.2 * w))) + 0.08 * exp(-dist / (6.0 * w));
-        float inFront = step(tt, 0.999);
-        air += (mix(c, vec3(1.0), 0.45) * core * 1.2 + c * body * scatter) * inFront * smoothstep(0.0, 0.08, ss) * mix(0.35, 1.0, ss);
+        float e = max(dot(d2, d2), 1e-6);
+        float beamLen = sqrt(e);
+        vec3 beamDir = d2 / beamLen;
+
+        // Surface strike: color-rich core + normal-aware diffuse spill + smoothly windowed mist halo.
+        if (hasHit) {
+          float dh = length(P - H);
+          float R = max(0.015, 1.05 * px * H.z);
+          if (dh < 16.0 * R) {
+            float win = smoothstep(16.0 * R, 4.0 * R, dh);
+            float spot = smoothstep(R * 1.15, 0.50 * R, dh);
+            float ndl = clamp(dot(surfN, -beamDir) * 0.72 + 0.32, 0.10, 1.0);
+            float spill = exp(-dh / (4.8 * R)) * ndl * win;
+            float halo = exp(-dh / (5.2 * R)) * 0.14 * fogScale * win;
+            lit += (c * (spill * (0.14 + 1.9 * albedo) + halo) + mix(c, vec3(1.0), 0.36) * spot * 2.15) * pulse;
+          }
+        }
+
+        // Closest approach between moving-camera ray (camO, camD) and beam segment S -> H.
+        vec3 w0 = camO - S;
+        float b = dot(camD, d2);
+        float cc = dot(camD, w0);
+        float ff = dot(d2, w0);
+        float den = max(e - b * b, 1e-6);
+        float tRay = (b * ff - cc * e) / den;
+        float ss = clamp((b * tRay + ff) / e, 0.0, 1.0);
+        tRay = max(b * ss - cc, 0.0);
+        vec3 Xray = camO + camD * tRay;
+        vec3 Xbeam = S + d2 * ss;
+        float dist = length(Xray - Xbeam);
+        float zc = max(Xbeam.z, 0.15);
+        float w = max(px * zc, 0.0024 + 0.0030 * ss * min(beamLen * 0.12, 1.4));
+        float inFront = smoothstep(tSurf + 0.06, tSurf - 0.04, tRay);
+
+        // Early-out skips 90%+ of screen pixels before noise & Mie scattering math!
+        if (dist < 14.0 * w && inFront > 0.001) {
+          float core = exp(-sq(dist / max(0.45 * w, px * zc)));
+          float body = 0.45 * exp(-sq(dist / (2.4 * w))) + 0.12 * exp(-dist / (6.8 * w));
+          // 3D advected haze filaments + fine floating aerosol sparkle catching coherent beam light.
+          vec2 hUv = Xbeam.xy / (0.65 + 0.25 * zc) * 2.1 + vec2(t * 0.075, -t * 0.032) + zc * 0.19;
+          float h3 = texFbm(hUv);
+          float glint = pow(max(texture(uNoise, hUv * 0.55 + vec2(-t * 0.04, t * 0.09)).b, 1e-6), 4.0) * 0.9;
+          float mist = (0.28 + 1.28 * smoothstep(0.20, 0.82, h3) + glint) * fogScale;
+          float phase = clamp(hgPhase(dot(beamDir, -camD), 0.72) * 2.1 + 0.35, 0.35, 2.3);
+          float divAtten = (1.15 / (1.0 + 0.065 * ss * min(beamLen, 14.0))) * smoothstep(0.0, 0.02, ss);
+          // Physically haze-coupled core: clear air turns gossamer, drifting mist blazes hot.
+          vec3 beamLight = mix(c, vec3(1.0), 0.34) * core * (0.26 + 0.78 * mist) * mix(0.65, 1.25, phase)
+                         + c * body * mist * phase * 0.95;
+          air += beamLight * inFront * divAtten * pulse;
+        }
+
+        // Water/wet-road shimmer reflection only on genuinely flat reflective surfaces above waterline.
+        if (hasHit && REFLECT_Y > -0.9 && uv.y < REFLECT_Y && near < 0.76 && surfN.y > 0.45) {
+          vec2 hUv = H.xy / max(H.z, 0.1) / ka + 0.5;
+          if (hUv.y > REFLECT_Y) {
+            float wd = REFLECT_Y - uv.y;
+            float rx = (uv.x - hUv.x) + 0.004 * sin(wd * 180.0 - t * 2.4);
+            float streak = exp(-sq(rx / (0.009 + wd * 0.09))) * exp(-wd * 6.5) * smoothstep(0.0, 0.035, wd);
+            lit += c * streak * 0.18 * pulse;
+          }
+        }
       }
     } else {
       int count = 1 + int(floor(hb.z * 1.99));
       for (int i = 0; i < 2; i++) {
         if (i >= count) break;
         vec3 c = LASER.x < 0.0 ? 0.5 + 0.5 * cos(TAU * (0.3 * float(i) + hb.x + vec3(0.0, 0.33, 0.67))) : LASER;
-        float row = 0.12 + 0.5 * (0.5 + 0.5 * sin(TAU * uBeatTime / 16.0 + hb.y * TAU + float(i) * 2.2));
-        vec2 Au = vec2(0.06, row + 0.08 * (hb.x - 0.5));
-        vec2 Bu = vec2(0.94, row - 0.08 * (hb.x - 0.5));
-        vec3 A = toWorld(Au, nearAt(Au));
-        vec3 B = toWorld(Bu, nearAt(Bu));
-        vec3 n = normalize(cross(A - S, B - S));
-        // On the surface: the line where the fan's plane meets the landscape,
-        // measured in screen pixels so it stays one clean stroke at any slope.
-        // A glancing hit spreads the line but dims it, like real light; the band is capped.
-        float sd = dot(P - S, n);
-        float footprint = px * P.z;
-        float rate = abs(dot(dPx, n)) + abs(dot(dPy, n));
-        float dp = abs(sd) / max(rate, 0.35 * footprint);
-        float energy = clamp(rate / footprint, 0.25, 1.0);
-        float stroke = smoothstep(1.8, 0.9, dp) * 2.6;
-        float glow = exp(-dp / 6.0) * 0.8;
-        lit += (c * glow * (0.12 + 1.8 * albedo) + mix(c, vec3(1.0), 0.6) * stroke) * energy * smoothSurface;
-        // In the haze: the fan between its two edge rays, in front of the surface.
-        float sa = dot(-S, n);
-        float sb = dot(P - S, n);
-        if (sa * sb < 0.0) {
-          vec3 X = P * (sa / (sa - sb));
-          float within = step(0.0, dot(cross(A - S, X - S), n)) * step(0.0, dot(cross(X - S, B - S), n));
-          float graze = 0.05 / (abs(dot(normalize(P), n)) + 0.12);
-          air += c * graze * within * scatter * 0.35;
+        vec3 dA, dB, n, uPerp;
+        float spanAngle;
+        laserScanPlane(i, hb, S, ka, dA, dB, n, uPerp, spanAngle);
+        float rowV = (float(i) + 0.5) * 0.5;
+
+        // Surface contour intersection with 1D shadow-strip visibility test (true cast shadows!).
+        vec3 vP = P - S;
+        float distP = length(vP);
+        vec3 dirP = vP / max(distP, 1e-5);
+        float uP = atan(dot(dirP, uPerp), dot(dirP, dA)) / max(spanAngle, 1e-4);
+        if (uP > -0.02 && uP < 1.02) {
+          float fanEdge = smoothstep(0.0, 0.015, uP) * smoothstep(1.0, 0.985, uP);
+          float tHitP = texture(uPrepass, vec2(clamp(uP, 0.001, 0.999), rowV)).r;
+          float unshadowed = smoothstep(tHitP + 0.24, tHitP + 0.04, distP);
+          float sd = dot(vP, n);
+          float footprint = px * P.z;
+          float rate = abs(dot(dPx, n)) + abs(dot(dPy, n));
+          float dp = abs(sd) / max(rate * 0.55, 0.40 * footprint);
+          if (dp < 16.0) {
+            float energy = clamp(rate / max(footprint, 1e-5), 0.25, 1.0);
+            float stroke = smoothstep(1.65, 0.65, dp) * 1.45;
+            float glowS = exp(-dp / 5.2) * 0.72;
+            float ndl = clamp(dot(surfN, -dirP) * 0.65 + 0.38, 0.14, 1.0);
+            lit += (c * glowS * (0.14 + 1.8 * albedo) * ndl + mix(c, vec3(1.0), 0.28) * stroke)
+                 * energy * smoothSurface * fanEdge * unshadowed * pulse;
+          }
+        }
+
+        // Volumetric air sheet along moving-camera ray with knife-sharp dark shadow lanes behind trees!
+        float denom = dot(camD, n);
+        if (abs(denom) > 1e-4) {
+          float tHitPlane = dot(S - camO, n) / denom;
+          if (tHitPlane > 0.05 && tHitPlane < tSurf) {
+            vec3 X = camO + camD * tHitPlane;
+            vec3 vX = X - S;
+            float distX = length(vX);
+            vec3 dirX = vX / max(distX, 1e-5);
+            float uX = atan(dot(dirX, uPerp), dot(dirX, dA)) / max(spanAngle, 1e-4);
+            if (uX > 0.0 && uX < 1.0) {
+              float within = smoothstep(0.0, 0.02, uX) * smoothstep(1.0, 0.98, uX);
+              float tOccl = texture(uPrepass, vec2(uX, rowV)).r;
+              float shadowLane = smoothstep(tOccl + 0.15, tOccl - 0.05, distX);
+              if (shadowLane > 0.002) {
+                float graze = 0.14 / (abs(denom) + 0.28);
+                float h3 = texFbm(X.xy / (0.65 + 0.25 * max(X.z, 0.2)) * 2.0 + vec2(t * 0.07, -t * 0.03) + X.z * 0.16);
+                float scatter = (0.35 + 1.25 * smoothstep(0.22, 0.80, h3)) * fogScale;
+                // Real galvo scan sheets show subtle aperture filaments & slightly brighter turnaround edges.
+                float rays = 0.68 + 0.42 * texture(uNoise, vec2(uX * 1.8, t * 0.04 + float(i) * 0.37)).b;
+                float edgeDwell = 1.0 + 0.42 * (exp(-uX * 20.0) + exp(-(1.0 - uX) * 20.0));
+                float phase = clamp(hgPhase(dot(dirX, -camD), 0.68) * 1.7 + 0.45, 0.45, 2.1);
+                float divFall = 1.0 / (1.0 + 0.055 * min(distX, 20.0));
+                air += c * graze * within * shadowLane * scatter * rays * edgeDwell * phase * divFall * 1.15 * pulse;
+              }
+            }
+          }
         }
       }
     }
-    col += (air * (0.96 + 0.08 * hash21(fragCoord + fract(t) * 61.0)) + lit) * laserOn;
+    col += (air * (0.96 + 0.07 * ign(fragCoord + fract(t) * 61.0)) + lit) * laserOn;
   }
 
-  // Ash and dust in front of the lens, falling slowly, sliding with the near plane.
-  vec2 ap = p * 6.0 + vec2(eye.x * 30.0, t * 0.08 + eye.y * 30.0);
-  float ash = motes(ap, 0.18, 900.0) + 0.6 * motes(ap * 0.55 + vec2(3.1, t * 0.03), 0.12, 300.0);
-  col += (vec3(0.75, 0.72, 0.68) * 0.08 + TINT * 0.12 * fall * swell) * ash;
+  // Depth-of-field bokeh ash/dust in front of the lens, softly weighted toward the light source.
+  vec2 ap = p * 5.2 + vec2(eye.x * 24.0, t * 0.072 + eye.y * 24.0);
+  float lightCluster = 0.32 + 0.68 * fall;
+  float farDust = motes(ap * 1.15, 0.11, 520.0);
+  float nearBokeh = motes(ap * 0.38 + vec2(3.1, t * 0.042), 0.07, 48.0);
+  col += (vec3(0.76, 0.74, 0.70) * 0.045 + TINT * 0.095 * fall * swell) * (farDust * lightCluster + 0.35 * nearBokeh);
 
-  col *= 0.95 + 0.1 * uEnergy;
-  outColor = vec4(photo(col, fragCoord, p), 1.0);
+  col *= 0.96 + 0.08 * uEnergy;
+  outColor = vec4(depthPhoto(col, fragCoord), 1.0);
 }`;
 
 /**
@@ -826,11 +1244,14 @@ void mainImage(out vec4 outColor, in vec2 fragCoord) {
  * atmosphere covers them like everything else. Each sits on a layer at a depth
  * z (1 nearest): `layerP` gives the layer's picture point under this pixel
  * (height 1, centred, y up) and `layerCover` how much of it shows (only where
- * the photo lies behind it). An actor may raise `near` where it is opaque.
+ * the photo lies behind it). Sky mattes ride in `iChannel2.a` (no extra texture).
  */
 const ACTOR_LIB = `vec2 layerP(vec2 base, float z) {
   vec2 q = viewUv(base, z);
   return (q - 0.5) * vec2(iChannelResolution[1].x / max(iChannelResolution[1].y, 1.0), 1.0);
+}
+vec2 surfaceP(vec2 uv) {
+  return (uv - 0.5) * vec2(iChannelResolution[1].x / max(iChannelResolution[1].y, 1.0), 1.0);
 }
 // Anti-aliased in screen space: across a depth edge the hit jumps from one side to
 // the other within a pixel, and fwidth spreads the cover over that pixel.
@@ -838,24 +1259,21 @@ float layerCover(float z, float near) {
   float w = max(fwidth(near), 0.02);
   return mix(clamp((z + 0.03 - near) / w + 0.5, 0.0, 1.0), 1.0, gSky);
 }
-// A new sky goes in by the soft sky matte (iChannel0, tools/landscapes/matte.py)
-// over the old one (the plate has the wires and edges painted out), so soft
-// edges, gaps in foliage and thin wires keep their anti-aliasing; without a
-// matte, by the depth edge. Mixed pixels then count as partly sky for the
-// light, the fog and the other layers, linearly (gSky). matte.py also spreads the land's depth
-// a few texels into the sky, so an edge's mixed pixels move with the edge.
-// The photo's part of a pixel and the plate's part (where a move uncovers what the
-// photo never saw) take the new sky separately: the photo's by its matte, the
-// plate's by its own depth, so a strip uncovered behind a treeline gets the whole
-// new sky, not the photo's old one.
-vec3 oldSky(vec3 col) {
-  return iChannelResolution[0].x > 1.0 && iChannelResolution[3].x > 1.0 ? pow(max(texture(iChannel3, gPhotoUv).rgb, vec3(1e-6)), vec3(1.7)) * 1.2 : col;
+// Compute how much of this pixel receives the procedural sky (guard before expensive sky noise!).
+float skyMask(out float mp, out float mq) {
+  mp = smoothstep(0.05, 0.01, gPhotoNear);
+  if (HAS_MATTE > 0) mp = max(texture(iChannel2, gPhotoUv).a, mp);
+  mq = smoothstep(0.035, 0.008, gPlateNear);
+  return mix(mq, mp, gPhotoW);
 }
-void putSky(inout vec3 col, vec3 sky, vec3 old) {
-  float mp = smoothstep(0.05, 0.01, gPhotoNear);
-  if (iChannelResolution[0].x > 1.0) mp = max(texture(iChannel0, gPhotoUv).r, mp);
-  float mq = smoothstep(0.05, 0.01, gPlateNear);
-  vec3 plate = pow(max(gPlateCol, vec3(1e-6)), vec3(1.7)) * 1.2;
+// Only trust the plate as old sky when the plate itself is sky (prevents dark hallucinated plate trees corrupting foliage mattes).
+vec3 oldSky(vec3 col) {
+  return HAS_MATTE > 0 && iChannelResolution[3].x > 1.0 && depthOf(gPhotoUv, true) < 0.035
+    ? photoTone(textureGrad(iChannel3, gPhotoUv, gBdx, gBdy).rgb)
+    : col;
+}
+void putSky(inout vec3 col, vec3 sky, vec3 old, float mp, float mq) {
+  vec3 plate = gPhotoW < 0.999 ? photoTone(gPlateCol) : vec3(0.0);
   col += mix(mq * (sky - plate), mp * (sky - old), gPhotoW);
   gSky = mix(mq, mp, gPhotoW);
 }
@@ -869,11 +1287,13 @@ interface DepthscapeOptions {
   tags?: SceneSpec['tags'];
   /** Default of the Lasers slider. */
   lasers?: number;
-  /** The photo has a soft sky matte (`<id>-matte.png`, iChannel0); not with beams. */
+  /** The photo has a soft sky matte packed in `<id>-depth.png` alpha channel. */
   matte?: boolean;
   /** Default of the Drift slider: how far the camera moves (shots, orbit). */
   drift?: number;
-  /** A data image the actor reads, bound to iChannel0; not with beams or a matte. */
+  /** Water/wet-surface UV y-level (0..1) for laser shimmer reflections; -1 disables. */
+  reflectY?: number;
+  /** A data image the actor reads, bound to the fourth image slot; not with beams. */
   actorImage?: SceneImage;
 }
 
@@ -885,11 +1305,19 @@ function depthscape(
   light: [number, number, number],
   tint: [number, number, number],
   laser: [number, number, number],
-  { beams, actor, tags, lasers, matte, drift, actorImage }: DepthscapeOptions = {},
+  { beams, actor, tags, lasers, matte, drift, reflectY, actorImage }: DepthscapeOptions = {},
   photoId = id,
 ): SceneSpec {
   const v = (a: number[]) => `vec3(${a.map((x) => x.toFixed(3)).join(', ')})`;
   const photo = beams === undefined ? `landscapes/${photoId}.jpg` : `landscapes/${photoId}-clean.jpg`;
+  const defs =
+    `#define LIGHT ${v(light)}\n` +
+    `#define TINT ${v(tint)}\n` +
+    `#define LASER ${v(laser)}\n` +
+    `#define BEAMS ${(beams ?? -1).toFixed(3)}\n` +
+    `#define HAS_MATTE ${matte === true ? 1 : 0}\n` +
+    `#define HAS_ACTOR ${actor !== undefined ? 1 : 0}\n` +
+    `#define REFLECT_Y ${(reflectY ?? -1).toFixed(3)}\n`;
   const shader = DEPTHSCAPE.replace('  //BEAMS\n', beams === undefined ? '' : BEAM_LAYER)
     .replace('//ACTORFN\n', actor === undefined ? '' : `${ACTOR_LIB}${actor}\n`)
     .replace('  //ACTOR\n', actor === undefined ? '' : '  actor(base, uv, col, near);\n');
@@ -905,9 +1333,10 @@ function depthscape(
       photo,
       { url: `landscapes/${photoId}-depth.png`, encoding: 'depth16' },
       `landscapes/${photoId}-plate.jpg`,
-      ...(beams !== undefined ? [`landscapes/${photoId}-beams.jpg`] : matte === true ? [{ url: `landscapes/${photoId}-matte.png`, encoding: 'linear' as const }] : actorImage !== undefined ? [actorImage] : []),
+      ...(beams !== undefined ? [`landscapes/${photoId}-beams.jpg`] : actorImage !== undefined ? [actorImage] : []),
     ],
-    source: `#define LIGHT ${v(light)}\n#define TINT ${v(tint)}\n#define LASER ${v(laser)}\n#define BEAMS ${(beams ?? -1).toFixed(3)}\n${shader}`,
+    prepass: { source: DEPTHSCAPE_PREPASS, width: 512, height: 2, activeParam: 3 },
+    source: `${defs}${shader}`,
   };
 }
 
@@ -923,58 +1352,72 @@ const vec2 PC = vec2(-0.12, 0.27);
 const float HORIZON = -0.07;
 void actor(vec2 base, vec2 uv, inout vec3 col, inout float near) {
   float t = uSceneTime * 0.03 + 0.05 * uFlow;
-  float amt = mix(0.4, 1.6, uParams[2]);
+  float amt = mix(0.4, 1.4, uParams[2]);
   vec3 holy = mix(vec3(1.0, 0.98, 0.95), uPalette[3], 0.2);
-  vec3 gold = mix(TINT, rich(uPalette[2], 0.55), 0.4);
-  float open = 0.8 + 0.3 * uTension + 0.35 * uAnticipation + 0.3 * exp(-uSinceDrop * 0.7);
-  float R = 0.1 * open;
+  vec3 gold = mix(TINT, rich(uPalette[2], 0.55), 0.42);
+  float open = 0.8 + 0.28 * uTension + 0.32 * uAnticipation + 0.26 * exp(-uSinceDrop * 0.7);
+  float R = 0.092 * open;
 
-  // Sky layer: the cloud deck swirled round the hole, silver linings, rays, the other side.
-  vec2 p = layerP(base, 0.0);
-  vec2 d = p - PC;
-  d.y *= 1.35;
-  float r = length(d);
-  float a = atan(d.y, d.x);
-  vec3 old = oldSky(col);
-  vec3 sky = old + gold * 0.05 * exp(-r * 3.2) * amt;
-  float swirl = 1.4 * exp(-r * 5.0) + 0.15 * t;
-  vec2 q = d * rot(swirl);
-  q.y /= 0.35 + 0.65 * smoothstep(HORIZON - 0.05, 0.45, p.y);
-  q *= 2.4;
-  vec2 drift = vec2(t * 1.5, 0.0) + uCam.xy * 17.0;
-  float dens = fbm(q + drift);
-  float dens2 = fbm3(q + drift + normalize(-d + 1e-4) * 0.18);
-  float cov = smoothstep(0.42, 0.68, dens) * smoothstep(R * 1.1, R * 3.2, r);
-  float silver = clamp((dens - dens2) * 5.0, 0.0, 1.0);
-  float lit = exp(-max(r - R, 0.0) * 4.5);
-  vec3 cloud = vec3(0.022, 0.024, 0.032) * (0.6 + 0.8 * dens) + (gold * 0.9 * lit + holy * 1.8 * silver * lit) * (1.0 + 0.25 * uBeat) * amt;
-  sky = mix(sky, cloud, cov);
-  float rays = pow(max(gnoise(vec2(a * 5.0, t * 3.0)), 1e-6), 3.0) + 0.5 * pow(max(gnoise(vec2(a * 13.0 + 4.0, -t * 2.0)), 1e-6), 4.0);
-  sky += holy * rays * exp(-max(r - R, 0.0) * 3.5) * (1.0 - 0.75 * cov) * (0.4 + 0.5 * uBeat + 0.5 * uAnticipation) * amt;
-  float edge = R * (1.0 + 0.12 * (gnoise(vec2(a * 4.0, t * 4.0)) - 0.5) + 0.04 * uKickPulse);
-  float rr = r / edge;
-  float halos = 0.5 + 0.5 * sin(rr * 14.0 - uBeatTime * PI * 0.5);
-  vec3 inner = holy * (0.75 - 0.35 * rr) + mix(gold, uPalette[3], 0.4 + 0.3 * sin(rr * 5.0)) * halos * 0.55;
-  sky = mix(sky, inner * amt, smoothstep(1.0, 0.86, rr));
-  sky += holy * exp(-sq((rr - 1.0) * 14.0)) * (2.0 + 1.2 * uBeat) * amt;
-  putSky(col, sky, old);
+  // Sky layer: guarded so opaque land/treeline pixels skip cloud & ray noise completely.
+  float mp, mq;
+  float sw = skyMask(mp, mq);
+  if (sw > 0.001) {
+    vec2 p = layerP(base, 0.0);
+    vec2 d = p - PC;
+    d.y *= 1.35;
+    float r = length(d);
+    float a = atan(d.y, d.x);
+    vec3 old = oldSky(col);
+    vec3 sky = old + gold * 0.055 * exp(-r * 3.0) * amt;
+    float swirl = 1.25 * exp(-r * 4.8) + 0.14 * t;
+    vec2 q = d * rot(swirl);
+    q.y /= 0.35 + 0.65 * smoothstep(HORIZON - 0.05, 0.45, p.y);
+    q *= 2.2;
+    vec2 cDrift = vec2(t * 0.12, 0.0) + uCam.xy * 1.7;
+    float dens = texCloud(q, cDrift);
+    float dens2 = texCloud(q + normalize(-d + 1e-4) * 0.22, cDrift);
+    float cov = smoothstep(0.38, 0.68, dens) * smoothstep(R * 1.05, R * 3.1, r);
+    float silver = clamp((dens - dens2) * 5.2, 0.0, 1.0);
+    float lit = exp(-max(r - R, 0.0) * 4.2);
+    vec3 cloud = vec3(0.022, 0.024, 0.032) * (0.6 + 0.8 * dens) + (gold * 0.78 * lit + holy * 1.45 * silver * lit) * (1.0 + 0.20 * uBeat) * amt;
+    sky = mix(sky, cloud, cov);
+    // Organic broken crepuscular rays warped by cloud density (no uniform 2D starburst).
+    float angWarp = a + (dens - 0.5) * 0.55;
+    float rays = pow(max(texFbm(vec2(angWarp * 3.8, t * 1.4 + r * 2.2)), 1e-6), 2.8) * (0.55 + 0.45 * sin(angWarp * 7.0 + t * 2.0));
+    sky += holy * rays * exp(-max(r - R, 0.0) * 3.6) * (1.0 - 0.72 * cov) * (0.36 + 0.38 * uBeat + 0.38 * uAnticipation) * amt;
+    float edge = R * (1.0 + 0.11 * (texFbm(vec2(a * 2.8, t * 2.0)) - 0.5) + 0.035 * uKickPulse);
+    float rr = r / edge;
+    float wisp = texCloud(q * 1.6 + vec2(0.0, -uBeatTime * 0.04), cDrift * 0.7);
+    float halos = 0.5 + 0.5 * sin(rr * 9.0 + wisp * 3.2 - uBeatTime * PI * 0.45);
+    vec3 inner = holy * (0.56 - 0.24 * rr) + mix(gold, uPalette[3], 0.38 + 0.32 * wisp) * (0.32 + 0.42 * halos);
+    vec3 portalCol = softGlow(inner * amt, 1.85);
+    sky = mix(sky, portalCol, smoothstep(1.02, 0.82, rr));
+    sky += softGlow(holy * exp(-sq((rr - 1.0) * 12.0)) * (1.25 + 0.65 * uBeat) * amt, 1.6);
+    putSky(col, sky, old, mp, mq);
+  }
 
   // The beam, on a layer just behind the trees: widening on its way down, streaked, dust rising.
-  vec2 pb = layerP(base, 0.06);
-  float below = PC.y - pb.y;
-  float bx = (pb.x - PC.x) / (R * 0.55 + below * 0.2);
-  float beamMask = exp(-bx * bx * 1.6) * smoothstep(0.0, 0.08, below);
-  float streak = 0.6 + 0.6 * gnoise(vec2(bx * 6.0, pb.y * 2.0 + uBeatTime * 0.25 + 0.4 * uFlow));
-  float beam = beamMask * streak * (0.55 + 0.45 * uBeat + 0.6 * uKickPulse + 0.5 * uTension) * amt;
-  float dust = motes(pb * 22.0 + vec2(0.0, -uSceneTime * 0.6 - 1.5 * uFlow), 0.5, 220.0);
-  vec3 shaft = holy * (beam * 1.2 + dust * 2.0 * beamMask * (0.6 + 1.6 * uAir) * amt);
-  shaft += gold * exp(-sq((pb.y - HORIZON) * 9.0) - abs(pb.x - PC.x) * 3.0) * (0.4 + 0.6 * beam) * amt;
-  col += shaft * layerCover(0.06, near);
+  float coverB = layerCover(0.06, near);
+  if (coverB > 0.001) {
+    vec2 pb = layerP(base, 0.06);
+    float below = PC.y - pb.y;
+    float bx = (pb.x - PC.x) / (R * 0.55 + max(below, 0.0) * 0.2);
+    float beamMask = exp(-bx * bx * 1.65) * smoothstep(0.0, 0.08, below);
+    float streak = 0.58 + 0.62 * texFbm(vec2(bx * 5.2, pb.y * 2.2 + uBeatTime * 0.22 + 0.35 * uFlow));
+    float beam = beamMask * streak * (0.44 + 0.34 * uBeat + 0.42 * uKickPulse + 0.40 * uTension) * amt;
+    float dust = beamMask > 0.03 ? motes(pb * 18.0 + vec2(0.0, -uSceneTime * 0.55 - 1.3 * uFlow), 0.38, 150.0) : 0.0;
+    vec3 shaft = holy * (beam * 0.88 + dust * 1.3 * beamMask * (0.6 + 1.2 * uAir) * amt);
+    shaft += gold * exp(-sq((pb.y - HORIZON) * 9.0) - abs(pb.x - PC.x) * 3.0) * (0.30 + 0.45 * beam) * amt;
+    col += softGlow(shaft, 1.65) * coverB;
+  }
 
-  // Fireflies over the lawn, in front of the trees.
-  vec2 pf = layerP(base, 0.4);
-  float flies = motes(pf * 9.0 + vec2(0.3 * sin(uSceneTime * 0.3), 0.0), 0.12, 300.0) * pow(max(0.5 + 0.5 * sin(uSceneTime * 1.7 + pf.x * 40.0), 1e-6), 6.0);
-  col += mix(gold, vec3(0.8, 1.0, 0.5), 0.5) * flies * step(pf.y, HORIZON) * layerCover(0.4, near) * amt;
+  // Fireflies clustered warmly over the lawn beneath the portal beam.
+  vec2 pf = layerP(base, 0.42);
+  if (pf.y < HORIZON + 0.02) {
+    float cluster = 0.30 + 0.70 * exp(-abs(pf.x - PC.x) * 2.4);
+    float flies = motes(pf * 8.5 + vec2(0.3 * sin(uSceneTime * 0.3), 0.0), 0.11, 140.0) * pow(max(0.5 + 0.5 * sin(uSceneTime * 1.7 + pf.x * 40.0), 1e-6), 5.0);
+    col += mix(gold, vec3(0.8, 1.0, 0.5), 0.45) * flies * cluster * smoothstep(HORIZON + 0.02, HORIZON - 0.04, pf.y) * layerCover(0.42, near) * amt;
+  }
 }`;
 
 /**
@@ -982,95 +1425,106 @@ void actor(vec2 base, vec2 uv, inout vec3 col, inout float near) {
  * on a layer between the near treeline and the far hills, smoke lit from
  * below, meteors falling on the beat (a large one each bar) that vanish behind
  * the trees, embers drifting forward, one shaft of white light as tension
- * rises, and an impact behind the ridge on the drop. The Light slider scales
- * the fire.
+ * rises, and an impact behind the ridge on the drop.
  */
-const RIDGE_OMEN = `// The treeline top in picture coordinates (it rises to the left).
-const float RIDGE = -0.04;
+const RIDGE_OMEN = `const float RIDGE = -0.04;
 void actor(vec2 base, vec2 uv, inout vec3 col, inout float near) {
   float t = uSceneTime * 0.06 + 0.1 * uFlow;
-  float amt = mix(0.4, 1.6, uParams[2]);
+  float amt = mix(0.4, 1.45, uParams[2]);
   vec3 fire = vec3(1.0, 0.36, 0.06) * 0.6 + rich(uPalette[2], 0.8) * 0.4;
   vec3 ember = vec3(1.0, 0.55, 0.2);
   vec3 holy = mix(vec3(1.0, 0.98, 0.95), uPalette[3], 0.2);
-  float heat = amt * (0.75 + 0.35 * uEnergy + 0.3 * uKickPulse);
+  float heat = amt * (0.72 + 0.30 * uEnergy + 0.26 * uKickPulse);
 
-  // Sky: glow over the fire, smoke rising lit from below, a shaft of light, meteors.
-  vec2 p = layerP(base, 0.0);
-  float above = p.y - RIDGE;
-  vec3 old = oldSky(col);
-  vec3 sky = old + fire * 0.3 * exp(-max(above, 0.0) * 5.0) * heat;
-  vec2 smokeQ = vec2(p.x * 1.8 + 0.15 * t, p.y * 1.5 - t * 0.9);
-  smokeQ.x += 0.25 * sin(p.y * 2.0 + t);
-  float s = fbm(smokeQ + fbm3(smokeQ * 1.3 + vec2(0.0, -t * 0.5)));
-  float s2 = fbm3(smokeQ + vec2(0.0, -0.08) + fbm3(smokeQ * 1.3 + vec2(0.0, -t * 0.5)));
-  float plume = smoothstep(0.35, 0.7, s) * smoothstep(0.0, 0.12, above) * mix(0.45, 1.0, uParams[1]);
-  float under = clamp((s2 - s) * 6.0 + 0.4, 0.0, 1.0);
-  vec3 smokeCol = mix(ember * 0.5 * heat * (0.5 + under), vec3(0.05, 0.03, 0.04) * (0.6 + under), smoothstep(0.0, 0.5, above));
-  sky = mix(sky, smokeCol, plume);
-  float hx = 0.45 * sin(uCam.x * TAU);
-  float hope = 0.2 + 0.6 * max(uTension, uAnticipation);
-  float sw = 0.04 + 0.12 * (0.5 - p.y);
-  sky += holy * exp(-sq((p.x - hx - 0.12 * (0.5 - p.y)) / sw)) * smoothstep(RIDGE, 0.5, p.y) * hope * 0.6;
-  float amount = 0.6;
-  vec2 dir = normalize(vec2(-0.55, -1.0));
-  for (int i = 0; i < 6; i++) {
-    float b = floor(uBeatTime) - float(i);
-    float age = uBeatTime - b;
-    float big = step(mod(b, 4.0), 0.5);
-    vec2 hh = hash22(vec2(b, 5.0 + floor(uCam.z * 7.0)));
-    if (hh.y > amount + big) continue;
-    vec2 head = vec2(-0.6 + 1.5 * hh.x, 0.6) + dir * age * mix(0.35, 0.55, hh.y) * (1.0 + 0.4 * big);
-    if (head.y < RIDGE - 0.2) continue;
-    vec2 rel = p - head;
-    float along = dot(rel, -dir);
-    float across = dot(rel, vec2(-dir.y, dir.x));
-    float len = 0.15 + 0.25 * big;
-    float tail = smoothstep(len, 0.0, along) * step(0.0, along) * exp(-across * across * (big > 0.5 ? 9000.0 : 40000.0));
-    float core = exp(-dot(rel, rel) * (big > 0.5 ? 2500.0 : 9000.0));
-    sky += mix(ember, holy, 0.6) * (tail * (0.8 + big) + core * (2.5 + 3.0 * big)) * smoothstep(2.6, 1.6, age);
+  // Sky: guarded so foreground trees/meadow skip smoke & meteor loops.
+  float mp, mq;
+  float swMask = skyMask(mp, mq);
+  if (swMask > 0.001) {
+    vec2 p = layerP(base, 0.0);
+    float above = p.y - RIDGE;
+    vec3 old = oldSky(col);
+    vec3 sky = old + fire * 0.28 * exp(-max(above, 0.0) * 5.0) * heat;
+    vec2 smokeQ = vec2(p.x * 1.8 + 0.15 * t, p.y * 1.5 - t * 0.9);
+    smokeQ.x += 0.22 * sin(p.y * 2.0 + t);
+    vec2 sDrift = vec2(0.0, -t * 0.06);
+    float s = texCloud(smokeQ, sDrift);
+    float s2 = texCloud(smokeQ + vec2(0.0, -0.10), sDrift);
+    float plume = smoothstep(0.32, 0.72, s) * smoothstep(0.0, 0.12, above) * mix(0.45, 1.0, uParams[1]);
+    float under = clamp((s2 - s) * 6.0 + 0.4, 0.0, 1.0);
+    vec3 smokeCol = mix(ember * 0.48 * heat * (0.5 + under), vec3(0.05, 0.03, 0.04) * (0.6 + under), smoothstep(0.0, 0.5, above));
+    sky = mix(sky, smokeCol, plume);
+    float hx = 0.45 * sin(uCam.x * TAU);
+    float hope = 0.2 + 0.55 * max(uTension, uAnticipation);
+    float sw = 0.04 + 0.12 * (0.5 - p.y);
+    sky += holy * exp(-sq((p.x - hx - 0.12 * (0.5 - p.y)) / sw)) * smoothstep(RIDGE, 0.5, p.y) * (1.0 - 0.4 * plume) * hope * 0.52;
+    float amount = 0.6;
+    vec2 dir = normalize(vec2(-0.55, -1.0));
+    for (int i = 0; i < 6; i++) {
+      float b = floor(uBeatTime) - float(i);
+      float age = uBeatTime - b;
+      float big = step(mod(b, 4.0), 0.5);
+      vec2 hh = hash22(vec2(b, 5.0 + floor(uCam.z * 7.0)));
+      if (hh.y > amount + big) continue;
+      vec2 head = vec2(-0.6 + 1.5 * hh.x, 0.6) + dir * age * mix(0.35, 0.55, hh.y) * (1.0 + 0.4 * big);
+      if (head.y < RIDGE - 0.2) continue;
+      vec2 rel = p - head;
+      float along = dot(rel, -dir);
+      float across = dot(rel, vec2(-dir.y, dir.x));
+      float len = 0.15 + 0.25 * big;
+      float tail = smoothstep(len, 0.0, along) * step(0.0, along) * exp(-across * across * (big > 0.5 ? 9000.0 : 40000.0));
+      float core = exp(-dot(rel, rel) * (big > 0.5 ? 2500.0 : 9000.0));
+      sky += mix(ember, holy, 0.55) * (tail * (0.8 + big) + core * (1.9 + 2.2 * big)) * smoothstep(2.6, 1.6, age);
+    }
+    putSky(col, sky, old, mp, mq);
   }
-  putSky(col, sky, old);
 
   // The impact on the drop, behind the ridge.
   float sd = uSinceDrop;
-  vec2 pi = layerP(base, 0.06);
-  float ir = length((pi - vec2(0.25 * sin(uCam.y * TAU), RIDGE)) * vec2(1.0, 2.2));
-  col += mix(holy, ember, 0.4) * exp(-sd * 1.2) * step(0.0, sd) * (1.8 * exp(-ir * 6.0) + 1.0 * exp(-sq((ir - 0.6 * sd) * 18.0))) * layerCover(0.06, near);
+  if (sd >= 0.0 && sd < 6.0) {
+    vec2 pi = layerP(base, 0.06);
+    float ir = length((pi - vec2(0.25 * sin(uCam.y * TAU), RIDGE)) * vec2(1.0, 2.2));
+    col += mix(holy, ember, 0.4) * exp(-sd * 1.2) * (1.5 * exp(-ir * 6.0) + 0.85 * exp(-sq((ir - 0.6 * sd) * 18.0))) * layerCover(0.06, near);
+  }
 
-  // Flames on a layer between the near treeline and the far hills.
-  vec2 pf = layerP(base, 0.3);
-  float top = RIDGE - 0.05 + 0.03 * fbm3(vec2(pf.x * 3.0, 5.0));
-  float fa = pf.y - top;
-  float front = 0.35 + 0.9 * smoothstep(0.3, 0.75, fbm3(vec2(pf.x * 1.4 + 0.2 * t, 3.0)));
-  float f = fbm3(vec2(pf.x * 9.0, fa * 4.0 - t * 6.0));
-  float flame = smoothstep(0.0, 1.0, (f * front - fa * 7.0 - 0.2) * 2.5) * step(-0.01, fa);
-  vec3 flames = mix(fire, vec3(1.0, 0.9, 0.6), smoothstep(0.4, 1.0, flame)) * flame * 2.0 * heat;
-  flames += fire * 0.5 * heat * front * exp(-abs(fa) * 18.0);
-  col += flames * layerCover(0.3, near);
+  // Flames on a layer between the near treeline and the far hills (crisp licking wildfire tongues).
+  float coverF = layerCover(0.3, near);
+  if (coverF > 0.001) {
+    vec2 pf = layerP(base, 0.3);
+    float top = RIDGE - 0.05 + 0.03 * texFbm(vec2(pf.x * 9.0, 5.0));
+    float fa = pf.y - top;
+    if (fa > -0.08 && fa < 0.28) {
+      float front = 0.35 + 0.88 * smoothstep(0.26, 0.76, texFbm(vec2(pf.x * 4.5 + 0.4 * t, 3.0)));
+      float f1 = texFbm(vec2(pf.x * 24.0, fa * 11.0 - t * 14.0));
+      float f2 = texture(uNoise, vec2(pf.x * 3.8, fa * 2.4 - t * 1.6)).b;
+      float f = f1 * 0.68 + f2 * 0.32;
+      float flame = smoothstep(0.0, 1.0, (f * front - fa * 7.2 - 0.18) * 2.6) * step(-0.01, fa);
+      vec3 flames = mix(fire, vec3(1.0, 0.76, 0.28), smoothstep(0.38, 1.0, flame)) * flame * 1.45 * heat;
+      flames += fire * 0.38 * heat * front * exp(-abs(fa) * 20.0);
+      col += softGlow(flames, 1.55) * coverF;
+    }
+  }
 
-  // Embers drifting up and forward.
-  vec2 pe = layerP(base, 0.7);
-  vec2 eg = pe * 26.0 + vec2(1.5 * sin(pe.y * 5.0 + t * 4.0), -uSceneTime * 0.9 - 1.2 * uFlow);
-  float spark = motes(eg, 0.12, 350.0) * smoothstep(0.4, RIDGE + 0.05, pe.y) * smoothstep(RIDGE - 0.15, RIDGE, pe.y);
-  col += ember * spark * 1.4 * heat * (0.6 + 0.8 * uAir) * layerCover(0.7, near);
+  // Embers concentrated near the burning ridge and fading smoothly higher into the smoke.
+  vec2 pe = layerP(base, 0.68);
+  if (pe.y > RIDGE - 0.14 && pe.y < 0.32) {
+    float riseFall = exp(-max(pe.y - RIDGE, 0.0) * 8.0) * smoothstep(RIDGE - 0.14, RIDGE + 0.01, pe.y);
+    vec2 eg = pe * 20.0 + vec2(1.4 * sin(pe.y * 5.0 + t * 4.0), -uSceneTime * 0.82 - 1.0 * uFlow);
+    float spark = motes(eg, 0.10, 125.0) * riseFall;
+    col += ember * spark * 1.25 * heat * (0.6 + 0.8 * uAir) * layerCover(0.68, near);
+  }
 }`;
 
 /**
  * Moon Forest: now and then a white hart made of light walks across the misted
  * clearing, always left to right, lighting the mist and the floor round it,
- * behind the near bushes and trunks by the photo's depth. A crossing
- * may start at each MS_CYCLE-beat line with chance MS_CHANCE; its legs step on
- * the beat (one stride per two beats). The Light slider scales its glow.
+ * behind the near bushes and trunks by the photo's depth.
  */
 const MOON_STAG = `#define SG_TEX iChannel0
 #define SG_RES iChannelResolution[0].xy
 ${STAG_SPRITE}
-// The clearing floor: its depth (1 nearest) and height in picture coordinates.
-const float MS_Z = 0.4;
+const float MS_Z = 0.31;
 const float MS_GROUND = -0.13;
 const float MS_TALL = 0.17;
-// Beats between chances, the chance, and the beats a crossing takes, edge to edge.
 const float MS_CYCLE = 128.0;
 const float MS_CHANCE = 0.3;
 const float MS_WALK = 56.0;
@@ -1079,7 +1533,7 @@ void actor(vec2 base, vec2 uv, inout vec3 col, inout float near) {
   float cycle = floor(uBeatTime / MS_CYCLE);
   float w = (uBeatTime - cycle * MS_CYCLE) / MS_WALK;
   if (w > 1.0 || hash11(cycle * 7.31 + floor(uCam.x * 61.0)) > MS_CHANCE) return;
-  float amt = mix(0.4, 1.6, uParams[2]);
+  float amt = mix(0.4, 1.5, uParams[2]);
   vec3 holy = mix(vec3(0.9, 0.95, 1.0), uPalette[3], 0.2);
   float x = mix(-MS_EDGE, MS_EDGE, w);
   vec2 p = layerP(base, MS_Z);
@@ -1087,30 +1541,393 @@ void actor(vec2 base, vec2 uv, inout vec3 col, inout float near) {
   if (abs(q.x) > 1.6 || q.y < -0.3 || q.y > 1.3) return;
   float show = layerCover(MS_Z, near);
   StagHit sh = sgStag(q, uBeatTime * 0.5);
-  vec3 white = holy * amt * (1.4 + 0.3 * uBeat);
+  vec3 white = holy * amt * (1.3 + 0.28 * uBeat);
   vec3 cool = mix(TINT, uPalette[2], 0.3) * 0.6 * amt;
   vec2 fq = q * vec2(5.0, 3.0) + vec2(-uSceneTime * 0.15, uSceneTime * 0.1);
   vec3 body = sgLight(sh, q, white, cool) * (0.85 + 0.3 * fbm3(fq + fbm3(fq * 0.7 + 3.0)));
   col = mix(col, body, sh.cover * show);
   float d = sh.dist * MS_TALL;
-  vec3 spill = white * (0.3 * exp(-d * 600.0) + 0.25 * exp(-d * 90.0)) * sh.halo * (1.0 - sh.cover);
-  // The mist round it and the floor at its feet take its light.
-  spill += mix(white, cool, 0.4) * 0.1 * exp(-length((q - vec2(0.0, 0.5)) * vec2(0.7, 1.1)) * 1.6);
-  spill += white * 0.2 * exp(-sq(q.x * 0.8)) * exp(-abs(q.y) * 7.0) * step(q.y, 0.15);
+  vec3 spill = white * (0.28 * exp(-d * 600.0) + 0.22 * exp(-d * 90.0)) * sh.halo * (1.0 - sh.cover);
+  spill += mix(white, cool, 0.4) * 0.09 * exp(-length((q - vec2(0.0, 0.5)) * vec2(0.7, 1.1)) * 1.6);
+  // Floor bounce anchored to actual clearing floor depth around MS_Z.
+  vec2 sp = surfaceP(uv);
+  float floorMatch = exp(-sq((near - MS_Z) * 9.0)) * exp(-sq((sp.x - x) / (MS_TALL * 1.2)));
+  spill += white * 0.22 * floorMatch * step(q.y, 0.15);
   col += spill * show;
   float mote = motes(p * 60.0 + vec2(0.0, -uSceneTime * 0.4), 0.1 + 0.3 * uAir, 300.0);
-  col += holy * mote * exp(-d * 15.0) * sh.halo * 2.0 * amt * show;
+  col += holy * mote * exp(-d * 15.0) * sh.halo * 1.8 * amt * show;
   near = mix(near, max(near, MS_Z), sh.cover * show);
 }`;
 
+/**
+ * Mirror Portal (lake-portal): a radiant opening hovers over a still twilight
+ * pond and mirrors itself into a glowing water portal below — anchored directly
+ * in 3D surface UV space so ripples never swim off the lake during parallax.
+ */
+const LAKE_PORTAL = `const vec2 LP_PC = vec2(0.06, 0.21);
+const float LP_WATER = -0.015;
+void actor(vec2 base, vec2 uv, inout vec3 col, inout float near) {
+  float t = uSceneTime * 0.03 + 0.05 * uFlow;
+  float amt = mix(0.4, 1.38, uParams[2]);
+  vec3 holy = mix(vec3(1.0, 0.98, 0.95), uPalette[3], 0.24);
+  vec3 tint = mix(TINT, rich(uPalette[1], 0.55), 0.35);
+  vec3 gold = mix(vec3(1.0, 0.90, 0.72), rich(uPalette[2], 0.55), 0.45);
+  float open = 0.82 + 0.24 * uTension + 0.30 * uAnticipation + 0.24 * exp(-uSinceDrop * 0.7);
+  float R = 0.088 * open;
+
+  // Sky layer: guarded so water/forest/reeds skip sky noise completely.
+  float mp, mq;
+  float sw = skyMask(mp, mq);
+  if (sw > 0.001) {
+    vec2 p = layerP(base, 0.0);
+    vec2 d = p - LP_PC;
+    vec2 de = vec2(d.x * 1.15, d.y * 0.92);
+    float r = length(de);
+    float a = atan(de.y, de.x);
+    vec3 old = oldSky(col);
+    vec3 sky = old + tint * 0.08 * exp(-r * 2.6) * amt;
+    vec2 cDrift = vec2(t * 0.10, -t * 0.02) + uCam.xy * 1.1;
+    float cld = texCloud(p * vec2(2.2, 3.6), cDrift);
+    float cld2 = texCloud(p * vec2(2.2, 3.6) + normalize(-d + 1e-4) * 0.16, cDrift);
+    float silver = clamp((cld - cld2) * 5.0, 0.0, 1.0);
+    float lit = exp(-max(r - R, 0.0) * 4.2);
+    float cov = smoothstep(0.36, 0.72, cld) * smoothstep(R * 0.9, R * 2.8, r);
+    vec3 cloudCol = vec3(0.02, 0.032, 0.055) * (0.65 + 0.75 * cld) + (tint * 0.58 * lit + holy * 1.35 * silver * lit) * (1.0 + 0.18 * uBeat) * amt;
+    sky = mix(sky, cloudCol, cov);
+    float angWarp = a + (cld - 0.5) * 0.5;
+    float rays = pow(max(texFbm(vec2(angWarp * 4.2, t * 1.4 + r * 2.4)), 1e-6), 2.8) * (0.55 + 0.45 * sin(angWarp * 6.0 - t * 1.5));
+    sky += holy * rays * exp(-max(r - R, 0.0) * 3.8) * (1.0 - 0.65 * cov) * (0.34 + 0.34 * uBeat + 0.34 * uAnticipation) * amt;
+    float edge = R * (1.0 + 0.08 * (texFbm(vec2(a * 3.0, t * 2.2)) - 0.5) + 0.03 * uKickPulse);
+    float rr = r / edge;
+    float wisp = texCloud(de * 5.2, cDrift * 0.8);
+    float halos = 0.5 + 0.5 * sin(rr * 9.0 + wisp * 3.0 - uBeatTime * PI * 0.45);
+    vec3 inner = holy * (0.48 - 0.20 * rr) + mix(gold, tint, 0.5 + 0.3 * wisp) * (0.30 + 0.38 * halos);
+    sky = mix(sky, softGlow(inner * amt, 1.65), smoothstep(1.02, 0.82, rr));
+    sky += softGlow(holy * exp(-sq((rr - 1.0) * 13.0)) * (1.15 + 0.55 * uBeat) * amt, 1.5);
+    sky += mix(tint, holy, 0.55) * exp(-sq((rr - 1.65) * 6.0)) * (0.18 + 0.14 * uMid) * amt;
+    putSky(col, sky, old, mp, mq);
+  }
+
+  // Descending sanctuary veil from sky portal onto the cove water, behind willows & reeds.
+  float coverB = layerCover(0.14, near);
+  if (coverB > 0.001) {
+    vec2 pb = layerP(base, 0.14);
+    float below = LP_PC.y - pb.y;
+    float bx = (pb.x - LP_PC.x) / (R * 0.60 + max(below, 0.0) * 0.15);
+    float beam = exp(-bx * bx * 1.9) * smoothstep(0.0, 0.08, below) * smoothstep(LP_WATER - 0.04, LP_WATER + 0.06, pb.y);
+    float streak = 0.60 + 0.55 * texFbm(vec2(bx * 6.0, pb.y * 3.0 + uBeatTime * 0.2 + 0.35 * uFlow));
+    col += holy * beam * streak * (0.32 + 0.24 * uBeat + 0.28 * uTension) * amt * coverB;
+  }
+
+  // Perspective-foreshortened Fresnel pond reflection anchored in surface UV space.
+  vec2 pw = surfaceP(uv);
+  if (pw.y < LP_WATER + 0.01 && near < 0.82) {
+    float wd = max(LP_WATER - pw.y, 0.0);
+    float waterMask = smoothstep(LP_WATER + 0.01, LP_WATER - 0.02, pw.y) * smoothstep(0.78, 0.62, near);
+    float wNoise = texFbm(vec2(pw.x * 7.5, wd * 48.0 - uSceneTime * 0.85));
+    // Perspective wave ripples widen horizontally and compress vertically toward the far shore.
+    float ripX = (0.014 * (wNoise - 0.5) + 0.006 * sin(wd * 165.0 - uSceneTime * 2.1 + pw.x * 16.0)) * smoothstep(0.0, 0.04, wd);
+    float ripY = 0.018 * (wNoise - 0.5) * smoothstep(0.0, 0.06, wd);
+    float fresnel = 0.24 + 0.76 * pow(max(1.0 - clamp(wd * 2.1, 0.0, 1.0), 1e-6), 2.4);
+    // Foreshortened reflected vertical axis (2.1x vertical compression onto receding water plane).
+    vec2 refP = vec2(pw.x + ripX, LP_WATER + wd * 1.85 + ripY);
+    vec2 rd = vec2((refP.x - LP_PC.x) * 1.10, (refP.y - LP_PC.y) * 0.92);
+    float rRef = length(rd) / max(R, 1e-4);
+    float waveGlint = 0.32 + 0.68 * smoothstep(0.22, 0.82, wNoise) * (0.62 + 0.38 * sin(wd * 240.0 - uSceneTime * 2.4 + pw.x * 14.0));
+    float portalRef = (smoothstep(1.22, 0.70, rRef) * 0.52 + exp(-sq((rRef - 1.0) * 7.5)) * 0.65) * waveGlint;
+    vec2 wq = vec2((pw.x - LP_PC.x) * 0.85, (pw.y - (LP_WATER - 0.11)) * 3.6);
+    float wr = length(wq);
+    float pulse = fract(uBeatTime * 0.25);
+    float wRing = exp(-sq((wr - mix(0.05, 0.36, pulse)) * 24.0)) * (1.0 - pulse) * 0.65 + exp(-sq((wr - 0.12 * open) * 20.0)) * 0.32;
+    vec3 reflCol = mix(tint, holy, 0.62) * (portalRef * 0.65 + wRing * waveGlint * (0.38 + 0.25 * uBeat));
+    float colStreak = exp(-sq((pw.x - LP_PC.x + ripX * 1.8) / (0.042 + wd * 0.22))) * exp(-wd * 3.2) * waveGlint;
+    reflCol += mix(gold, holy, 0.72) * colStreak * (0.36 + 0.24 * uKickPulse);
+    col += softGlow(reflCol * fresnel * waterMask * amt * (0.78 + 0.26 * uEnergy), 1.35);
+  }
+
+  // Soft bioluminescent spores clustered gently over the illuminated cove water.
+  vec2 pm = layerP(base, 0.58);
+  if (pm.y < 0.22) {
+    float coveCluster = 0.18 + 0.82 * exp(-abs(pm.x - LP_PC.x) * 2.5);
+    float spores = motes(pm * 19.0 + vec2(0.22 * sin(uSceneTime * 0.25), -uSceneTime * 0.42 - 0.8 * uFlow), 0.14, 110.0);
+    col += mix(tint, holy, 0.55) * spores * coveCluster * smoothstep(0.22, -0.32, pm.y) * layerCover(0.58, near) * (0.55 + 1.0 * uAir) * amt;
+  }
+}`;
+
+/**
+ * Celestial Veil (meadow-veil): parting twilight clouds over a quiet meadow
+ * reveal a towering translucent curtain of white-gold light and non-corporeal
+ * luminous ribbons standing in the field, with ground pool anchored to field depth.
+ */
+const MEADOW_VEIL = `const vec2 MV_PC = vec2(-0.04, 0.26);
+const float MV_HORIZON = -0.02;
+void actor(vec2 base, vec2 uv, inout vec3 col, inout float near) {
+  float t = uSceneTime * 0.032 + 0.055 * uFlow;
+  float amt = mix(0.4, 1.35, uParams[2]);
+  vec3 holy = mix(vec3(1.0, 0.98, 0.94), uPalette[3], 0.22);
+  vec3 gold = mix(TINT, rich(uPalette[2], 0.55), 0.45);
+  vec3 teal = rich(uPalette[1], 0.55);
+  float swell = 0.8 + 0.28 * uTension + 0.34 * uAnticipation + 0.24 * exp(-uSinceDrop * 0.7);
+
+  // Sky layer: guarded so meadow/treeline pixels skip cloud & ray noise.
+  float mp, mq;
+  float sw = skyMask(mp, mq);
+  if (sw > 0.001) {
+    vec2 p = layerP(base, 0.0);
+    vec2 d = p - MV_PC;
+    float r = length(d * vec2(0.85, 1.2));
+    float a = atan(d.y, d.x);
+    vec3 old = oldSky(col);
+    vec3 sky = old + mix(gold, holy, 0.5) * 0.10 * exp(-r * 2.5) * swell * amt;
+    float cld = texCloud(vec2(p.x * 2.0, p.y * 3.4), vec2(t * 0.10, 0.0) + uCam.xy * 1.3);
+    float part = smoothstep(0.08 * swell, 0.38 * swell, abs(d.x) + 0.35 * max(-d.y, 0.0));
+    float cov = smoothstep(0.36, 0.72, cld) * part;
+    float rim = exp(-r * 3.2) * smoothstep(0.28, 0.65, cld);
+    vec3 cloud = vec3(0.022, 0.028, 0.048) * (0.6 + 0.8 * cld) + (gold * 0.68 + holy * 1.05) * rim * (0.85 + 0.22 * uBeat) * amt;
+    sky = mix(sky, cloud, cov);
+    float rays = pow(max(texFbm(vec2((a + (cld - 0.5) * 0.4) * 4.5, t * 1.3)), 1e-6), 2.8);
+    sky += softGlow(holy * (0.28 * exp(-r * 8.0) + 0.22 * rays * exp(-r * 2.8) * (1.0 - 0.65 * cov)) * swell * (0.82 + 0.22 * uBeat) * amt, 1.35);
+    putSky(col, sky, old, mp, mq);
+  }
+
+  // Non-corporeal luminous veil & folded silk curtain standing IN the meadow (soft-kneed so golden folds stay detailed!).
+  float showMid = layerCover(0.28, near);
+  if (showMid > 0.001) {
+    vec2 pm = layerP(base, 0.28);
+    float groundY = -0.15;
+    float h = pm.y - groundY;
+    float sway = 0.03 * sin(pm.y * 4.5 - t * 3.5) + 0.018 * cos(pm.y * 8.0 + t * 2.4);
+    float cx = MV_PC.x + sway * smoothstep(-0.15, 0.35, pm.y);
+    float width = mix(0.062, 0.165, smoothstep(0.45, groundY, pm.y)) * (0.85 + 0.20 * swell);
+    float dx = (pm.x - cx) / width;
+    float curtain = exp(-dx * dx * 2.5) * smoothstep(-0.08, 0.05, h);
+    float fold = 0.32 + 0.78 * pow(max(texFbm(vec2(dx * 5.2 + sin(t * 2.0), pm.y * 3.2 - uBeatTime * 0.22 - 0.35 * uFlow)), 1e-6), 1.6);
+    vec3 veil = mix(gold, holy, 0.52) * curtain * fold * (0.26 + 0.16 * uBeat + 0.18 * uKickPulse) * swell;
+
+    vec2 ec = vec2(cx, 0.04 + 0.022 * sin(t * 2.6));
+    vec2 eq = pm - ec;
+    float wingL = abs(eq.y - 0.06 * sin(abs(eq.x) * 8.5 - t * 3.0) - 0.28 * sq(eq.x));
+    float wingSpan = smoothstep(0.44 * swell, 0.04, abs(eq.x));
+    float ribbon1 = exp(-wingL * 62.0) * wingSpan;
+    float wingL2 = abs(eq.y + 0.048 - 0.045 * cos(abs(eq.x) * 11.0 + t * 2.2) - 0.16 * sq(eq.x));
+    float ribbon2 = exp(-wingL2 * 54.0) * smoothstep(0.34 * swell, 0.02, abs(eq.x));
+    float haloRing = exp(-sq((length(eq * vec2(1.0, 1.3)) - 0.088 * swell) * 38.0));
+    float orb = exp(-length(eq * vec2(1.2, 0.85)) * 18.0);
+    vec3 entity = mix(gold, holy, 0.65) * (orb * 0.36 + haloRing * 0.52 + ribbon1 * 0.65) + mix(teal, holy, 0.45) * ribbon2 * 0.58;
+    col += softGlow((veil + entity * (0.55 + 0.22 * uMid + 0.18 * uBeat)) * amt, 1.25) * showMid;
+  }
+
+  // Warm sanctuary pool anchored directly onto the meadow grass depth (~0.28).
+  vec2 sp = surfaceP(uv);
+  if (sp.y < MV_HORIZON) {
+    float fieldHit = exp(-sq((near - 0.28) * 7.5)) * exp(-sq((sp.x - MV_PC.x) * 3.4));
+    col += mix(gold, holy, 0.45) * fieldHit * (0.30 + 0.20 * uBeat) * amt;
+  }
+
+  // Soft golden bokeh pollen clustered near the veil light pool.
+  vec2 pf = layerP(base, 0.65);
+  if (pf.y < 0.28) {
+    float poolCluster = 0.20 + 0.80 * exp(-abs(pf.x - MV_PC.x) * 2.4);
+    float pollen = motes(pf * 16.0 + vec2(0.30 * sin(uSceneTime * 0.28), -uSceneTime * 0.36 - 0.7 * uFlow), 0.14, 95.0);
+    float blink = 0.55 + 0.45 * sin(uSceneTime * 1.9 + pf.x * 32.0 + pf.y * 19.0);
+    col += mix(gold, holy, 0.5) * pollen * blink * poolCluster * smoothstep(0.28, -0.35, pf.y) * layerCover(0.65, near) * (0.55 + 0.95 * uAir) * amt;
+  }
+}`;
+
+/**
+ * Ashen Grove (ashen-grove): smoldering wildfire glow and smoke rise behind the
+ * distant dark ridge while a restrained pure white sanctuary shaft descends
+ * between the skeletal dead birch trunks and reflects rigidly across the flooded
+ * marsh surface.
+ */
+const ASHEN_GROVE = `const vec2 AG_PC = vec2(0.05, 0.30);
+const float AG_RIDGE = 0.00;
+const float AG_WATER = -0.09;
+void actor(vec2 base, vec2 uv, inout vec3 col, inout float near) {
+  float t = uSceneTime * 0.05 + 0.08 * uFlow;
+  float amt = mix(0.4, 1.35, uParams[2]);
+  vec3 fire = mix(vec3(1.0, 0.36, 0.07), rich(uPalette[2], 0.75), 0.32);
+  vec3 ember = vec3(1.0, 0.58, 0.22);
+  vec3 holy = mix(vec3(1.0, 0.98, 0.95), uPalette[3], 0.22);
+  float heat = amt * (0.62 + 0.28 * uEnergy + 0.25 * uKickPulse);
+  float hope = amt * (0.66 + 0.30 * uTension + 0.38 * uAnticipation + 0.26 * exp(-uSinceDrop * 0.7));
+
+  // Sky layer: guarded so dark water/trunks/ridge skip smoke & meteor work.
+  float mp, mq;
+  float sw = skyMask(mp, mq);
+  if (sw > 0.001) {
+    vec2 p = layerP(base, 0.0);
+    float above = p.y - AG_RIDGE;
+    vec3 old = oldSky(col);
+    vec3 sky = old + fire * 0.26 * exp(-max(above, 0.0) * 5.2) * heat;
+    vec2 sqp = vec2(p.x * 1.9 + 0.14 * t, p.y * 1.6 - t * 0.75);
+    sqp.x += 0.20 * sin(p.y * 2.2 + t);
+    vec2 sDrift = vec2(0.0, -t * 0.05);
+    float sm = texCloud(sqp, sDrift);
+    float sm2 = texCloud(sqp + vec2(0.0, -0.09), sDrift);
+    float under = clamp((sm2 - sm) * 5.5 + 0.38, 0.0, 1.0);
+    float partHole = smoothstep(0.06, 0.30, abs(p.x - AG_PC.x));
+    float plume = smoothstep(0.32, 0.72, sm) * smoothstep(-0.04, 0.12, above) * mix(0.45, 0.95, uParams[1]) * (0.3 + 0.7 * partHole);
+    vec3 smokeCol = mix(ember * 0.38 * heat * (0.45 + under), vec3(0.045, 0.032, 0.042) * (0.6 + under), smoothstep(0.0, 0.45, above));
+    sky = mix(sky, smokeCol, plume);
+
+    // Restrained luminous sanctuary opening tearing through the upper dark smoke.
+    float sr = length((p - AG_PC) * vec2(1.15, 1.55));
+    sky += softGlow(holy * (0.58 * exp(-sr * 10.5) + 0.18 * exp(-sr * 3.4)) * hope * (0.9 + 0.18 * uBeat), 1.45);
+
+    // Sparse falling meteorites on bar lines in the smoky upper sky.
+    vec2 dir = normalize(vec2(-0.52, -1.0));
+    for (int i = 0; i < 4; i++) {
+      float b = floor(uBeatTime * 0.5) * 2.0 - float(i) * 2.0;
+      float age = uBeatTime - b;
+      float big = step(mod(b, 4.0), 0.5);
+      vec2 hh = hash22(vec2(b, 13.0 + floor(uCam.z * 7.0)));
+      if (hh.y > 0.55 + 0.35 * big) continue;
+      vec2 head = vec2(-0.55 + 1.4 * hh.x, 0.56) + dir * age * mix(0.28, 0.46, hh.y);
+      if (head.y < AG_RIDGE - 0.15) continue;
+      vec2 rel = p - head;
+      float along = dot(rel, -dir);
+      float across = dot(rel, vec2(-dir.y, dir.x));
+      float tail = smoothstep(0.14 + 0.18 * big, 0.0, along) * step(0.0, along) * exp(-across * across * (big > 0.5 ? 11000.0 : 35000.0));
+      float core = exp(-dot(rel, rel) * (big > 0.5 ? 3000.0 : 9500.0));
+      sky += mix(ember, holy, 0.55) * (tail * (0.65 + 0.7 * big) + core * (1.7 + 1.9 * big)) * smoothstep(2.8, 1.5, age) * amt;
+    }
+    putSky(col, sky, old, mp, mq);
+  }
+
+  // Razor-clean white sanctuary shaft descending BETWEEN the dead birch trunks (z = 0.24).
+  float trunkOccl = mix(smoothstep(0.32, 0.21, near), 1.0, gSky);
+  if (trunkOccl > 0.001) {
+    vec2 pb = layerP(base, 0.24);
+    float bx = (pb.x - AG_PC.x) / (0.036 + max(AG_PC.y - pb.y, 0.0) * 0.10);
+    float shaftMask = exp(-bx * bx * 2.6) * smoothstep(AG_WATER - 0.04, AG_WATER + 0.08, pb.y);
+    float streak = 0.62 + 0.52 * texFbm(vec2(bx * 7.0, pb.y * 3.0 + uBeatTime * 0.22 + 0.3 * uFlow));
+    vec3 beam = holy * shaftMask * streak * (0.42 + 0.20 * uBeat + 0.22 * uKickPulse) * hope;
+    float hitPool = exp(-sq((pb.x - AG_PC.x) * 4.8)) * exp(-sq((pb.y - AG_WATER) * 22.0));
+    beam += holy * hitPool * 0.36 * hope;
+    col += softGlow(beam, 1.45) * trunkOccl;
+  }
+
+  // Surface-anchored Fresnel marsh water reflection with horizontal wave breakup.
+  vec2 pw = surfaceP(uv);
+  if (pw.y < AG_WATER + 0.01 && near < 0.76) {
+    float wd = max(AG_WATER - pw.y, 0.0);
+    float waterMask = smoothstep(AG_WATER + 0.01, AG_WATER - 0.025, pw.y) * smoothstep(0.74, 0.58, near);
+    float fresnel = 0.28 + 0.72 * pow(max(1.0 - clamp(wd * 2.4, 0.0, 1.0), 1e-6), 2.2);
+    float wNoise = texFbm(vec2(pw.x * 8.5, wd * 52.0 - uSceneTime * 1.1));
+    float rip = 0.010 * (wNoise - 0.5) + 0.004 * sin(wd * 220.0 - uSceneTime * 2.2 + pw.x * 20.0);
+    float shimmer = 0.38 + 0.62 * smoothstep(0.20, 0.82, wNoise) * (0.70 + 0.30 * sin(wd * 290.0 - uSceneTime * 2.8));
+    float wShaft = exp(-sq((pw.x - AG_PC.x + rip * 1.8) / (0.040 + wd * 0.22))) * exp(-wd * 3.6) * shimmer;
+    float wFire = exp(-wd * 5.2) * (0.35 + 0.65 * smoothstep(0.08, 0.45, abs(pw.x - AG_PC.x)));
+    col += (holy * wShaft * 0.52 * hope + fire * wFire * 0.14 * heat) * fresnel * waterMask;
+  }
+
+  // Soft depth-layered embers clustered gently toward the horizon and shaft.
+  vec2 pe = layerP(base, 0.56);
+  if (pe.y > AG_WATER - 0.10 && pe.y < 0.38) {
+    float eCluster = (0.35 + 0.65 * exp(-abs(pe.x - AG_PC.x) * 1.8)) * exp(-max(pe.y - AG_WATER, 0.0) * 3.2);
+    vec2 eg = pe * 18.0 + vec2(1.2 * sin(pe.y * 5.0 + t * 3.2), -uSceneTime * 0.68 - 0.85 * uFlow);
+    float spark = motes(eg, 0.10, 115.0) * smoothstep(AG_WATER - 0.10, AG_WATER + 0.04, pe.y) * eCluster;
+    col += mix(ember, holy, 0.25 * exp(-abs(pe.x - AG_PC.x) * 4.0)) * spark * 1.05 * heat * (0.6 + 0.8 * uAir) * layerCover(0.56, near);
+  }
+}`;
+
+/**
+ * Night Road (road-apparition): wet suburban asphalt road curving into dark
+ * woods under overhead power lines. A crisp sanctuary column and restrained
+ * Pelton halo rings hover above the vanishing point, reflected rigidly along
+ * the damp glistening tarmac in surface UV space.
+ */
+const ROAD_APPARITION = `const vec2 RA_PC = vec2(-0.012, 0.19);
+const float RA_VP = -0.055;
+void actor(vec2 base, vec2 uv, inout vec3 col, inout float near) {
+  float t = uSceneTime * 0.032 + 0.05 * uFlow;
+  float amt = mix(0.4, 1.32, uParams[2]);
+  vec3 holy = mix(vec3(1.0, 0.98, 0.95), uPalette[3], 0.22);
+  vec3 cool = mix(TINT, rich(uPalette[1], 0.55), 0.40);
+  vec3 gold = mix(vec3(1.0, 0.92, 0.75), rich(uPalette[2], 0.55), 0.42);
+  float swell = 0.8 + 0.26 * uTension + 0.32 * uAnticipation + 0.24 * exp(-uSinceDrop * 0.7);
+
+  // Sky layer: guarded (skips 88% of pixels in this canyon-framed road scene!).
+  float mp, mq;
+  float sw = skyMask(mp, mq);
+  if (sw > 0.001) {
+    vec2 p = layerP(base, 0.0);
+    vec2 d = p - RA_PC;
+    float r = length(d * vec2(1.05, 1.2));
+    float a = atan(d.y, d.x);
+    vec3 old = oldSky(col);
+    vec3 sky = old + cool * 0.09 * exp(-r * 2.5) * swell * amt;
+    float cld = texCloud(vec2(p.x * 2.4, p.y * 3.6), vec2(t * 0.10, -t * 0.02) + uCam.xy * 1.3);
+    float cov = smoothstep(0.38, 0.74, cld) * smoothstep(0.08, 0.28, r);
+    float rim = exp(-r * 3.8);
+    vec3 cloud = vec3(0.02, 0.028, 0.045) * (0.65 + 0.75 * cld) + (cool * 0.65 + holy * 1.05) * rim * (0.85 + 0.20 * uBeat) * amt;
+    sky = mix(sky, cloud, cov);
+    float rays = pow(max(texFbm(vec2((a + (cld - 0.5) * 0.4) * 4.2, t * 1.4)), 1e-6), 2.8);
+    sky += softGlow(holy * (0.32 * exp(-r * 9.0) + 0.22 * rays * exp(-r * 2.8) * (1.0 - 0.65 * cov)) * swell * (0.85 + 0.22 * uBeat) * amt, 1.35);
+    putSky(col, sky, old, mp, mq);
+  }
+
+  // Apparition & vertical sanctuary column hovering over the road vanishing point (z = 0.16).
+  float showApp = layerCover(0.16, near);
+  if (showApp > 0.001) {
+    vec2 pa = layerP(base, 0.16);
+    float below = RA_PC.y - pa.y;
+    float bx = (pa.x - RA_PC.x) / (0.030 + max(below, 0.0) * 0.10);
+    float shaft = exp(-bx * bx * 2.7) * smoothstep(RA_VP - 0.03, RA_VP + 0.06, pa.y);
+    float streak = 0.58 + 0.55 * texFbm(vec2(bx * 7.0, pa.y * 3.2 + uBeatTime * 0.24 + 0.35 * uFlow));
+    vec3 colApp = holy * shaft * streak * (0.30 + 0.18 * uBeat + 0.20 * uKickPulse) * swell;
+
+    // Fine Pelton halo rings hovering cleanly above the road bend (sharp & jewel-like, soft-kneed against bloom).
+    vec2 oc = vec2(RA_PC.x, 0.065 + 0.014 * sin(t * 2.2));
+    vec2 od = (pa - oc) * vec2(1.0, 1.32);
+    float orad = length(od);
+    float ringR = (0.088 + 0.020 * swell) * (1.0 + 0.035 * uKickPulse);
+    float ring1 = exp(-sq((orad - ringR) * 78.0)) * (0.72 + 0.26 * uBeat);
+    float rp = fract(uBeatTime * 0.5);
+    float ring2 = exp(-sq((orad - mix(ringR * 0.72, ringR * 2.2, rp)) * 46.0)) * (1.0 - rp) * 0.42;
+    float core = exp(-orad * 28.0) * 0.28;
+    colApp += holy * (core + ring1) + mix(cool, gold, 0.45) * ring2;
+    col += softGlow(colApp * amt, 1.35) * showApp;
+  }
+
+  // Surface-anchored wet asphalt reflection with damp micro-roughness & grazing Fresnel.
+  vec2 pr = surfaceP(uv);
+  if (pr.y < RA_VP + 0.01) {
+    float rd = max(RA_VP - pr.y, 0.0);
+    float roadHalf = 0.035 + rd * 1.65;
+    float roadMask = smoothstep(RA_VP + 0.01, RA_VP - 0.02, pr.y) * smoothstep(roadHalf, roadHalf * 0.45, abs(pr.x - RA_PC.x));
+    if (roadMask > 0.001) {
+      float tarmac = 0.35 + 0.65 * texFbm(vec2(pr.x * 14.0 / max(rd + 0.12, 0.12), rd * 34.0));
+      float fresnel = 0.30 + 0.70 * pow(max(1.0 - clamp(rd * 2.0, 0.0, 1.0), 1e-6), 2.0);
+      float wetStreak = exp(-sq((pr.x - RA_PC.x) / (0.030 + rd * 0.30))) * exp(-rd * 2.0);
+      float sheen = wetStreak * (0.40 + 0.85 * tarmac) * (0.65 + 0.26 * uBeat + 0.26 * uKickPulse);
+      col += mix(cool, holy, 0.70) * sheen * fresnel * roadMask * swell * amt * 0.60;
+    }
+  }
+
+  // Luminous nocturnal moths / fireflies clustered warmly near the road & light column.
+  vec2 pm = layerP(base, 0.65);
+  if (pm.y < 0.20) {
+    float roadCluster = 0.18 + 0.82 * exp(-abs(pm.x - RA_PC.x) * 2.6);
+    float moths = motes(pm * 16.0 + vec2(0.35 * sin(uSceneTime * 0.35 + pm.y * 4.0), -uSceneTime * 0.30 - 0.55 * uFlow), 0.10, 110.0);
+    float flutter = 0.5 + 0.5 * sin(uSceneTime * 3.1 + pm.x * 38.0);
+    col += mix(gold, holy, 0.5) * moths * flutter * roadCluster * smoothstep(0.20, -0.35, pm.y) * layerCover(0.65, near) * (0.50 + 0.95 * uAir) * amt;
+  }
+}`;
+
 export const DEPTHSCAPE_SCENES: SceneSpec[] = [
-  depthscape('forest-moon', 'Moon Forest', [0.53, 0.55, 0.12], [0.8, 0.9, 1.0], [0.62, 0.82, 1.0], { actor: MOON_STAG, actorImage: STAG_IMAGE }),
-  depthscape('rainbow-stag', 'Rainbow Stag', [0.52, 0.5, 0.42], [0.75, 0.45, 1.0], [0.95, 0.25, 1.0]),
-  depthscape('barren', 'Barren Rainbow', [0.52, 0.74, 0.04], [1.0, 0.92, 0.8], [-1, 0, 0]),
-  depthscape('megalodon', 'Beached Megalodon', [0.74, 0.97, 0.03], [0.45, 1.0, 0.6], [0.25, 1.0, 0.35], { beams: 0.7 }),
-  depthscape('fallen-rex', 'Fallen Rex', [0.56, 0.97, 0.08], [0.75, 0.88, 1.0], [0.25, 1.0, 0.35], { beams: 0.76 }),
-  depthscape('suburb-portal', 'Suburb Portal', [0.433, 0.43, 0.04], [1.0, 0.93, 0.8], [0.9, 0.95, 1.0], { actor: SUBURB_PORTAL, tags: ['AMBIENT', 'BUILDUP', 'COOLDOWN', 'GROOVE'], lasers: 0, matte: true, drift: 0.15 }, 'suburb'),
-  depthscape('ridge-omen', 'Ridge Omen', [0.5, 0.45, 0.3], [1.0, 0.45, 0.14], [1.0, 0.5, 0.2], { actor: RIDGE_OMEN, tags: ['DROP', 'PEAK', 'BUILDUP', 'GROOVE'], lasers: 0, matte: true, drift: 0.15 }, 'ridge'),
+  depthscape('forest-moon', 'Moon Forest', [0.53, 0.55, 0.12], [0.8, 0.9, 1.0], [0.62, 0.82, 1.0], { actor: MOON_STAG, actorImage: STAG_IMAGE, drift: 0.32, lasers: 0.45 }),
+  depthscape('rainbow-stag', 'Rainbow Stag', [0.52, 0.5, 0.42], [0.75, 0.45, 1.0], [0.95, 0.25, 1.0], { drift: 0.36, reflectY: 0.28 }),
+  depthscape('barren', 'Barren Rainbow', [0.52, 0.74, 0.04], [1.0, 0.92, 0.8], [-1, 0, 0], { drift: 0.34 }),
+  depthscape('megalodon', 'Beached Megalodon', [0.74, 0.97, 0.03], [0.45, 1.0, 0.6], [0.25, 1.0, 0.35], { beams: 0.58, drift: 0.36 }),
+  depthscape('fallen-rex', 'Fallen Rex', [0.56, 0.97, 0.08], [0.75, 0.88, 1.0], [0.25, 1.0, 0.35], { beams: 0.61, drift: 0.36 }),
+  depthscape('suburb-portal', 'Suburb Portal', [0.433, 0.43, 0.04], [1.0, 0.93, 0.8], [0.9, 0.95, 1.0], { actor: SUBURB_PORTAL, tags: ['AMBIENT', 'BUILDUP', 'COOLDOWN', 'GROOVE'], lasers: 0.25, matte: true, drift: 0.28 }, 'suburb'),
+  depthscape('ridge-omen', 'Ridge Omen', [0.5, 0.45, 0.3], [1.0, 0.45, 0.14], [1.0, 0.5, 0.2], { actor: RIDGE_OMEN, tags: ['DROP', 'PEAK', 'BUILDUP', 'GROOVE'], lasers: 0.25, matte: true, drift: 0.28 }, 'ridge'),
+  depthscape('lake-portal', 'Mirror Portal', [0.53, 0.71, 0.05], [0.88, 0.94, 1.0], [0.78, 0.9, 1.0], { actor: LAKE_PORTAL, tags: ['AMBIENT', 'COOLDOWN', 'BUILDUP', 'GROOVE'], lasers: 0.30, matte: true, drift: 0.32, reflectY: 0.485 }),
+  depthscape('meadow-veil', 'Celestial Veil', [0.48, 0.74, 0.08], [1.0, 0.95, 0.86], [0.95, 0.92, 1.0], { actor: MEADOW_VEIL, tags: ['AMBIENT', 'COOLDOWN', 'BUILDUP', 'GROOVE'], lasers: 0.25, matte: true, drift: 0.30 }),
+  depthscape('ashen-grove', 'Ashen Grove', [0.52, 0.76, 0.10], [1.0, 0.86, 0.74], [1.0, 0.62, 0.28], { actor: ASHEN_GROVE, tags: ['AMBIENT', 'BUILDUP', 'COOLDOWN', 'DROP', 'PEAK'], lasers: 0.35, matte: true, drift: 0.32, reflectY: 0.41 }),
+  depthscape('road-apparition', 'Night Road', [0.495, 0.68, 0.08], [0.92, 0.96, 1.0], [0.85, 0.94, 1.0], { actor: ROAD_APPARITION, tags: ['AMBIENT', 'COOLDOWN', 'BUILDUP', 'GROOVE'], lasers: 0.30, matte: true, drift: 0.30, reflectY: 0.445 }),
 ];
 
 export const INNER_SCENES: SceneSpec[] = [
