@@ -21,9 +21,10 @@
 import { ChannelBus } from '../control/bus';
 import type { ChannelMessage, OutputSettings } from '../control/bus';
 import { loadShowroomVideos } from '../control/showroomVideos';
+import { imageLimits, preloadScenes } from './imageCache';
 import { paletteDelta, RenderScaleController, Renderer, ShowState } from '@autovj/visuals';
 import type { SceneSpec } from '@autovj/visuals';
-import type { Palette } from '@autovj/core';
+import type { ModMsg, Palette } from '@autovj/core';
 import { StingLayer } from '../stings/layer';
 
 const stage = document.getElementById('stage') as HTMLDivElement;
@@ -76,6 +77,9 @@ let pingAt = 0;
 let lastSampleAt = 0;
 let lastPalette: Palette[] | null = null;
 const startedAt = performance.now();
+let dedicatedGpu: boolean | null = null;
+/** Style set whose images are loaded ahead; null until the first mod message. */
+let preloadStyle: string | undefined | null = null;
 
 const state = new ShowState(() => (performance.now() + offsetMs + presentLeadMs) / 1000);
 const renderer = new Renderer(canvas);
@@ -106,6 +110,7 @@ function controlOrigin(timeOrigin: unknown): void {
 function setScenes(next: SceneSpec[]): void {
   scenes = next;
   state.onScenes(next);
+  if (preloadStyle !== null) renderer.setPreload(preloadScenes(next, preloadStyle));
   // Start compiling now so the first cut to each scene does not wait.
   renderer.prepare(next);
 }
@@ -125,6 +130,20 @@ function applyOutputSettings(s: OutputSettings): void {
   renderScale = s.renderScale;
   renderAuto = s.renderAuto !== false;
   fpsCap = typeof s.fpsCap === 'number' && s.fpsCap > 0 && Number.isFinite(s.fpsCap) ? s.fpsCap : 0;
+  const dedicated = s.dedicatedGpu === true;
+  if (dedicated !== dedicatedGpu) {
+    dedicatedGpu = dedicated;
+    const limits = imageLimits(dedicated);
+    renderer.setImageLimits(limits.maxBytes, limits.maxDim);
+  }
+}
+
+function applyMod(msg: ModMsg): void {
+  state.onMod(msg);
+  const style = typeof msg.style === 'string' ? msg.style : undefined;
+  if (style === preloadStyle) return;
+  preloadStyle = style;
+  renderer.setPreload(preloadScenes(scenes, style));
 }
 
 function applySnapshot(msg: Extract<ChannelMessage, { t: 'snapshot' }>): void {
@@ -136,7 +155,7 @@ function applySnapshot(msg: Extract<ChannelMessage, { t: 'snapshot' }>): void {
     state.onGrid(msg.grid);
     lastGridAt = performance.now();
   }
-  state.onMod(msg.mod);
+  applyMod(msg.mod);
   state.onEnv(msg.env);
   state.restore(msg.visual);
   stings.setStings(Array.isArray(msg.stings) ? msg.stings : []);
@@ -165,7 +184,7 @@ bus.onMessage((msg) => {
       state.onEnv(msg);
       break;
     case 'mod':
-      state.onMod(msg);
+      applyMod(msg);
       break;
     case 'cue':
       state.onCue(msg);
@@ -282,14 +301,16 @@ function loop(): void {
   stings.update(frame);
   if (stings.activeCount > 0) hideHint();
   renderer.render(frame, scenes);
+  // The read is asynchronous: a blocking one would stall the CPU on the GPU every sample.
+  const palette = renderer.takeColors();
+  if (palette && (!lastPalette || paletteDelta(palette, lastPalette) > SAMPLE_EPSILON)) {
+    lastPalette = palette;
+    bus.post({ t: 'colors', palette });
+    document.body.dataset.colors = palette.map((c) => c.map((v) => v.toFixed(2)).join(',')).join(';');
+  }
   if (now - lastSampleAt >= SAMPLE_MS) {
     lastSampleAt = now;
-    const palette = renderer.sampleColors();
-    if (palette && (!lastPalette || paletteDelta(palette, lastPalette) > SAMPLE_EPSILON)) {
-      lastPalette = palette;
-      bus.post({ t: 'colors', palette });
-      document.body.dataset.colors = palette.map((c) => c.map((v) => v.toFixed(2)).join(',')).join(';');
-    }
+    renderer.requestColors();
   }
   if (renderer.ok) idle.classList.toggle('visible', now - lastGridAt > 5000);
   fpsFrames++;
@@ -302,6 +323,7 @@ function loop(): void {
       scale: scaler.scale,
       gpuTimed: renderer.gpuTimed,
       refreshHz: Math.round(1000 / displayMs),
+      warm: renderer.warm,
     });
     fpsFrames = 0;
     fpsSince = now;

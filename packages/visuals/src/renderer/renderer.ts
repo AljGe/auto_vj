@@ -37,14 +37,24 @@ import {
   DEPTH_HIZ_DOWN,
   VERTEX,
 } from './passes';
+import { pickVictim } from './imageCache';
+import type { CachedImage } from './imageCache';
 import { reducePalette } from './sample';
 
 export interface RendererOptions {
-  /** Total bytes of decoded scene images kept in GPU textures (default 128 MiB). */
+  /** Total bytes of decoded scene images kept in GPU textures (default 256 MiB). */
   maxImageBytes?: number;
   /** Longest side a plain picture is downsampled to; 0 keeps the source size. */
   maxImageDim?: number;
+  /**
+   * Compile every enabled scene (and transition) ahead of its first use (default true).
+   * Off, a scene compiles when it is first drawn: for previews that show few scenes.
+   */
+  eager?: boolean;
 }
+
+/** Free cache a preload leaves for the next on-demand image (one depthscape plate set). */
+const PRELOAD_ROOM = 48 * 1024 * 1024;
 
 interface Program {
   program: WebGLProgram;
@@ -223,6 +233,8 @@ const PARALLEL_COMPILES = 2;
 const COMPILE_HOLD = 0.4;
 /** ACES places scene 0.18 below display 0.18; this pre-gain puts it back. */
 const EXPOSURE_BIAS = 1.46;
+/** Side of each of the four blocks the colour sample reads, px. */
+const COLOR_BLOCK = 16;
 
 export class Renderer {
   private readonly gl: WebGL2RenderingContext | null;
@@ -234,8 +246,13 @@ export class Renderer {
   /** Compile transition programs ahead of use; off for renderers that never cut. */
   warmTransitions = true;
   private readonly canvas: HTMLCanvasElement;
-  private readonly maxImageBytes: number;
-  private readonly maxImageDim: number;
+  private maxImageBytes: number;
+  private maxImageDim: number;
+  /** Images being fetched and decoded. */
+  private loadingImages = 0;
+  private readonly eager: boolean;
+  private preloadList: SceneImage[] = [];
+  private readonly preloadUrls = new Set<string>();
   private vao: WebGLVertexArrayObject | null = null;
   private parallel: ParallelCompile | null = null;
   private vertexShader: WebGLShader | null = null;
@@ -294,11 +311,19 @@ export class Renderer {
   private sceneH = 0;
   private contextLost = false;
   private disposed = false;
+  /** Pixel buffer and fence of the colour sample in flight. */
+  private colorBuffer: WebGLBuffer | null = null;
+  private colorFence: WebGLSync | null = null;
+  /** Per-slot scratch: the video bound to each channel this frame. */
+  private readonly vidEntries: (VideoEntry | undefined)[] = [undefined, undefined, undefined, undefined];
+  private readonly colorPixels = new Uint8Array(4 * COLOR_BLOCK * COLOR_BLOCK * 4);
 
   constructor(canvas: HTMLCanvasElement, options: RendererOptions = {}) {
     this.canvas = canvas;
     this.maxImageBytes = options.maxImageBytes ?? 256 * 1024 * 1024;
     this.maxImageDim = options.maxImageDim ?? 0;
+    this.eager = options.eager !== false;
+    if (!this.eager) this.warmTransitions = false;
     const gl = canvas.getContext('webgl2', {
       alpha: false,
       antialias: false,
@@ -372,7 +397,9 @@ export class Renderer {
     this.timer = new GpuTimer(gl);
     this.blackTex = makeBlackTexture(gl);
     this.noiseTex = makeNoiseTexture(gl);
-    this.warmTarget = createTarget(gl, 1, 1, gl.RGBA8);
+    // Same format as the scene targets: drivers that build a pipeline per target format
+    // otherwise compile again on the first real draw, which is the cut.
+    this.warmTarget = createTarget(gl, 1, 1, this.floatTargets ? gl.RGBA16F : gl.RGBA8);
     this.ok =
       this.vertexShader !== null &&
       this.composite !== null &&
@@ -430,6 +457,8 @@ export class Renderer {
     this.hiZBase = null;
     this.hiZDown = null;
     this.timer = null;
+    this.colorBuffer = null;
+    this.colorFence = null;
     this.compiling = 0;
     this.compileQueue = [];
     this.transitionQueue = [...TRANSITION_IDS];
@@ -511,7 +540,57 @@ export class Renderer {
       const preSrc = spec?.prepass?.source ?? '';
       if (!spec || spec.source !== entry.source || preSrc !== entry.prepassSource) this.dropProgram(id, entry);
     }
-    this.compileQueue = scenes.filter((s) => s.enabled && s.source !== undefined && !this.programs.has(s.id));
+    this.compileQueue = this.eager
+      ? scenes.filter((s) => s.enabled && s.source !== undefined && !this.programs.has(s.id))
+      : [];
+  }
+
+  /**
+   * Change the image cache budget and the longest side of a plain picture. A new
+   * size limit reloads the images (not the videos) at that size as they are used.
+   */
+  setImageLimits(maxBytes: number, maxDim: number): void {
+    if (maxDim !== this.maxImageDim) {
+      this.maxImageDim = maxDim;
+      this.dropImages();
+    }
+    this.maxImageBytes = maxBytes;
+    this.evictOverBudget();
+  }
+
+  /**
+   * Load these scenes' images ahead of their first cut, one at a time once the
+   * shaders are warm, and evict other scenes' images first when the cache is
+   * full. An empty list stops preloading.
+   */
+  setPreload(scenes: SceneSpec[]): void {
+    this.preloadUrls.clear();
+    this.preloadList = [];
+    for (const scene of scenes) {
+      for (const image of scene.images ?? []) {
+        const url = sceneImageUrl(image);
+        if (this.preloadUrls.has(url)) continue;
+        this.preloadUrls.add(url);
+        this.preloadList.push(image);
+      }
+    }
+  }
+
+  /** Images queued by `setPreload` that are not in the cache yet. */
+  get preloadPending(): number {
+    let n = 0;
+    for (const image of this.preloadList) if (!this.images.get(sceneImageUrl(image))?.done) n++;
+    return n;
+  }
+
+  private pumpPreload(): void {
+    if (this.loadingImages > 0 || !this.warm) return;
+    const image = this.preloadList.find((i) => !this.images.has(sceneImageUrl(i)));
+    if (!image) return;
+    while (this.imageBytes + PRELOAD_ROOM > this.maxImageBytes) {
+      if (!this.evictOne(true)) return;
+    }
+    this.loadImage(image);
   }
 
   /** True once every image of the scene has loaded or failed (also with none). */
@@ -522,15 +601,19 @@ export class Renderer {
 
   /** Delete every cached scene image texture; scenes reload theirs on the next frame. */
   evictImages(): void {
+    this.dropImages();
+    this.activeImageUrls.clear();
+    this.clearVideos(true);
+  }
+
+  private dropImages(): void {
     const gl = this.gl;
     for (const entry of this.images.values()) {
       if (entry.tex && gl) gl.deleteTexture(entry.tex);
       if (entry.hiZTex && gl) gl.deleteTexture(entry.hiZTex);
     }
     this.images.clear();
-    this.activeImageUrls.clear();
     this.imageBytes = 0;
-    this.clearVideos(true);
   }
 
   /** Register runtime video clips for scene ids (used alongside still image fallbacks). */
@@ -922,71 +1005,122 @@ export class Renderer {
   private loadImage(image: SceneImage): void {
     const gl = this.gl;
     const url = sceneImageUrl(image);
-    const data = typeof image !== 'string';
-    const isDepth16 = typeof image !== 'string' && image.encoding === 'depth16';
     if (!gl || this.disposed || this.contextLost || this.images.has(url) || typeof Image === 'undefined') return;
     const entry: ImageEntry = { tex: null, hiZTex: null, hiZW: 0, hiZH: 0, w: 0, h: 0, done: false, bytes: 0, lastUsed: this.frameCounter };
     this.images.set(url, entry);
-    const img = new Image();
-    img.decoding = 'async';
-    img.src = url;
-    img
-      .decode()
-      .then(() => {
-        if (this.disposed || this.contextLost || this.images.get(url) !== entry) return;
-        const tex = gl.createTexture();
-        if (!tex || gl.isContextLost()) return;
-        let source: TexImageSource = img;
-        let w = img.naturalWidth;
-        let h = img.naturalHeight;
-        // Data images (depth, mattes) must keep every texel; plain pictures may shrink.
-        if (!data && this.maxImageDim > 0 && Math.max(w, h) > this.maxImageDim && typeof document !== 'undefined') {
-          const scale = this.maxImageDim / Math.max(w, h);
-          const dw = Math.max(1, Math.round(w * scale));
-          const dh = Math.max(1, Math.round(h * scale));
-          const off = document.createElement('canvas');
-          off.width = dw;
-          off.height = dh;
-          const ctx = off.getContext('2d');
-          if (ctx) {
-            ctx.drawImage(img, 0, 0, dw, dh);
-            source = off;
-            w = dw;
-            h = dh;
-          }
+    this.loadingImages++;
+    void this.decodeImage(image)
+      .then((source) => {
+        if (!source || this.disposed || this.contextLost || this.images.get(url) !== entry || gl.isContextLost()) {
+          if (source && 'close' in source) source.close();
+          return;
         }
-        gl.bindTexture(gl.TEXTURE_2D, tex);
-        gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, true);
-        if (data) gl.pixelStorei(gl.UNPACK_COLORSPACE_CONVERSION_WEBGL, gl.NONE);
-        gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, gl.RGBA, gl.UNSIGNED_BYTE, source);
-        gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false);
-        gl.pixelStorei(gl.UNPACK_COLORSPACE_CONVERSION_WEBGL, gl.BROWSER_DEFAULT_WEBGL);
-        // Mipmaps would round each byte on its own and break the packing.
-        if (!data) gl.generateMipmap(gl.TEXTURE_2D);
-        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, data ? gl.LINEAR : gl.LINEAR_MIPMAP_LINEAR);
-        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
-        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
-        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
-        entry.tex = tex;
-        entry.w = w;
-        entry.h = h;
-        entry.bytes = Math.round(w * h * 4 * (data ? 1 : 1.334));
-        if (isDepth16 && this.hiZBase && this.hiZDown) {
-          const hiz = this.buildDepthHiZ(gl, tex, w, h);
-          if (hiz) {
-            entry.hiZTex = hiz.tex;
-            entry.hiZW = hiz.w;
-            entry.hiZH = hiz.h;
-            entry.bytes += hiz.bytes;
-          }
-        }
-        this.imageBytes += entry.bytes;
-        this.evictOverBudget();
+        this.uploadImage(gl, image, entry, source);
       })
       .catch(() => undefined)
       .finally(() => {
         entry.done = true;
+        this.loadingImages--;
       });
+  }
+
+  /**
+   * Decode (and flip, and for a plain picture over `maxImageDim`, shrink) off
+   * the main thread where the browser can: the frame that uploads it then only
+   * copies pixels. Falls back to an <img> element.
+   */
+  private async decodeImage(image: SceneImage): Promise<ImageBitmap | HTMLImageElement | HTMLCanvasElement | null> {
+    const url = sceneImageUrl(image);
+    const data = typeof image !== 'string';
+    if (typeof createImageBitmap === 'function' && typeof fetch === 'function') {
+      try {
+        const res = await fetch(url);
+        if (!res.ok) return null;
+        const blob = await res.blob();
+        const options: ImageBitmapOptions = {
+          imageOrientation: 'flipY',
+          premultiplyAlpha: 'none',
+          colorSpaceConversion: data ? 'none' : 'default',
+        };
+        const bmp = await createImageBitmap(blob, options);
+        if (data || this.maxImageDim <= 0 || Math.max(bmp.width, bmp.height) <= this.maxImageDim) return bmp;
+        // Already flipped: the resize must not flip again.
+        const scale = this.maxImageDim / Math.max(bmp.width, bmp.height);
+        const small = await createImageBitmap(bmp, {
+          resizeWidth: Math.max(1, Math.round(bmp.width * scale)),
+          resizeHeight: Math.max(1, Math.round(bmp.height * scale)),
+          resizeQuality: 'high',
+          premultiplyAlpha: 'none',
+        });
+        bmp.close();
+        return small;
+      } catch {
+        // Fall through to the element path.
+      }
+    }
+    const img = new Image();
+    img.decoding = 'async';
+    img.src = url;
+    await img.decode();
+    // Data images (depth, mattes) must keep every texel; plain pictures may shrink.
+    const w = img.naturalWidth;
+    const h = img.naturalHeight;
+    if (!data && this.maxImageDim > 0 && Math.max(w, h) > this.maxImageDim && typeof document !== 'undefined') {
+      const scale = this.maxImageDim / Math.max(w, h);
+      const off = document.createElement('canvas');
+      off.width = Math.max(1, Math.round(w * scale));
+      off.height = Math.max(1, Math.round(h * scale));
+      const ctx = off.getContext('2d');
+      if (ctx) {
+        ctx.drawImage(img, 0, 0, off.width, off.height);
+        return off;
+      }
+    }
+    return img;
+  }
+
+  private uploadImage(
+    gl: WebGL2RenderingContext,
+    image: SceneImage,
+    entry: ImageEntry,
+    source: ImageBitmap | HTMLImageElement | HTMLCanvasElement,
+  ): void {
+    const data = typeof image !== 'string';
+    const isDepth16 = typeof image !== 'string' && image.encoding === 'depth16';
+    const bitmap = typeof ImageBitmap !== 'undefined' && source instanceof ImageBitmap;
+    const w = bitmap ? source.width : source instanceof HTMLImageElement ? source.naturalWidth : source.width;
+    const h = bitmap ? source.height : source instanceof HTMLImageElement ? source.naturalHeight : source.height;
+    const tex = gl.createTexture();
+    if (!tex) return;
+    gl.bindTexture(gl.TEXTURE_2D, tex);
+    // An ImageBitmap is already flipped and unconverted; WebGL ignores these for it.
+    gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, !bitmap);
+    if (data) gl.pixelStorei(gl.UNPACK_COLORSPACE_CONVERSION_WEBGL, gl.NONE);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, gl.RGBA, gl.UNSIGNED_BYTE, source);
+    gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false);
+    gl.pixelStorei(gl.UNPACK_COLORSPACE_CONVERSION_WEBGL, gl.BROWSER_DEFAULT_WEBGL);
+    if (bitmap) source.close();
+    // Mipmaps would round each byte on its own and break the packing.
+    if (!data) gl.generateMipmap(gl.TEXTURE_2D);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, data ? gl.LINEAR : gl.LINEAR_MIPMAP_LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+    entry.tex = tex;
+    entry.w = w;
+    entry.h = h;
+    entry.bytes = Math.round(w * h * 4 * (data ? 1 : 1.334));
+    if (isDepth16 && this.hiZBase && this.hiZDown) {
+      const hiz = this.buildDepthHiZ(gl, tex, w, h);
+      if (hiz) {
+        entry.hiZTex = hiz.tex;
+        entry.hiZW = hiz.w;
+        entry.hiZH = hiz.h;
+        entry.bytes += hiz.bytes;
+      }
+    }
+    this.imageBytes += entry.bytes;
+    this.evictOverBudget();
   }
 
   /**
@@ -1119,30 +1253,33 @@ export class Renderer {
     gl.uniform3f(u.uCam, state.cam[0], state.cam[1], state.cam[2]);
   }
 
-  /**
-   * Drop least-recently-used images until the cache fits. A decode can finish
-   * between frames, so an image a live slot shows, or one the last frame used,
-   * is never a victim: evicting it would reload it on the next frame.
-   */
+  /** Drop images until the cache fits. */
   private evictOverBudget(): void {
+    while (this.imageBytes > this.maxImageBytes) if (!this.evictOne(false)) return;
+  }
+
+  /**
+   * Drop one image: the least recently used outside the preload set, else (unless
+   * `unwantedOnly`) the least recently used of it. A decode can finish between
+   * frames, so an image a live slot shows, or one the last frame used, is never a
+   * victim: evicting it would reload it on the next frame.
+   */
+  private evictOne(unwantedOnly: boolean): boolean {
     const gl = this.gl;
-    if (!gl) return;
-    while (this.imageBytes > this.maxImageBytes) {
-      let victimUrl: string | null = null;
-      let victim: ImageEntry | null = null;
-      for (const [url, entry] of this.images) {
-        if (!entry.tex || this.activeImageUrls.has(url) || entry.lastUsed >= this.frameCounter - 1) continue;
-        if (!victim || entry.lastUsed < victim.lastUsed) {
-          victimUrl = url;
-          victim = entry;
-        }
-      }
-      if (!victim || victimUrl === null) return;
-      gl.deleteTexture(victim.tex);
-      if (victim.hiZTex) gl.deleteTexture(victim.hiZTex);
-      this.imageBytes -= victim.bytes;
-      this.images.delete(victimUrl);
+    if (!gl) return false;
+    const candidates: CachedImage[] = [];
+    for (const [url, entry] of this.images) {
+      if (!entry.tex || this.activeImageUrls.has(url) || entry.lastUsed >= this.frameCounter - 1) continue;
+      candidates.push({ url, lastUsed: entry.lastUsed, wanted: this.preloadUrls.has(url) });
     }
+    const url = pickVictim(candidates, unwantedOnly);
+    const victim = url === null ? undefined : this.images.get(url);
+    if (!victim || url === null) return false;
+    gl.deleteTexture(victim.tex);
+    if (victim.hiZTex) gl.deleteTexture(victim.hiZTex);
+    this.imageBytes -= victim.bytes;
+    this.images.delete(url);
+    return true;
   }
 
   /** True once every enabled scene has been compiled (or has failed). */
@@ -1171,12 +1308,8 @@ export class Renderer {
     this.frameCounter++;
     this.activeImageUrls.clear();
     this.activeVideoUrls.clear();
-    for (const state of [f.slotA, f.slotB]) {
-      if (!state) continue;
-      const spec = this.sceneById.get(state.id);
-      for (const image of spec?.images ?? []) this.activeImageUrls.add(sceneImageUrl(image));
-      if (spec) for (const video of this.videosFor(spec) ?? []) this.activeVideoUrls.add(video.url);
-    }
+    this.markActive(f.slotA);
+    if (f.slotB) this.markActive(f.slotB);
     for (const [url, entry] of this.videos) {
       if (!this.activeVideoUrls.has(url) && !entry.el.paused) entry.el.pause();
     }
@@ -1188,6 +1321,7 @@ export class Renderer {
     const b = f.slotB ? this.renderSlot(gl, f, f.slotB, false, f.slotA.serial, a) : null;
     this.shownA = a;
     this.pumpCompiles(gl);
+    if (this.preloadList.length > 0) this.pumpPreload();
 
     const targetA = a?.targets?.[a.last];
     if (!targetA) {
@@ -1240,33 +1374,64 @@ export class Renderer {
     timer.end();
   }
 
+  private markActive(state: SlotState): void {
+    const spec = this.sceneById.get(state.id);
+    if (!spec) return;
+    for (const image of spec.images ?? []) this.activeImageUrls.add(sceneImageUrl(image));
+    for (const video of this.videosFor(spec) ?? []) this.activeVideoUrls.add(video.url);
+  }
+
   /**
-   * Reads a 2x2 grid of small blocks from the last rendered frame and reduces
-   * them to four palette stops, dark to bright. Call right after `render`,
-   * while the default framebuffer still holds the composite; returns null when
-   * there is no frame or it is black.
+   * Starts reading a 2x2 grid of small blocks from the frame just rendered
+   * into a pixel buffer, without waiting for the GPU. Call right after
+   * `render`, while the default framebuffer still holds the composite; the
+   * result arrives through `takeColors` a frame or two later. A read already
+   * in flight is left to finish.
    */
-  sampleColors(): Palette[] | null {
+  requestColors(): void {
     const gl = this.gl;
-    if (!gl || !this.ok || this.disposed) return null;
+    if (!gl || !this.ok || this.disposed || this.colorFence) return;
     const w = this.width;
     const h = this.height;
-    const size = 16;
-    if (w < size || h < size) return null;
+    if (w < COLOR_BLOCK || h < COLOR_BLOCK) return;
+    if (!this.colorBuffer) {
+      this.colorBuffer = gl.createBuffer();
+      if (!this.colorBuffer) return;
+      gl.bindBuffer(gl.PIXEL_PACK_BUFFER, this.colorBuffer);
+      gl.bufferData(gl.PIXEL_PACK_BUFFER, this.colorPixels.byteLength, gl.STREAM_READ);
+    }
     gl.bindFramebuffer(gl.FRAMEBUFFER, null);
-    const block = new Uint8Array(size * size * 4);
-    const pixels = new Uint8Array(block.length * 4);
+    gl.bindBuffer(gl.PIXEL_PACK_BUFFER, this.colorBuffer);
+    const blockBytes = COLOR_BLOCK * COLOR_BLOCK * 4;
     let offset = 0;
     for (let gy = 0; gy < 2; gy++) {
       for (let gx = 0; gx < 2; gx++) {
-        const x = Math.max(0, Math.min(w - size, Math.round(((gx + 0.5) * w) / 2 - size / 2)));
-        const y = Math.max(0, Math.min(h - size, Math.round(((gy + 0.5) * h) / 2 - size / 2)));
-        gl.readPixels(x, y, size, size, gl.RGBA, gl.UNSIGNED_BYTE, block);
-        pixels.set(block, offset);
-        offset += block.length;
+        const x = Math.max(0, Math.min(w - COLOR_BLOCK, Math.round(((gx + 0.5) * w) / 2 - COLOR_BLOCK / 2)));
+        const y = Math.max(0, Math.min(h - COLOR_BLOCK, Math.round(((gy + 0.5) * h) / 2 - COLOR_BLOCK / 2)));
+        gl.readPixels(x, y, COLOR_BLOCK, COLOR_BLOCK, gl.RGBA, gl.UNSIGNED_BYTE, offset);
+        offset += blockBytes;
       }
     }
-    return reducePalette(pixels);
+    gl.bindBuffer(gl.PIXEL_PACK_BUFFER, null);
+    this.colorFence = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0);
+  }
+
+  /**
+   * The palette (four stops, dark to bright) of the last `requestColors` once
+   * the GPU has finished it, once; null while it is in flight, or when the
+   * frame was black.
+   */
+  takeColors(): Palette[] | null {
+    const gl = this.gl;
+    const fence = this.colorFence;
+    if (!gl || !fence || !this.colorBuffer || this.disposed) return null;
+    if (gl.getSyncParameter(fence, gl.SYNC_STATUS) !== gl.SIGNALED) return null;
+    gl.deleteSync(fence);
+    this.colorFence = null;
+    gl.bindBuffer(gl.PIXEL_PACK_BUFFER, this.colorBuffer);
+    gl.getBufferSubData(gl.PIXEL_PACK_BUFFER, 0, this.colorPixels);
+    gl.bindBuffer(gl.PIXEL_PACK_BUFFER, null);
+    return reducePalette(this.colorPixels);
   }
 
   /**
@@ -1366,10 +1531,11 @@ export class Renderer {
 
     const videos = this.videosFor(spec);
     const allowReverse = spec.id === 'dog-reveal';
-    const vidEntries: (VideoEntry | undefined)[] = [0, 1, 2, 3].map((idx) => {
+    const vidEntries = this.vidEntries;
+    for (let idx = 0; idx < 4; idx++) {
       const vidSpec = videos?.[idx];
-      return vidSpec ? this.ensureVideo(gl, vidSpec, f, state.params, allowReverse) : undefined;
-    });
+      vidEntries[idx] = vidSpec ? this.ensureVideo(gl, vidSpec, f, state.params, allowReverse) : undefined;
+    }
 
     const read = slot.targets[slot.write];
     const write = slot.targets[1 - slot.write];
@@ -1605,6 +1771,12 @@ export class Renderer {
       }
       gl.uniform2f(locations.iResolution, 1, 1);
       gl.drawArrays(gl.TRIANGLES, 0, 3);
+      const pre = entry.prepass;
+      if (pre && pre.status === 'ready' && pre.program && pre.locations) {
+        gl.useProgram(pre.program);
+        gl.uniform2f(pre.locations.iResolution, 1, 1);
+        gl.drawArrays(gl.TRIANGLES, 0, 3);
+      }
     }
   }
 
@@ -1617,7 +1789,13 @@ export class Renderer {
     }
     // Transitions are small; one a frame once the scenes are done.
     if (this.compileQueue.length === 0 && this.compiling === 0 && this.warmTransitions && this.transitionQueue.length > 0) {
-      this.transitionProgram(gl, this.transitionQueue.shift()!);
+      const p = this.transitionProgram(gl, this.transitionQueue.shift()!);
+      if (p && this.warmTarget) {
+        gl.bindFramebuffer(gl.FRAMEBUFFER, this.warmTarget.fbo);
+        gl.viewport(0, 0, 1, 1);
+        gl.useProgram(p.program);
+        gl.drawArrays(gl.TRIANGLES, 0, 3);
+      }
     }
     const limit = this.parallel ? PARALLEL_COMPILES : 1;
     let started = 0;
@@ -1738,6 +1916,10 @@ export class Renderer {
     if (!gl) return;
     this.timer?.dispose();
     this.timer = null;
+    if (this.colorFence) gl.deleteSync(this.colorFence);
+    this.colorFence = null;
+    if (this.colorBuffer) gl.deleteBuffer(this.colorBuffer);
+    this.colorBuffer = null;
     for (const t of this.bloom) deleteTarget(gl, t);
     this.bloom = [];
     for (const slot of this.slots) {

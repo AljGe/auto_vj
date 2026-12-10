@@ -64,8 +64,9 @@ every beat (`packages/core/src/clock/meterFilter.ts`), restricted to 3/4 and 4/4
 
 The GPU card in the HUD switches the beat model to WebGPU on the high-performance
 adapter, with its streaming caches kept on the GPU (only the two logits are read back
-per frame), and offers supersampled render scales (1.5, 2). It also picks the
-checkpoint:
+per frame), offers supersampled render scales (1.5, 2), and lets the output keep
+full-size photos in a 768 MiB image cache (otherwise photos are capped at 2048 px in
+256 MiB). It also picks the checkpoint:
 
 | Model | Notes |
 |---|---|
@@ -75,15 +76,18 @@ checkpoint:
 
 Render scale sets the resolution of the scenes and bloom; the final composite always
 runs at the display's native size. With Adaptive resolution on (the default) the scale
-is a ceiling: the output window lowers the scene resolution, down to 0.5, when frames
+is a ceiling: the output window lowers the scene resolution, down to 0.4, when frames
 would miss the display refresh (from GPU timer queries where the browser has them, else
 from frame times), and raises it again between transitions. A 24 or 30 Hz projector is
 recognised after a few seconds and its whole, longer frame is used as the budget. The
 HUD shows the scale in use and the display refresh the output measured under Output.
 **Frame-rate cap** (off, 60, 30, 24) draws fewer frames than the display shows: on a
 laptop it saves GPU and battery and gives every frame more time, so the scale can stay
-higher. The HUD warns when the output, the beat model or the beat timing is falling
-behind and says what to change.
+higher. **Previews** off stops the control window's live preview and scene
+thumbnails, which otherwise compile and draw scenes on the same GPU as the output.
+The output loads the active style set's images ahead of their first cut. The HUD
+warns when the output, the beat model or the beat timing is falling behind and says
+what to change.
 
 Both settings apply on reload ("Reload to apply"). Without a WebGPU adapter, or when a
 model was never exported, the worker falls back to wasm / the Zero model and the card

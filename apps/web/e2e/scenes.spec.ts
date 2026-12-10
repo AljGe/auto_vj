@@ -56,3 +56,24 @@ test('scene thumbnails render, run live on hover and cut on click', async ({ pag
   expect(box!.y).toBeGreaterThanOrEqual(0);
   expect(box!.y + box!.height).toBeLessThanOrEqual(900);
 });
+
+test('previews off stops the live preview and hover, and come back on', async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.goto('/?demo=1');
+  await expect.poll(() => page.evaluate(() => document.body.dataset.source), { timeout: 90_000 }).toBe('demo');
+  const tile = page.locator('.tile:not(.off)').nth(3);
+  const canvas = tile.locator('canvas');
+
+  await page.getByLabel('Previews').uncheck();
+  await expect(page.getByTestId('preview-off')).toBeVisible();
+  await tile.locator('.thumb').hover();
+  const frozen = await signature(canvas);
+  await page.waitForTimeout(400);
+  expect(await signature(canvas)).toBe(frozen);
+
+  await page.mouse.move(0, 0);
+  await page.getByLabel('Previews').check();
+  await expect(page.getByTestId('preview-off')).toHaveCount(0);
+  await tile.locator('.thumb').hover();
+  await expect.poll(async () => (await signature(canvas)) !== frozen, { timeout: 15_000 }).toBe(true);
+});

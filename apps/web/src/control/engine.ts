@@ -19,6 +19,7 @@ import { ChannelBus, LocalBus } from './bus';
 import type { ChannelMessage, OutputSettings } from './bus';
 import { MidiPorts } from './midi';
 import { PerfWatch } from './perfWatch';
+import { previewBudget } from './previewBudget';
 import { ScenePreviews } from './scenePreviews';
 import { loadShowroomVideos } from './showroomVideos';
 import { loadPersisted, loadStings, paramKey, savePersisted, storedStings, withSavedParams } from './settings';
@@ -48,6 +49,7 @@ const OUTPUT_SETTINGS = (settings: AppSettings): OutputSettings => ({
   fpsCap: settings.fpsCap,
   calibrationFlash: settings.calibrationFlash,
   visualOffsetMs: settings.visualOffsetMs,
+  dedicatedGpu: settings.gpuMode === 'dedicated',
 });
 
 const NEUTRAL_PALETTE: [number, number, number][] = [
@@ -69,6 +71,7 @@ export class ControlEngine {
   private readonly perf = new PerfWatch();
   private worker: Worker | null = null;
   private previewRenderer: Renderer | null = null;
+  private previewCanvas: HTMLCanvasElement | null = null;
   private previewTimer: number | null = null;
   private bridge: WebSocket | null = null;
   private bridgeUrl = '';
@@ -193,10 +196,9 @@ export class ControlEngine {
   /** `overlay` is the element stacked on the preview canvas that shows the stings. */
   attachPreview(canvas: HTMLCanvasElement, overlay?: HTMLElement | null): void {
     this.previewRenderer?.dispose(true);
-    this.previewRenderer = new Renderer(canvas, { maxImageBytes: 64 * 1024 * 1024, maxImageDim: 1024 });
-    this.previewRenderer.resize(480, 270, window.devicePixelRatio || 1);
-    this.previewRenderer.prepare(this.store.get().scenes);
-    void loadShowroomVideos(this.previewRenderer);
+    this.previewRenderer = null;
+    this.previewCanvas = canvas;
+    this.syncPreviews();
     if (overlay) {
       this.previewLayer?.destroy();
       this.previewLayer = new StingLayer(overlay);
@@ -204,10 +206,31 @@ export class ControlEngine {
     }
   }
 
+  /**
+   * Create or release the live preview renderer to match the Previews setting. It
+   * compiles only the scenes that go on air: the output compiles the catalog.
+   */
+  private syncPreviews(): void {
+    const on = this.store.get().settings.previews;
+    this.scenePreviews?.setEnabled(on);
+    if (!on) {
+      // Released, not lost: the canvas keeps its context for when previews come back.
+      this.previewRenderer?.dispose(false);
+      this.previewRenderer = null;
+      return;
+    }
+    if (this.previewRenderer || !this.previewCanvas) return;
+    this.previewRenderer = new Renderer(this.previewCanvas, { maxImageBytes: 64 * 1024 * 1024, maxImageDim: 1024, eager: false });
+    this.previewRenderer.resize(480, 270, window.devicePixelRatio || 1);
+    this.previewRenderer.prepare(this.store.get().scenes);
+    void loadShowroomVideos(this.previewRenderer);
+  }
+
   /** Scene thumbnails; created on first use, shares the preview loop. */
   get previews(): ScenePreviews {
     if (!this.scenePreviews) {
       this.scenePreviews = new ScenePreviews();
+      this.scenePreviews.setEnabled(this.store.get().settings.previews);
       this.scenePreviews.setScenes(this.store.get().scenes);
     }
     return this.scenePreviews;
@@ -541,6 +564,7 @@ export class ControlEngine {
     this.outputSeenAt = 0;
     this.outputOpenedAt = 0;
     this.outputFailed = [];
+    this.scenePreviews?.holdStills(false);
     this.store.set({
       output: { open: false, connected: false, fps: 0, webgl: true, scale: null, gpuTimed: false, refreshHz: null },
     });
@@ -1001,6 +1025,8 @@ export class ControlEngine {
         this.checkPerf();
         this.outputFailed = Array.isArray(msg.failed) ? msg.failed.filter((id) => typeof id === 'string') : [];
         this.publishFailed();
+        // Thumbnails compete with the output's shader warm-up for the GPU: they wait for it.
+        this.scenePreviews?.holdStills(msg.warm === false);
         break;
       }
       case 'bye':
@@ -1070,7 +1096,7 @@ export class ControlEngine {
       // closed output window must still be noticed within seconds.
       this.watchOutput();
       if (++this.previewTicks % 30 === 0) {
-        this.previewFailed = this.previewRenderer?.failedScenes ?? [];
+        this.previewFailed = [...(this.previewRenderer?.failedScenes ?? []), ...(this.scenePreviews?.failedScenes ?? [])];
         this.publishFailed();
       }
       if (document.visibilityState !== 'visible') return;
@@ -1079,7 +1105,12 @@ export class ControlEngine {
       // output window.
       const frame = this.preview.frame();
       this.previewLayer?.update(frame);
-      this.previewRenderer.render(frame, this.store.get().scenes);
+      const { output, settings } = this.store.get();
+      const budget = previewBudget(output, settings.renderScale, settings.fpsCap);
+      if (this.previewTicks % budget.every === 0) {
+        this.previewRenderer.setSceneScale(budget.scale);
+        this.previewRenderer.render(frame, this.store.get().scenes);
+      }
       const onAir = frame.slotB ? frame.slotB.id : frame.slotA.id;
       if (onAir !== this.store.get().liveScene) this.store.set({ liveScene: onAir });
       if (frame.fx !== this.store.get().liveFx) this.store.set({ liveFx: frame.fx });
@@ -1092,6 +1123,7 @@ export class ControlEngine {
     this.worker?.postMessage({ type: 'settings', ...settings });
     this.channel.post({ t: 'settings', ...OUTPUT_SETTINGS(settings) });
     this.preview.onSettings(OUTPUT_SETTINGS(settings));
+    this.syncPreviews();
     this.sendBridge({
       t: 'wled',
       offsetMs: settings.wledOffsetMs,

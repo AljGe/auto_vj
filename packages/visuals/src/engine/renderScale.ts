@@ -35,7 +35,7 @@ export interface RenderScaleOptions {
   slowestRefreshMs: number;
 }
 
-const DEFAULTS: RenderScaleOptions = { floor: 0.5, step: 0.05, target: 0.8, maxRefreshMs: 20, slowestRefreshMs: 50 };
+const DEFAULTS: RenderScaleOptions = { floor: 0.4, step: 0.05, target: 0.8, maxRefreshMs: 20, slowestRefreshMs: 50 };
 const VSYNC_60 = 1000 / 60;
 /** Margin on the GPU time that proves a slow cadence is not GPU-bound. */
 const GPU_MARGIN = 0.9;

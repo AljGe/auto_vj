@@ -68,7 +68,7 @@ void mainImage(out vec4 outColor, in vec2 fragCoord) {
   vec2 d = p - pc;
   d.y *= 1.35;
   float r = length(d);
-  float a = atan(d.y, d.x);
+  float a = fastAtan(d.y, d.x);
   float glow = exp(-r * 3.2);
   vec3 col = mix(dusk, night, smoothstep(horizon, 0.55, p.y)) + gold * 0.25 * glow;
   col += mix(dusk, gold, 0.25) * 1.6 * exp(-max(p.y - horizon, 0.0) * 9.0);
@@ -1175,7 +1175,7 @@ void mainImage(out vec4 outColor, in vec2 fragCoord) {
         vec3 vP = P - S;
         float distP = length(vP);
         vec3 dirP = vP / max(distP, 1e-5);
-        float uP = atan(dot(dirP, uPerp), dot(dirP, dA)) / max(spanAngle, 1e-4);
+        float uP = fastAtan(dot(dirP, uPerp), dot(dirP, dA)) / max(spanAngle, 1e-4);
         if (uP > -0.02 && uP < 1.02) {
           float fanEdge = smoothstep(0.0, 0.015, uP) * smoothstep(1.0, 0.985, uP);
           float tHitP = texture(uPrepass, vec2(clamp(uP, 0.001, 0.999), rowV)).r;
@@ -1203,7 +1203,7 @@ void mainImage(out vec4 outColor, in vec2 fragCoord) {
             vec3 vX = X - S;
             float distX = length(vX);
             vec3 dirX = vX / max(distX, 1e-5);
-            float uX = atan(dot(dirX, uPerp), dot(dirX, dA)) / max(spanAngle, 1e-4);
+            float uX = fastAtan(dot(dirX, uPerp), dot(dirX, dA)) / max(spanAngle, 1e-4);
             if (uX > 0.0 && uX < 1.0) {
               float within = smoothstep(0.0, 0.02, uX) * smoothstep(1.0, 0.98, uX);
               float tOccl = texture(uPrepass, vec2(uX, rowV)).r;
@@ -1366,7 +1366,7 @@ void actor(vec2 base, vec2 uv, inout vec3 col, inout float near) {
     vec2 d = p - PC;
     d.y *= 1.35;
     float r = length(d);
-    float a = atan(d.y, d.x);
+    float a = fastAtan(d.y, d.x);
     vec3 old = oldSky(col);
     vec3 sky = old + gold * 0.055 * exp(-r * 3.0) * amt;
     float swirl = 1.25 * exp(-r * 4.8) + 0.14 * t;
@@ -1583,7 +1583,7 @@ void actor(vec2 base, vec2 uv, inout vec3 col, inout float near) {
     vec2 d = p - LP_PC;
     vec2 de = vec2(d.x * 1.15, d.y * 0.92);
     float r = length(de);
-    float a = atan(de.y, de.x);
+    float a = fastAtan(de.y, de.x);
     vec3 old = oldSky(col);
     vec3 sky = old + tint * 0.08 * exp(-r * 2.6) * amt;
     vec2 cDrift = vec2(t * 0.10, -t * 0.02) + uCam.xy * 1.1;
@@ -1676,7 +1676,7 @@ void actor(vec2 base, vec2 uv, inout vec3 col, inout float near) {
     vec2 p = layerP(base, 0.0);
     vec2 d = p - MV_PC;
     float r = length(d * vec2(0.85, 1.2));
-    float a = atan(d.y, d.x);
+    float a = fastAtan(d.y, d.x);
     vec3 old = oldSky(col);
     vec3 sky = old + mix(gold, holy, 0.5) * 0.10 * exp(-r * 2.5) * swell * amt;
     float cld = texCloud(vec2(p.x * 2.0, p.y * 3.4), vec2(t * 0.10, 0.0) + uCam.xy * 1.3);
@@ -1855,7 +1855,7 @@ void actor(vec2 base, vec2 uv, inout vec3 col, inout float near) {
     vec2 p = layerP(base, 0.0);
     vec2 d = p - RA_PC;
     float r = length(d * vec2(1.05, 1.2));
-    float a = atan(d.y, d.x);
+    float a = fastAtan(d.y, d.x);
     vec3 old = oldSky(col);
     vec3 sky = old + cool * 0.09 * exp(-r * 2.5) * swell * amt;
     float cld = texCloud(vec2(p.x * 2.4, p.y * 3.6), vec2(t * 0.10, -t * 0.02) + uCam.xy * 1.3);

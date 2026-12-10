@@ -158,7 +158,7 @@ float flare4(vec2 d, float size) {
 vec3 globeFace(vec3 q, float lines, float spin) {
   q.xy *= rot(0.4);
   q.xz *= rot(spin);
-  float lon = atan(q.z, q.x) / TAU * lines * 2.0;
+  float lon = fastAtan(q.z, q.x) / TAU * lines * 2.0;
   float lat = asin(clamp(q.y, -1.0, 1.0)) / PI * lines;
   float wl = min(fwidth(lon), 0.5) * 1.2 + 0.03;
   float wa = min(fwidth(lat), 0.5) * 1.2 + 0.03;
@@ -171,7 +171,7 @@ void mainImage(out vec4 outColor, in vec2 fragCoord) {
   vec2 p = centered(fragCoord);
   p *= rot(0.06 * sin(uBarTime * TAU / 8.0 + uCam.x * TAU));
   float r = length(p);
-  float a = atan(p.y, p.x) / TAU;
+  float a = fastAtan(p.y, p.x) / TAU;
   float t = uSceneTime * 0.2 + 1.2 * uRise + 0.2 * uFlow + uCam.y * 10.0;
   float tick = floor(uBeatTime) + smoothstep(0.0, 0.25, fract(uBeatTime));
   vec3 steel = rich(uPalette[1], 0.7);
@@ -321,7 +321,7 @@ vec4 glassBubble(vec2 d, float radius, vec3 tint, float gloss) {
   float z = sqrt(max(1.0 - r * r, 0.0));
   vec2 u = d / radius;
   float fres = pow(max(1.0 - z, 1e-6), 2.0);
-  vec3 col = tint * (0.1 + 0.5 * fres) + pal(0.5 * r + 0.15 * atan(u.y, u.x)) * fres * 0.5;
+  vec3 col = tint * (0.1 + 0.5 * fres) + pal(0.5 * r + 0.15 * fastAtan(u.y, u.x)) * fres * 0.5;
   col += mix(vec3(1.0), tint, 0.2) * 0.35 * smoothstep(0.2, -0.9, u.y) * z;
   vec2 w = u - vec2(-0.38, 0.42);
   w *= rot(0.6);
@@ -574,7 +574,7 @@ void mainImage(out vec4 outColor, in vec2 fragCoord) {
   vec2 burstC = vec2(-0.06 * sin(t * 0.6), -0.05);
   vec2 bp = p - burstC;
   float br = length(bp);
-  float ba = atan(bp.y, bp.x) + t * 0.18 + 0.22 * snarePop;
+  float ba = fastAtan(bp.y, bp.x) + t * 0.18 + 0.22 * snarePop;
   float rays = smoothstep(0.04, -0.04, sin(ba * 10.0));
   col = mix(col, col * 1.18 + vec3(0.1), rays * 0.45 * smoothstep(1.25, 0.1, br));
 
@@ -617,7 +617,7 @@ void mainImage(out vec4 outColor, in vec2 fragCoord) {
       vec2 tip = vec2(reach, 0.11 * sin(reach * 7.2 - fi));
       vec2 tp = vp - tip;
       float tr = length(tp);
-      float ta = atan(tp.y, tp.x);
+      float ta = fastAtan(tp.y, tp.x);
       float spiral = abs(sin(tr * 60.0 - ta * 2.0 - t * 2.0)) * 0.014;
       float curl = smoothstep(0.095 * bloom, 0.015, tr) * smoothstep(0.0065, 0.002, spiral);
       if (mod(fi, 2.0) < 0.5) {
@@ -642,7 +642,7 @@ void mainImage(out vec4 outColor, in vec2 fragCoord) {
   float splat = uParams[1];
   if (splat > 0.01) {
     float amp = (0.45 + 0.75 * uKickPulse + 0.45 * snarePop + 0.35 * uEnergy) * splat;
-    float blotA = atan(bp.y, bp.x);
+    float blotA = fastAtan(bp.y, bp.x);
     float lobe = 0.14 + 0.06 * sin(blotA * 7.0 + uCam.x * TAU) + 0.045 * sin(blotA * 13.0 - uCam.y * TAU) + 0.05 * gnoise(vec2(blotA * 6.0, br * 7.0));
     float coreSplat = smoothstep(aa, -aa, br - lobe * (0.6 + 0.38 * amp));
     float droplets = 0.0;

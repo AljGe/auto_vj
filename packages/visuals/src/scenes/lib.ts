@@ -15,6 +15,17 @@ float hash11(float p) {
   p *= p + p;
   return fract(p);
 }
+// atan(y, x) to about 1e-5 rad; the built-in is several times slower on some GPUs.
+float fastAtan(float y, float x) {
+  float ax = abs(x);
+  float ay = abs(y);
+  float a = min(ax, ay) / max(max(ax, ay), 1e-20);
+  float s = a * a;
+  float r = ((-0.0464964749 * s + 0.15931422) * s - 0.327622764) * s * a + a;
+  r = ay > ax ? 1.57079637 - r : r;
+  r = x < 0.0 ? 3.14159274 - r : r;
+  return y < 0.0 ? -r : r;
+}
 // Square, exact for negative bases too (pow(x, 2.0) is undefined below zero).
 float sq(float x) {
   return x * x;

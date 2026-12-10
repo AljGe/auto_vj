@@ -2,6 +2,7 @@
 import { expect, test } from '@playwright/test';
 import { PerfWatch } from '../src/control/perfWatch';
 import type { PerfInput } from '../src/control/perfWatch';
+import { previewBudget } from '../src/control/previewBudget';
 
 const base = (over: Partial<PerfInput> = {}): PerfInput => ({
   output: { connected: true, fps: 60, refreshHz: 60, scale: 1 },
@@ -57,4 +58,15 @@ test('no analysis warnings for the demo source or before the model is ready', ()
     expect(w.update(base({ analysing: false, stat: late }), t)).toEqual([]);
     expect(w.update(base({ stat: null }), t)).toEqual([]);
   }
+});
+
+test('the control preview yields to a live output, more when the output is short of GPU time', () => {
+  const output = { connected: true, fps: 60, refreshHz: 60, scale: 1 };
+  expect(previewBudget({ ...output, connected: false }, 1)).toEqual({ every: 1, scale: 1 });
+  expect(previewBudget(output, 1)).toEqual({ every: 2, scale: 0.75 });
+  // Adaptive resolution below the operator's ceiling, or frames missed.
+  expect(previewBudget({ ...output, scale: 0.7 }, 1)).toEqual({ every: 3, scale: 0.5 });
+  expect(previewBudget({ ...output, fps: 45 }, 1)).toEqual({ every: 3, scale: 0.5 });
+  // At its ceiling and on target (a 30 fps cap) the output is healthy.
+  expect(previewBudget({ ...output, fps: 30, scale: 0.8 }, 0.8, 30)).toEqual({ every: 2, scale: 0.75 });
 });

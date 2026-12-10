@@ -228,7 +228,7 @@ void grPose(float bt, float reach) {
 float grCrack(vec2 q, vec2 c, float seed, float age, float px) {
   vec2 v = q - c;
   float r = length(v);
-  float a = atan(v.y, v.x);
+  float a = fastAtan(v.y, v.x);
   float grow = smoothstep(0.0, 0.08, age);
   float jag = (gnoise(vec2(r * 22.0, seed * 7.0)) - 0.5) * 0.5;
   float lines = 0.0;
@@ -257,7 +257,7 @@ vec3 grBackdrop(vec2 q) {
   vec2 c = q - vec2(0.0, -0.06);
   float r = length(c);
   vec3 col = mix(hot * 0.85, deep, smoothstep(0.0, 0.8, r));
-  float rays = pow(max(0.5 + 0.5 * sin(atan(c.y, c.x) * 14.0 + 0.12 * uSceneTime + 0.35 * uFlow), 1e-6), 6.0);
+  float rays = pow(max(0.5 + 0.5 * sin(fastAtan(c.y, c.x) * 14.0 + 0.12 * uSceneTime + 0.35 * uFlow), 1e-6), 6.0);
   col += hot * rays * 0.4 * smoothstep(0.95, 0.1, r) * (0.7 + 0.5 * uKickPulse);
   float hz = -0.12;
   float ridge = hz + 0.07 * fbm3(vec2(q.x * 3.0, 1.7)) + 0.05 * exp(-dnSq((q.x + 0.45) * 6.0));

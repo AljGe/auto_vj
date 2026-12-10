@@ -516,6 +516,19 @@ p {
   display: block;
 }
 
+.preview-wrap .preview.off {
+  visibility: hidden;
+}
+
+.preview-off {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  color: var(--muted);
+  font-size: 13px;
+}
+
 .preview-stings {
   position: absolute;
   inset: 1px;

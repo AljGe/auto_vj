@@ -12,7 +12,54 @@ devices in Chromium.
   full-rate file monitor and the 22.05 kHz analysis copy (`getOutputTimestamp()` and
   the 2 s drift re-sync path).
 - Real MIDI ports: timestamped clock out, clock in.
-- A real GPU: frame rates are unmeasured. On software WebGL at 640x360 the scenes
+- Real-GPU frame costs (December 2026 performance pass) were measured only through WSL:
+  Chromium -> ANGLE (GL) -> Mesa d3d12 -> an RTX 3080 Laptop GPU and the Intel UHD
+  integrated GPU of the same laptop, whole pipeline (scene, bloom, composite) at
+  1920x1080, interleaved against the previous build. Native Windows Chrome uses a different
+  shader compiler stack (ANGLE -> HLSL -> FXC), so absolute numbers and code-shape effects
+  may differ there; macOS and Linux-native GPUs were not measured. On Intel UHD at 1080p the
+  heaviest scenes after the pass are `petal-garden` (~93 ms), `superbloom`, `bloom-3d`,
+  `bloom-chain` (37-41 ms), `glass-rex` (~39 ms) and `petal-morph`/`meteor-season`
+  (~30 ms). The adaptive floor is 0.4 (was 0.5; it softens every scene further whenever
+  the GPU is short): at 0.5 / 0.4 `petal-garden` costs 25.4 / 17.1 ms a frame, `bloom-3d`
+  19.2 / 8.1 ms, and `superbloom`, `bloom-chain`, `glass-rex`, `suburb-portal` 11-13 /
+  7-9 ms, so at the floor `petal-garden` still runs just under 60 fps. On the RTX every
+  scene is under 4.2 ms at 1080p. A bounding sphere in `petal-garden`'s march (1.3x)
+  was not kept: its SDF overestimates distance, so any safe bound changes which petals rays
+  hit (5 % of pixels). `fastAtan` (polynomial `atan`, ~1e-5 rad) replaces the built-in in
+  scenes except `petal-morph` and `bloom-3d`, where it measured slower or mixed on Intel;
+  per-pixel arrays indexed in loops spill on Intel (a precomputed-array `superbloom` was no
+  faster), so keep per-pixel state in locals.
+- The control window's live preview now draws every second tick at scene scale 0.75 while an
+  output window is connected, and every third tick at 0.5 while the output reports it is
+  below its ceiling scale or frame rate (`previewBudget`). Covered by a unit test; the gain
+  on the output's frame rate was not measured with both windows open on a real GPU.
+- First cut to a scene: programs were warmed into an RGBA8 pixel while scenes draw into
+  RGBA16F, so drivers that build a pipeline per target format compiled again on the cut.
+  Warming into the scene format (prepass and transitions included) took the first frame
+  after a cut on Intel UHD (WSL path above, 1080p) from 550-990 ms to under 90 ms
+  (`forest-moon`, `barren`, `glass-rex`, `bloom-chain`; `ridgeline` 506 -> 153 ms).
+  Not checked on native Windows Chrome, where FXC compiles differently.
+- Startup and previews (same Intel path, 1080p output, 44 enabled scenes): the output's
+  shader warm-up took 23.8-25.5 s alone and 69.4 s with the old previews (live preview and
+  thumbnails compiled the whole catalog again in the same GPU process). The live preview
+  and thumbnails now compile only what they draw, the thumbnail renderer is released when
+  idle, and stills wait while a connected output reports it is still compiling: the
+  output is warm at 25.7 s with previews on. The 44 stills then take about 30 s more, and
+  each one's compile still stalls the shared GPU process: in a single-page approximation
+  of both windows the output's frames had median 22 ms but 48 over 100 ms (worst 2.4 s)
+  during that phase. Not measured with two real windows. The `Previews` switch (Output
+  card) removes it; keeping stills across sessions would remove it for later sessions.
+- Image cache by style set: the output preloads the active set's images one at a time
+  once its shaders are warm and evicts other sets' images first. Integrated (default):
+  256 MiB, photos capped at 2048 px (15 photos are 2752x1536; the cap saves 9-19 MiB per
+  depthscape, 1080p renders differ by a mean of 0.2-1.4 levels, no visible softening at
+  1:1); preloading Inner Landscape fills 224 MiB in 2.5 s (one 60 ms frame) and 6 of its 12
+  scenes then cut in with images ready, against 0 of 12 on demand (215-270 ms without
+  images). Dedicated GPU mode: 768 MiB and full-size photos, the whole set (525 MiB) fits
+  and all 12 cut in ready. Depth and matte maps are never downsampled. In `all` style
+  mode nothing is preloaded. Measured on Intel only; a real projector show was not run.
+- On software WebGL at 640x360 the scenes
   rewritten in the December 2026 visual pass cost 14-40 ms a frame against 15-24 ms for
   the older ones; `ridgeline`, `starfield-warp` and `blocks` (32-40 ms) are the most
   likely to need render scale 0.75 on weak integrated graphics, then `corridor` and

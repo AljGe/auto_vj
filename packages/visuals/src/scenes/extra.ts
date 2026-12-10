@@ -87,7 +87,7 @@ vec3 fan(vec2 p, vec2 origin, float up, float centre, float spread, float count,
   vec2 d = p - origin;
   d.y *= up;
   float dist = length(d);
-  float ang = atan(d.x, -d.y);
+  float ang = fastAtan(d.x, -d.y);
   float stepA = spread / max(count - 1.0, 1.0);
   float off = 0.5 * (count - 1.0);
   float fi = (ang - centre) / stepA;

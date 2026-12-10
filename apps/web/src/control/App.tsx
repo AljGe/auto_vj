@@ -252,7 +252,17 @@ export function App({ engine }: { engine: ControlEngine }) {
           </button>
         </div>
         <div className={blackout ? 'preview-wrap blackout' : 'preview-wrap'}>
-          <canvas ref={previewRef} className="preview" width={480} height={270} />
+          <canvas
+            ref={previewRef}
+            className={settings.previews ? 'preview' : 'preview off'}
+            width={480}
+            height={270}
+          />
+          {settings.previews ? null : (
+            <div className="preview-off" data-testid="preview-off">
+              Preview off
+            </div>
+          )}
           <div ref={overlayRef} className="preview-stings" data-testid="preview-stings" />
           <div className="preview-label">
             <span className="dot" /> {liveScene ? liveScene.name : '--'}
@@ -533,6 +543,12 @@ export function App({ engine }: { engine: ControlEngine }) {
             {state.output.connected && !state.output.webgl ? (
               <p className="error">WebGL2 is not available in the output window.</p>
             ) : null}
+            <Toggle
+              label="Previews"
+              title="Live preview and scene thumbnails here. Off leaves the GPU to the output window."
+              checked={settings.previews}
+              onChange={(v) => engine.applySettings({ previews: v })}
+            />
             <Toggle
               label="Adaptive resolution"
               checked={settings.renderAuto}

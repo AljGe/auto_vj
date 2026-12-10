@@ -86,7 +86,7 @@ describe('RenderScaleController', () => {
   it('never leaves [floor, ceiling], and follows the ceiling with auto off', () => {
     const c = new RenderScaleController();
     simulate(c, { scaled: (s) => 200 * s * s, timed: true }, 3);
-    expect(c.scale).toBe(0.5);
+    expect(c.scale).toBe(0.4);
     c.configure(0.75, false);
     simulate(c, { scaled: (s) => 200 * s * s, timed: true }, 1, 9000);
     expect(c.scale).toBe(0.75);

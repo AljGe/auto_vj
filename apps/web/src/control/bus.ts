@@ -14,6 +14,8 @@ export interface OutputSettings {
   fpsCap?: number;
   calibrationFlash: boolean;
   visualOffsetMs: number;
+  /** A dedicated GPU: full-size photos and a larger image cache. Missing: integrated. */
+  dedicatedGpu?: boolean;
 }
 
 export type ChannelMessage =
@@ -59,7 +61,17 @@ export type ChannelMessage =
    * Output status, once a second: frame rate, WebGL health, scenes whose shader
    * failed, the scene scale in use and whether the GPU reports its frame time.
    */
-  | { t: 'fps'; value: number; ok?: boolean; failed?: string[]; scale?: number; gpuTimed?: boolean; refreshHz?: number }
+  | {
+      t: 'fps';
+      value: number;
+      ok?: boolean;
+      failed?: string[];
+      scale?: number;
+      gpuTimed?: boolean;
+      refreshHz?: number;
+      /** Every enabled scene has compiled; missing from older output pages. */
+      warm?: boolean;
+    }
   /** The output window is closing. */
   | { t: 'bye' }
   | { t: 'shutdown' };

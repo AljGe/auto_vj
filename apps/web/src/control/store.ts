@@ -21,6 +21,8 @@ export interface AppSettings extends ShowSettings {
   renderAuto: boolean;
   /** Most frames a second the output draws (0: every display refresh). */
   fpsCap: number;
+  /** Live preview and scene thumbnails in this window; off leaves the GPU to the output. */
+  previews: boolean;
   /**
    * `dedicated`: run the beat model on WebGPU (high-performance adapter) and
    * offer supersampled render scales. Takes effect on reload.
@@ -131,6 +133,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   renderScale: 1,
   renderAuto: true,
   fpsCap: 0,
+  previews: true,
   gpuMode: 'off',
   beatModel: 'zero',
   manualFxBeats: 4,

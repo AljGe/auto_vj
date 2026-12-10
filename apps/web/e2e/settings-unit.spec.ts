@@ -38,3 +38,12 @@ test('returns the defaults when neither blob parses', () => {
   expect(loaded.settings.intensity).toBe(0.8);
   expect(loaded.bridgeUrl).toBe('ws://127.0.0.1:8787/ws');
 });
+
+test('previews default on, keep a saved off, and drop a value of the wrong type', () => {
+  withStorage({});
+  expect(loadPersisted().settings.previews).toBe(true);
+  withStorage({ [KEY]: JSON.stringify({ v: 2, settings: { previews: false } }) });
+  expect(loadPersisted().settings.previews).toBe(false);
+  withStorage({ [KEY]: JSON.stringify({ v: 2, settings: { previews: 'no' } }) });
+  expect(loadPersisted().settings.previews).toBe(true);
+});

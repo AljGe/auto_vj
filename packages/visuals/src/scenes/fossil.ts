@@ -310,7 +310,7 @@ vec3 globe(vec2 p, vec2 c, float r, float turn, float aa) {
   vec3 col = vec3(0.0);
   if (l2 < 1.0) {
     float z = sqrt(1.0 - l2);
-    float lon = atan(v.x, z) + turn;
+    float lon = fastAtan(v.x, z) + turn;
     float lat = asin(clamp(v.y, -1.0, 1.0));
     float grid = max(
       smoothstep(0.1, 0.02, abs(fract(lon / (PI / 6.0)) - 0.5) * 2.0 * (PI / 6.0) * z * 6.0),

@@ -3,7 +3,8 @@
  * the scenes in turn: a still per scene after a short warm-up on a synthetic
  * 124 BPM groove, and the hovered scene live, fed from the preview's frame so
  * it moves with the music. Each still is cached and copied into whatever tile
- * canvas is attached for that scene.
+ * canvas is attached for that scene. The renderer compiles only the scenes it
+ * draws and is released whenever there is nothing left to draw.
  */
 
 import { DIRECTOR_STATES, paletteFor, tintPalette } from '@autovj/core';
@@ -21,6 +22,8 @@ const FRAMES_PER_TICK = 3;
 /** Scene time the stills start at, so time-driven scenes have developed. */
 const STILL_START = 6;
 const BPM = 124;
+/** Idle ticks before the renderer and its GPU memory are released. */
+const IDLE_TICKS = 150;
 const EMPTY_SLOT: SlotState = { id: '', time: 0, params: [], flow: 0, rise: 0, cam: [0, 0, 0], serial: -1 };
 const ZERO_CAM: [number, number, number] = [0, 0, 0];
 
@@ -53,8 +56,12 @@ function sceneKey(spec: SceneSpec): string {
 }
 
 export class ScenePreviews {
-  private readonly canvas = document.createElement('canvas');
-  private readonly renderer: Renderer;
+  private canvas: HTMLCanvasElement | null = null;
+  private renderer: Renderer | null = null;
+  private idleTicks = 0;
+  private enabled = true;
+  private held = false;
+  private readonly failed = new Set<string>();
   private readonly frame: FrameState;
   private readonly stills = new Map<string, { key: string; image: HTMLCanvasElement }>();
   private readonly tiles = new Map<string, HTMLCanvasElement>();
@@ -68,21 +75,44 @@ export class ScenePreviews {
   private lastLiveAt = 0;
 
   constructor() {
-    this.renderer = new Renderer(this.canvas, { maxImageBytes: 24 * 1024 * 1024, maxImageDim: 512 });
-    this.renderer.warmTransitions = false;
-    this.renderer.resize(THUMB_W, THUMB_H, 1);
     this.frame = this.makeFrame();
     this.resetFrame(this.frame, 0, 'GROOVE', '', 0.5);
   }
 
   get ok(): boolean {
-    return this.renderer.ok;
+    return this.renderer?.ok ?? true;
+  }
+
+  /** Scenes whose shader failed to compile here. */
+  get failedScenes(): string[] {
+    return [...this.failed];
+  }
+
+  /** True while a renderer (and its GPU memory) is held. */
+  get active(): boolean {
+    return this.renderer !== null;
+  }
+
+  /** Held: no new stills (the live hover still runs), e.g. while the output compiles. */
+  holdStills(held: boolean): void {
+    this.held = held;
+  }
+
+  /** Off: no new stills and no live hover; cached stills keep showing. */
+  setEnabled(on: boolean): void {
+    if (on === this.enabled) return;
+    this.enabled = on;
+    if (on) return;
+    this.job = null;
+    this.hover = null;
+    this.release();
   }
 
   setScenes(scenes: SceneSpec[]): void {
     this.scenes = scenes;
     this.byId = new Map(scenes.map((s) => [s.id, s]));
     for (const id of [...this.stills.keys()]) if (!this.byId.has(id)) this.stills.delete(id);
+    for (const id of [...this.failed]) if (this.byId.get(id)?.source === undefined) this.failed.delete(id);
     const stale = scenes
       .filter((s) => s.enabled && s.source !== undefined && this.stills.get(s.id)?.key !== sceneKey(s))
       .map((s) => s.id);
@@ -120,15 +150,40 @@ export class ScenePreviews {
 
   /** One unit of work; `live` is the preview's frame of this tick, or null. */
   tick(live: FrameState | null): void {
-    if (!this.renderer.ok) return;
-    if (this.hover) {
-      this.tickHover(live);
+    if (!this.enabled) return;
+    if (!this.hover && (this.held || (!this.job && this.queue.length === 0))) {
+      if (this.renderer && ++this.idleTicks > IDLE_TICKS) this.release();
       return;
     }
-    this.tickStills();
+    this.idleTicks = 0;
+    const renderer = this.acquire();
+    if (!renderer.ok) return;
+    if (this.hover) {
+      this.tickHover(renderer, live);
+      return;
+    }
+    this.tickStills(renderer);
   }
 
-  private tickHover(live: FrameState | null): void {
+  private acquire(): Renderer {
+    if (this.renderer) return this.renderer;
+    // A fresh canvas: a released renderer lost its context, and a lost context stays lost.
+    this.canvas = document.createElement('canvas');
+    this.renderer = new Renderer(this.canvas, { maxImageBytes: 24 * 1024 * 1024, maxImageDim: 512, eager: false });
+    this.renderer.resize(THUMB_W, THUMB_H, 1);
+    return this.renderer;
+  }
+
+  private release(): void {
+    this.renderer?.dispose(true);
+    this.renderer = null;
+    this.canvas = null;
+    this.idleTicks = 0;
+    // A still in progress restarts its warm-up on the next renderer.
+    if (this.job) this.job.frames = 0;
+  }
+
+  private tickHover(renderer: Renderer, live: FrameState | null): void {
     const hover = this.hover!;
     const spec = this.byId.get(hover.id);
     const tile = this.tiles.get(hover.id);
@@ -148,11 +203,11 @@ export class ScenePreviews {
     slot.flow += f.energy * dt;
     slot.rise += f.tension * dt;
     this.finishFrame(f, slot, dt, hover.t);
-    this.renderer.render(f, this.scenes);
-    if (this.renderer.sceneStatus(spec.id) === 'ready') this.copy(tile);
+    renderer.render(f, this.scenes);
+    if (renderer.sceneStatus(spec.id) === 'ready') this.copy(tile);
   }
 
-  private tickStills(): void {
+  private tickStills(renderer: Renderer): void {
     if (!this.job) {
       const id = this.queue.shift();
       const spec = id ? this.byId.get(id) : undefined;
@@ -175,14 +230,15 @@ export class ScenePreviews {
       slot.flow += f.energy * STEP;
       slot.rise += f.tension * STEP;
       this.finishFrame(f, slot, STEP, job.t);
-      this.renderer.render(f, this.scenes);
-      const status = this.renderer.sceneStatus(spec.id);
+      renderer.render(f, this.scenes);
+      const status = renderer.sceneStatus(spec.id);
       if (status === 'failed') {
+        this.failed.add(spec.id);
         this.job = null;
         return;
       }
       // A scene with images waits for them too, or its still would be the placeholder.
-      if (status !== 'ready' || !this.renderer.imagesReady(spec.id)) {
+      if (status !== 'ready' || !renderer.imagesReady(spec.id)) {
         if (++job.waits > 300) this.job = null;
         return;
       }
@@ -190,11 +246,12 @@ export class ScenePreviews {
         const image = document.createElement('canvas');
         image.width = THUMB_W;
         image.height = THUMB_H;
-        image.getContext('2d')?.drawImage(this.canvas, 0, 0);
+        if (this.canvas) image.getContext('2d')?.drawImage(this.canvas, 0, 0);
         this.stills.set(spec.id, { key: sceneKey(spec), image });
+        this.failed.delete(spec.id);
         this.job = null;
         // The still holds the picture now: the thumbnail textures are dead weight.
-        if ((spec.images?.length ?? 0) > 0) this.renderer.evictImages();
+        if ((spec.images?.length ?? 0) > 0) renderer.evictImages();
         this.paintStill(spec.id);
         return;
       }
@@ -203,7 +260,7 @@ export class ScenePreviews {
 
   /** Release the renderer and every cached still; the previews are unusable afterwards. */
   dispose(): void {
-    this.renderer.dispose(true);
+    this.release();
     this.stills.clear();
     this.tiles.clear();
     this.queue = [];
@@ -220,7 +277,7 @@ export class ScenePreviews {
 
   private copy(tile: HTMLCanvasElement): void {
     // Same task as the draw, so the WebGL drawing buffer is still intact.
-    tile.getContext('2d')?.drawImage(this.canvas, 0, 0, tile.width, tile.height);
+    if (this.canvas) tile.getContext('2d')?.drawImage(this.canvas, 0, 0, tile.width, tile.height);
   }
 
   private makeSlot(spec: SceneSpec, time: number): SlotState {

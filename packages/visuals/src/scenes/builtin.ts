@@ -44,7 +44,7 @@ void mainImage(out vec4 outColor, in vec2 fragCoord) {
   float dt = min(iTimeDelta, 0.05);
   float wedges = 3.0 + floor(uParams[0] * 9.0 + 0.5);
   float r = length(p);
-  float ang = atan(p.y, p.x) + uBarTime * TAU / 16.0 + uCam.x * TAU;
+  float ang = fastAtan(p.y, p.x) + uBarTime * TAU / 16.0 + uCam.x * TAU;
   float seg = TAU / wedges;
   ang = abs(mod(ang, seg) - seg * 0.5);
   vec2 q = vec2(cos(ang), sin(ang)) * r;
@@ -129,7 +129,7 @@ vec2 tunnelPath(float z) {
 float tunnelWall(vec3 q, float n, float twist) {
   vec2 l = q.xy - tunnelPath(q.z);
   float s = TAU / n;
-  float a = mod(atan(l.y, l.x) + twist * q.z + 0.5 * s, s) - 0.5 * s;
+  float a = mod(fastAtan(l.y, l.x) + twist * q.z + 0.5 * s, s) - 0.5 * s;
   return 1.0 - length(l) * cos(a);
 }
 void mainImage(out vec4 outColor, in vec2 fragCoord) {
@@ -160,7 +160,7 @@ void mainImage(out vec4 outColor, in vec2 fragCoord) {
   vec3 q = ro + rd * t;
   vec2 l = q.xy - tunnelPath(q.z);
   float s = TAU / n;
-  float af = (atan(l.y, l.x) + twist * q.z) / s + 0.5;
+  float af = (fastAtan(l.y, l.x) + twist * q.z) / s + 0.5;
   float face = mod(floor(af), n);
   float u = fract(af);
   float zc = q.z * 0.5;
@@ -198,11 +198,24 @@ void mainImage(out vec4 outColor, in vec2 fragCoord) {
  * runs through the rows. Params: height, detail.
  */
 const RIDGELINE = `${COMMON}
+const float HORIZON = 0.2;
+float ridgeY(float x, float z, float id, float amp, float detail, float sway, out float massif) {
+  float xw = x * z * 1.15;
+  vec2 np = vec2((xw + sway) * detail, id * 0.37) + uCam.yz * 40.0;
+  float n1 = 0.65 * gnoise(np) + 0.35 * gnoise(np * 2.3 + 17.0);
+  massif = exp(-xw * xw * 0.12);
+  float reach = smoothstep(0.6, 2.6, z);
+  float hgt = amp * reach * smoothstep(0.3, 0.8, n1) * (0.3 + 0.9 * massif);
+  hgt += amp * 0.4 * reach * uKickPulse * massif * smoothstep(0.35, 0.6, n1);
+  hgt += 0.03 * uAir * sin(xw * 23.0 + id * 5.0 + uSceneTime * 6.0) * massif;
+  return HORIZON + (hgt - 1.0) / z * 0.62;
+}
 void mainImage(out vec4 outColor, in vec2 fragCoord) {
   const float N = 20.0;
   vec2 p = centered(fragCoord);
   p *= rot(0.05 * sin(uBarTime * TAU / 8.0 + uCam.x * TAU));
-  float horizon = 0.2;
+  float dpx = dFdx(p.x);
+  float px = 1.0 / iResolution.y;
   float amp = mix(0.5, 1.5, uParams[0]) * (0.6 + 0.5 * uEnergy);
   float detail = mix(0.3, 1.0, uParams[1]);
   float fs = fract(uBeatTime);
@@ -210,38 +223,46 @@ void mainImage(out vec4 outColor, in vec2 fragCoord) {
   float sway = 2.0 * sin(uBarTime * TAU / 16.0 + uCam.y * TAU);
 
   vec3 hazeTone = mix(uPalette[1], uPalette[2], 0.5);
-  float up = max(p.y - horizon, 0.0);
-  vec3 col = mix(hazeTone * 0.2, rich(uPalette[0], 0.5) * 0.03, smoothstep(0.0, 0.45, up));
-  col += mix(uPalette[2], uPalette[3], 0.5) * exp(-length(p - vec2(0.0, horizon + 0.04)) * 5.0) * (0.35 + 0.35 * uEnergy + 0.3 * uBeat);
+  float up = max(p.y - HORIZON, 0.0);
+  vec3 sky = mix(hazeTone * 0.2, rich(uPalette[0], 0.5) * 0.03, smoothstep(0.0, 0.45, up));
+  sky += mix(uPalette[2], uPalette[3], 0.5) * exp(-length(p - vec2(0.0, HORIZON + 0.04)) * 5.0) * (0.35 + 0.35 * uEnergy + 0.3 * uBeat);
 
+  // Nearest row first: what a row covers hides every row behind it, so stop once covered.
   float sweep = N * fract(uBeatTime * 0.25);
-  for (int i = 0; i < 20; i++) {
+  vec3 col = vec3(0.0);
+  float cover = 1.0;
+  for (int i = 19; i >= 0; i--) {
     float fi = float(i);
     float k = fi + fs;
+    float show = smoothstep(0.0, 3.0, k) * smoothstep(N, N - 1.0, k);
+    if (show <= 0.0) continue;
     float id = fi - base;
     float z = 0.6 + (N - k) * 0.3;
-    float xw = p.x * z * 1.15;
-    vec2 np = vec2((xw + sway) * detail, id * 0.37) + uCam.yz * 40.0;
-    float n1 = 0.65 * gnoise(np) + 0.35 * gnoise(np * 2.3 + 17.0);
-    float massif = exp(-xw * xw * 0.12);
+    float w = (1.0 + 2.2 / z) * px;
+    // Highest this row can reach; a pixel well above it gets neither body nor line.
     float reach = smoothstep(0.6, 2.6, z);
-    float hgt = amp * reach * smoothstep(0.3, 0.8, n1) * (0.3 + 0.9 * massif);
-    hgt += amp * 0.4 * reach * uKickPulse * massif * smoothstep(0.35, 0.6, n1);
-    hgt += 0.03 * uAir * sin(xw * 23.0 + id * 5.0 + uSceneTime * 6.0) * massif;
-    float yl = horizon + (hgt - 1.0) / z * 0.62;
-    float slope = dFdx(yl) * iResolution.y;
-    float show = smoothstep(0.0, 3.0, k) * smoothstep(N, N - 1.0, k);
+    float top = HORIZON + (amp * reach * (1.2 + 0.4 * max(uKickPulse, 0.0)) + 0.03 * abs(uAir) - 1.0) / z * 0.62;
+    if (p.y - top > 16.0 * w + px) continue;
+    float massif;
+    float yl = ridgeY(p.x, z, id, amp, detail, sway, massif);
     float fog = exp(-z * 0.16);
     vec3 tone = pal(id * 0.045 + 0.3);
-    float below = smoothstep(1.0, -1.0, (p.y - yl) * iResolution.y);
+    float below = smoothstep(1.0, -1.0, (p.y - yl) * iResolution.y) * show;
     vec3 body = mix(hazeTone * 0.2, uPalette[0] * 0.015 + tone * 0.3 * exp(-(yl - p.y) * 5.0 * z), fog);
-    col = mix(col, body, below * show);
-    float w = (1.0 + 2.2 / z) / iResolution.y;
-    float line = smoothstep(w, w * 0.3, abs(p.y - yl) / sqrt(1.0 + slope * slope));
-    float bright = 0.7 + 1.6 * exp(-0.7 * abs(k - sweep)) + 1.3 * uKickPulse * massif * smoothstep(N * 0.3, N, k) + 0.8 * uTension;
-    col += mix(tone, uPalette[3], 0.25) * line * bright * show * mix(0.35, 1.0, fog);
+    vec3 add = body * below;
+    float dy = abs(p.y - yl);
+    if (dy < 16.0 * w) {
+      float massif1;
+      float slope = (ridgeY(p.x + dpx, z, id, amp, detail, sway, massif1) - yl) * iResolution.y;
+      float line = smoothstep(w, w * 0.3, dy / sqrt(1.0 + slope * slope));
+      float bright = 0.7 + 1.6 * exp(-0.7 * abs(k - sweep)) + 1.3 * uKickPulse * massif * smoothstep(N * 0.3, N, k) + 0.8 * uTension;
+      add += mix(tone, uPalette[3], 0.25) * line * bright * show * mix(0.35, 1.0, fog);
+    }
+    col += cover * add;
+    cover *= 1.0 - below;
+    if (cover < 1e-3) break;
   }
-  outColor = vec4(col, 1.0);
+  outColor = vec4(col + cover * sky, 1.0);
 }`;
 
 /**
@@ -295,22 +316,26 @@ void mainImage(out vec4 outColor, in vec2 fragCoord) {
     vec3 nrm = vec3(0.0);
     vec2 info = vec2(0.0);
     float tGround = -ro.y / rd.y;
+    // The ray descends, so it can only meet a column in a cell it leaves below the tallest one.
+    float tTop = (ro.y - 0.12 - peak) / -rd.y;
     for (int i = 0; i < 56; i++) {
-      vec2 hh = columnHeight(cell, camZ, peak);
       float tExit = min(side.x, side.y);
-      vec3 bc = vec3(cell.x + 0.5, hh.x - 20.0, cell.y + 0.5);
-      vec3 nn = m * (ro - bc);
-      vec3 kk = abs(m) * vec3(0.5 - GAP, 20.0, 0.5 - GAP);
-      vec3 t1 = -nn - kk;
-      vec3 t2 = -nn + kk;
-      float tN = max(max(t1.x, t1.y), t1.z);
-      float tF = min(min(t2.x, t2.y), t2.z);
-      if (tN < tF && tF > 0.0 && tN < tExit) {
-        hit = 1.0;
-        t = max(tN, 0.0);
-        nrm = step(t1.yzx, t1.xyz) * step(t1.zxy, t1.xyz);
-        info = hh;
-        break;
+      if (tExit >= tTop) {
+        vec2 hh = columnHeight(cell, camZ, peak);
+        vec3 bc = vec3(cell.x + 0.5, hh.x - 20.0, cell.y + 0.5);
+        vec3 nn = m * (ro - bc);
+        vec3 kk = abs(m) * vec3(0.5 - GAP, 20.0, 0.5 - GAP);
+        vec3 t1 = -nn - kk;
+        vec3 t2 = -nn + kk;
+        float tN = max(max(t1.x, t1.y), t1.z);
+        float tF = min(min(t2.x, t2.y), t2.z);
+        if (tN < tF && tF > 0.0 && tN < tExit) {
+          hit = 1.0;
+          t = max(tN, 0.0);
+          nrm = step(t1.yzx, t1.xyz) * step(t1.zxy, t1.xyz);
+          info = hh;
+          break;
+        }
       }
       if (tGround < tExit) {
         hit = 2.0;
@@ -374,12 +399,14 @@ void mainImage(out vec4 outColor, in vec2 fragCoord) {
   col += mix(uPalette[2], uPalette[3], uTension) * exp(-dc * mix(10.0, 5.0, uTension)) * (0.25 + 1.0 * uTension * uTension + 0.5 * uKickPulse);
 
   mat3 frame[6];
+  vec3 tint[6];
   for (int k = 0; k < 6; k++) {
     float fk = float(k);
     float a1 = amp * sin(spin * (0.9 + 0.23 * fk) + fk * 1.7);
     float a2 = amp * cos(spin * (0.7 + 0.17 * fk) + fk * 2.9);
     float c1 = cos(a1), s1 = sin(a1), c2 = cos(a2), s2 = sin(a2);
     frame[k] = mat3(c2, 0.0, s2, 0.0, 1.0, 0.0, -s2, 0.0, c2) * mat3(1.0, 0.0, 0.0, 0.0, c1, -s1, 0.0, s1, c1);
+    tint[k] = pal(fk * 0.17 + 0.2);
   }
 
   float reach = 0.35 + 0.2 * (n - 1.0) + 0.12;
@@ -400,11 +427,14 @@ void mainImage(out vec4 outColor, in vec2 fragCoord) {
         vec3 w = frame[k] * q;
         float radius = 0.35 + 0.2 * fk;
         float d = length(vec2(length(w.xy) - radius, w.z)) - 0.008;
-        float dir = mod(fk, 2.0) * 2.0 - 1.0;
-        float sa = fract(atan(w.y, w.x) / TAU * segs * (1.0 + fk) + dir * spin * 0.35);
-        float dash = segs > 0.5 ? smoothstep(0.0, 0.05, sa) * smoothstep(0.72, 0.67, sa) : 1.0;
+        float dash = 1.0;
+        if (segs > 0.5) {
+          float dir = mod(fk, 2.0) * 2.0 - 1.0;
+          float sa = fract(fastAtan(w.y, w.x) / TAU * segs * (1.0 + fk) + dir * spin * 0.35);
+          dash = smoothstep(0.0, 0.05, sa) * smoothstep(0.72, 0.67, sa);
+        }
         float dd = max(d, 0.0);
-        glow += pal(fk * 0.17 + 0.2) * dash * (0.0014 / (0.0003 + dd * dd) + 0.03 * exp(-dd * 12.0));
+        glow += tint[k] * dash * (0.0014 / (0.0003 + dd * dd) + 0.03 * exp(-dd * 12.0));
         dmin = min(dmin, abs(d));
       }
       float ds = clamp(dmin * 0.7, 0.01, 0.3);
@@ -458,6 +488,8 @@ void mainImage(out vec4 outColor, in vec2 fragCoord) {
         vec2 d = f - c;
         float rad = 0.025 + 0.035 * h.y + blur;
         float pull = 1.0 + min(stretch * smoothstep(0.06, 0.02, blur), 0.7 / rad - 1.0);
+        // The streak ends within rad * pull (with margin: radial is not quite unit near the centre); a third of the stars is off.
+        if (h.x < 0.3 || dot(d, d) >= sq(1.25 * rad * pull)) continue;
         float along = dot(d, radial);
         float dd = length(vec2(along / pull, length(d - along * radial)));
         float disc = smoothstep(rad, rad * 0.8, dd);
@@ -489,7 +521,7 @@ const BURST = `${COMMON}
 void mainImage(out vec4 outColor, in vec2 fragCoord) {
   vec2 p = centered(fragCoord);
   float r = length(p);
-  float a = atan(p.y, p.x) / TAU;
+  float a = fastAtan(p.y, p.x) / TAU;
   float spread = mix(0.5, 1.3, uParams[1]) * (0.8 + 0.4 * uEnergy);
   float beat = floor(uBeatTime);
   vec3 col = vec3(0.0);
@@ -536,7 +568,7 @@ vec2 shardPoint(vec2 cell, float tick) {
 }
 vec3 backdrop(vec2 q, float t) {
   float r = length(q);
-  float a = atan(q.y, q.x);
+  float a = fastAtan(q.y, q.x);
   float bands = sin(r * 10.0 - t * PI + 1.5 * sin(a * 3.0 + t * 0.5));
   return pal(r * 0.55 - t * 0.125 + 0.12 * sin(a * 2.0)) * (0.1 + 0.9 * smoothstep(-0.2, 0.3, bands));
 }
