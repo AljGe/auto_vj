@@ -10,7 +10,18 @@
  */
 
 import type { Palette } from '@autovj/core';
-import { sceneImageUrl, type FrameState, type SceneImage, type SceneSpec, type SlotState } from '../engine/showState';
+import {
+  createShowroomPlayhead,
+  sceneImageUrl,
+  showroomPlayback,
+  stepShowroomPlayhead,
+  type FrameState,
+  type SceneImage,
+  type SceneSpec,
+  type SceneVideo,
+  type ShowroomPlayheadState,
+  type SlotState,
+} from '../engine/showState';
 import { wrapScene } from '../importShaders';
 import { TRANSITION_IDS, transitionImages, transitionSource } from '../transitions';
 import { SCENE_UNIFORMS, type SceneUniform } from '../shaderProtocol';
@@ -66,6 +77,109 @@ interface ImageEntry {
   bytes: number;
   /** Frame counter of the last render that referenced it. */
   lastUsed: number;
+}
+
+const RING_W = 640;
+const RING_H = 360;
+const RING_CAP = 144;
+const RING_FPS = 18;
+const TL_CAP = 144;
+const TL_MIN_READY = 18;
+
+function buildScanOrder(cap: number): number[] {
+  const seen = new Uint8Array(cap);
+  const order: number[] = [];
+  const push = (idx: number) => {
+    const i = Math.max(0, Math.min(cap - 1, idx));
+    if (seen[i]) return;
+    seen[i] = 1;
+    order.push(i);
+  };
+  push(0);
+  push(Math.round(0.425 * (cap - 1)));
+  push(Math.round(0.7 * (cap - 1)));
+  for (const stride of [8, 4, 2, 1]) {
+    for (let i = 0; i < cap; i += stride) push(i);
+  }
+  return order;
+}
+
+function findTimelineNeighbors(
+  timeline: (WebGLTexture | null)[],
+  fIdx: number,
+): { tex0: WebGLTexture | null; tex1: WebGLTexture | null; blend: number } {
+  const cap = timeline.length;
+  if (cap === 0) return { tex0: null, tex1: null, blend: 0 };
+  const wrapped = ((fIdx % cap) + cap) % cap;
+  const loStart = Math.floor(wrapped);
+  const hiStart = (loStart + 1) % cap;
+  let i0 = -1;
+  let i1 = -1;
+  for (let d = 0; d < cap; d++) {
+    const cand = ((loStart - d) % cap + cap) % cap;
+    if (timeline[cand]) {
+      i0 = cand;
+      break;
+    }
+  }
+  for (let d = 0; d < cap; d++) {
+    const cand = (hiStart + d) % cap;
+    if (timeline[cand]) {
+      i1 = cand;
+      break;
+    }
+  }
+  if (i0 < 0 || i1 < 0) return { tex0: null, tex1: null, blend: 0 };
+  const span = ((i1 - i0) % cap + cap) % cap;
+  const offset = ((wrapped - i0) % cap + cap) % cap;
+  const blend = span > 0 ? Math.max(0, Math.min(1, offset / span)) : 0;
+  return { tex0: timeline[i0], tex1: timeline[i1], blend };
+}
+
+function releaseVideoEl(el: HTMLVideoElement | null): void {
+  if (!el) return;
+  el.pause();
+  el.removeAttribute('src');
+  el.load();
+}
+
+interface VideoEntry {
+  el: HTMLVideoElement;
+  tex: WebGLTexture | null;
+  w: number;
+  h: number;
+  ready: boolean;
+  failed: boolean;
+  lastUsed: number;
+  lastUploadedTime: number;
+  /** Ring buffer of downsampled frames for glitch-free reverse scrubbing & echo trails. */
+  ring: WebGLTexture[];
+  ringHead: number;
+  ringCount: number;
+  ringCursor: number;
+  lastCaptureVideoTime: number;
+  lastStepAt: number;
+  bounceForward: boolean;
+  effectiveRate: number;
+  ringBlend: number;
+  playTime: number;
+  playhead: ShowroomPlayheadState;
+  playheadSynced: boolean;
+  scanEl: HTMLVideoElement | null;
+  scanTex: WebGLTexture | null;
+  scanDuration: number;
+  timeline: (WebGLTexture | null)[];
+  timelineReady: number;
+  scanOrder: number[];
+  scanCursor: number;
+  scanPendingSlot: number;
+  scanReadySlot: number;
+  activeTex: WebGLTexture | null;
+  activeW: number;
+  activeH: number;
+  echoTex: WebGLTexture | null;
+  echoW: number;
+  echoH: number;
 }
 
 interface ParallelCompile {
@@ -126,6 +240,13 @@ export class Renderer {
   private readonly images = new Map<string, ImageEntry>();
   private imageBytes = 0;
   private readonly activeImageUrls = new Set<string>();
+  /** Scene videos by URL: looping muted <video> elements uploaded on active frames. */
+  private readonly videos = new Map<string, VideoEntry>();
+  private readonly activeVideoUrls = new Set<string>();
+  private readonly videoOverrides = new Map<string, SceneVideo[]>();
+  private videoReadFbo: WebGLFramebuffer | null = null;
+  private videoDrawFbo: WebGLFramebuffer | null = null;
+  private readonly channelTime = new Float32Array(4);
   private frameCounter = 0;
   private readonly channelRes = new Float32Array(12);
   private readonly sceneById = new Map<string, SceneSpec>();
@@ -250,6 +371,7 @@ export class Renderer {
     this.transitions.clear();
     this.images.clear();
     this.imageBytes = 0;
+    this.clearVideos(false);
     this.bloom = [];
     for (const slot of this.slots) {
       slot.targets = null;
@@ -365,6 +487,380 @@ export class Renderer {
     this.images.clear();
     this.activeImageUrls.clear();
     this.imageBytes = 0;
+    this.clearVideos(true);
+  }
+
+  /** Register runtime video clips for scene ids (used alongside still image fallbacks). */
+  setSceneVideos(map: Record<string, SceneVideo[]>): void {
+    this.videoOverrides.clear();
+    for (const [id, list] of Object.entries(map)) {
+      if (Array.isArray(list) && list.length > 0) this.videoOverrides.set(id, list);
+    }
+  }
+
+  private videosFor(spec: SceneSpec): SceneVideo[] | undefined {
+    return this.videoOverrides.get(spec.id) ?? spec.videos;
+  }
+
+  private clearVideos(deleteTextures: boolean): void {
+    const gl = this.gl;
+    for (const entry of this.videos.values()) {
+      releaseVideoEl(entry.el);
+      releaseVideoEl(entry.scanEl);
+      entry.scanEl = null;
+      if (deleteTextures && gl) {
+        if (entry.tex) gl.deleteTexture(entry.tex);
+        if (entry.scanTex) gl.deleteTexture(entry.scanTex);
+        for (const rt of entry.ring) gl.deleteTexture(rt);
+        for (const tt of entry.timeline) if (tt) gl.deleteTexture(tt);
+      }
+    }
+    if (deleteTextures && gl) {
+      if (this.videoReadFbo) gl.deleteFramebuffer(this.videoReadFbo);
+      if (this.videoDrawFbo) gl.deleteFramebuffer(this.videoDrawFbo);
+    }
+    this.videoReadFbo = null;
+    this.videoDrawFbo = null;
+    this.videos.clear();
+    this.activeVideoUrls.clear();
+  }
+
+  private createSizedTexture(gl: WebGL2RenderingContext, w: number, h: number): WebGLTexture | null {
+    const tex = gl.createTexture();
+    if (!tex) return null;
+    gl.bindTexture(gl.TEXTURE_2D, tex);
+    gl.texStorage2D(gl.TEXTURE_2D, 1, gl.RGBA8, w, h);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+    return tex;
+  }
+
+  private blitVideoTex(
+    gl: WebGL2RenderingContext,
+    srcTex: WebGLTexture,
+    srcW: number,
+    srcH: number,
+    dstTex: WebGLTexture,
+  ): void {
+    if (!this.videoReadFbo) this.videoReadFbo = gl.createFramebuffer();
+    if (!this.videoDrawFbo) this.videoDrawFbo = gl.createFramebuffer();
+    if (!this.videoReadFbo || !this.videoDrawFbo) return;
+    gl.bindFramebuffer(gl.READ_FRAMEBUFFER, this.videoReadFbo);
+    gl.framebufferTexture2D(gl.READ_FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, srcTex, 0);
+    gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, this.videoDrawFbo);
+    gl.framebufferTexture2D(gl.DRAW_FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, dstTex, 0);
+    gl.blitFramebuffer(0, 0, srcW, srcH, 0, 0, RING_W, RING_H, gl.COLOR_BUFFER_BIT, gl.LINEAR);
+    gl.bindFramebuffer(gl.READ_FRAMEBUFFER, null);
+    gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, null);
+  }
+
+  private initTimelineScanner(entry: VideoEntry, url: string, duration: number): void {
+    entry.scanDuration = duration;
+    entry.timeline = new Array<WebGLTexture | null>(TL_CAP).fill(null);
+    entry.timelineReady = 0;
+    entry.scanOrder = buildScanOrder(TL_CAP);
+    entry.scanCursor = 0;
+    entry.scanPendingSlot = -1;
+    entry.scanReadySlot = -1;
+    const scanEl = document.createElement('video');
+    scanEl.muted = true;
+    scanEl.playsInline = true;
+    scanEl.preload = 'auto';
+    scanEl.src = url;
+    entry.scanEl = scanEl;
+    scanEl.addEventListener('seeked', () => {
+      if (entry.scanEl !== scanEl || entry.scanPendingSlot < 0) return;
+      entry.scanReadySlot = entry.scanPendingSlot;
+      entry.scanPendingSlot = -1;
+    });
+    scanEl.addEventListener('loadeddata', () => {
+      if (entry.scanEl === scanEl) this.seekNextTimelineSlot(entry);
+    });
+    scanEl.addEventListener('error', () => {
+      if (entry.scanEl === scanEl) {
+        releaseVideoEl(scanEl);
+        entry.scanEl = null;
+      }
+    });
+  }
+
+  private seekNextTimelineSlot(entry: VideoEntry): void {
+    const scanEl = entry.scanEl;
+    if (!scanEl || scanEl.readyState < 1 || entry.scanPendingSlot >= 0 || entry.scanReadySlot >= 0) return;
+    while (entry.scanCursor < entry.scanOrder.length) {
+      const slot = entry.scanOrder[entry.scanCursor++];
+      if (entry.timeline[slot]) continue;
+      entry.scanPendingSlot = slot;
+      const targetTime = Math.max(0, Math.min(entry.scanDuration - 0.04, (slot / (TL_CAP - 1)) * entry.scanDuration));
+      scanEl.currentTime = targetTime;
+      return;
+    }
+    releaseVideoEl(scanEl);
+    entry.scanEl = null;
+  }
+
+  private stepTimelineScan(gl: WebGL2RenderingContext, entry: VideoEntry): void {
+    const scanEl = entry.scanEl;
+    if (!scanEl) return;
+    if (entry.scanReadySlot >= 0 && scanEl.readyState >= 2 && scanEl.videoWidth > 0 && scanEl.videoHeight > 0) {
+      const slot = entry.scanReadySlot;
+      entry.scanReadySlot = -1;
+      if (!entry.scanTex) {
+        const tex = gl.createTexture();
+        if (tex) {
+          gl.bindTexture(gl.TEXTURE_2D, tex);
+          gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+          gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+          gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+          gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+          entry.scanTex = tex;
+        }
+      }
+      let dst = entry.timeline[slot];
+      if (!dst) {
+        dst = this.createSizedTexture(gl, RING_W, RING_H);
+        if (dst) entry.timeline[slot] = dst;
+      }
+      if (entry.scanTex && dst) {
+        gl.bindTexture(gl.TEXTURE_2D, entry.scanTex);
+        gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, true);
+        gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, scanEl);
+        gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false);
+        this.blitVideoTex(gl, entry.scanTex, scanEl.videoWidth, scanEl.videoHeight, dst);
+        entry.timelineReady++;
+      }
+      this.seekNextTimelineSlot(entry);
+      if (!entry.scanEl && entry.scanTex) {
+        gl.deleteTexture(entry.scanTex);
+        entry.scanTex = null;
+      }
+    } else if (scanEl.readyState >= 2 && entry.scanPendingSlot < 0 && entry.scanReadySlot < 0) {
+      this.seekNextTimelineSlot(entry);
+    }
+  }
+
+  private captureVideoRing(gl: WebGL2RenderingContext, entry: VideoEntry): void {
+    if (this.maxImageBytes <= 32 * 1024 * 1024 || !entry.tex) return;
+    const nextHead = (entry.ringHead + 1) % RING_CAP;
+    let target = entry.ring[nextHead];
+    if (!target) {
+      const tex = this.createSizedTexture(gl, RING_W, RING_H);
+      if (!tex) return;
+      entry.ring[nextHead] = tex;
+      target = tex;
+    }
+    this.blitVideoTex(gl, entry.tex, entry.w, entry.h, target);
+    entry.ringHead = nextHead;
+    entry.ringCount = Math.min(RING_CAP, entry.ringCount + 1);
+  }
+
+  private ringAt(entry: VideoEntry, back: number): WebGLTexture | null {
+    if (entry.ringCount === 0 || entry.ringHead < 0) return null;
+    const clamped = Math.max(0, Math.min(entry.ringCount - 1, Math.round(back)));
+    const idx = ((entry.ringHead - clamped) % RING_CAP + RING_CAP) % RING_CAP;
+    return entry.ring[idx] ?? null;
+  }
+
+  private ensureVideo(
+    gl: WebGL2RenderingContext,
+    spec: SceneVideo,
+    f: FrameState,
+    params: number[],
+    allowReverse: boolean,
+  ): VideoEntry | undefined {
+    if (this.disposed || this.contextLost || typeof document === 'undefined') return undefined;
+    const url = spec.url;
+    this.activeVideoUrls.add(url);
+    let entry = this.videos.get(url);
+    if (!entry) {
+      const el = document.createElement('video');
+      el.muted = true;
+      el.loop = true;
+      el.playsInline = true;
+      el.autoplay = true;
+      el.preload = 'auto';
+      el.src = url;
+      const created: VideoEntry = {
+        el,
+        tex: null,
+        w: 0,
+        h: 0,
+        ready: false,
+        failed: false,
+        lastUsed: this.frameCounter,
+        lastUploadedTime: -1,
+        ring: [],
+        ringHead: -1,
+        ringCount: 0,
+        ringCursor: 0,
+        lastCaptureVideoTime: -1,
+        lastStepAt: f.now,
+        bounceForward: false,
+        effectiveRate: 0.4,
+        ringBlend: -1,
+        playTime: 0,
+        playhead: createShowroomPlayhead(0),
+        playheadSynced: false,
+        scanEl: null,
+        scanTex: null,
+        scanDuration: 0,
+        timeline: [],
+        timelineReady: 0,
+        scanOrder: [],
+        scanCursor: 0,
+        scanPendingSlot: -1,
+        scanReadySlot: -1,
+        activeTex: null,
+        activeW: 0,
+        activeH: 0,
+        echoTex: null,
+        echoW: 0,
+        echoH: 0,
+      };
+      el.addEventListener('error', () => {
+        created.failed = true;
+      });
+      this.videos.set(url, created);
+      entry = created;
+    }
+    entry.lastUsed = this.frameCounter;
+    if (entry.failed) return undefined;
+
+    const dt = Math.min(0.1, Math.max(0, f.now - entry.lastStepAt));
+    entry.lastStepAt = f.now;
+    const rampAmt = allowReverse ? (params[0] ?? 0.75) : 1;
+    const reverseAmt = allowReverse ? (params[2] ?? 0) : 0;
+
+    if (
+      allowReverse &&
+      this.maxImageBytes > 64 * 1024 * 1024 &&
+      !entry.scanEl &&
+      entry.timelineReady === 0 &&
+      Number.isFinite(entry.el.duration) &&
+      entry.el.duration > 6
+    ) {
+      this.initTimelineScanner(entry, url, entry.el.duration);
+    }
+    if (entry.scanEl) this.stepTimelineScan(gl, entry);
+
+    if (allowReverse && entry.timelineReady >= TL_MIN_READY && entry.scanDuration > 6) {
+      if (!entry.playheadSynced) {
+        entry.playhead = createShowroomPlayhead(entry.el.currentTime || 0);
+        entry.playhead.rate = entry.effectiveRate;
+        entry.playheadSynced = true;
+      }
+      if (!entry.el.paused) entry.el.pause();
+      stepShowroomPlayhead(entry.playhead, dt, entry.scanDuration, f, rampAmt, reverseAmt);
+      entry.effectiveRate = entry.playhead.rate;
+      entry.playTime = entry.playhead.time;
+      const fIdx = (entry.playhead.time / entry.scanDuration) * (TL_CAP - 1);
+      const { tex0, tex1, blend } = findTimelineNeighbors(entry.timeline, fIdx);
+      if (tex0) {
+        entry.activeTex = tex0;
+        entry.activeW = RING_W;
+        entry.activeH = RING_H;
+        entry.echoTex = tex1 ?? tex0;
+        entry.echoW = tex1 ? RING_W : RING_W;
+        entry.echoH = tex1 ? RING_H : RING_H;
+        entry.ringBlend = blend;
+        return entry;
+      }
+    }
+
+    const target = showroomPlayback(f, rampAmt, reverseAmt, spec.slowRate, spec.burstRate);
+
+    let desiredRate = target.rate;
+    if (desiredRate < 0 && entry.ringCount < 4) desiredRate = Math.abs(desiredRate);
+    if (desiredRate >= 0) entry.bounceForward = false;
+    else if (entry.bounceForward) desiredRate = Math.abs(desiredRate);
+
+    // Smoothly slew rate across fast -> slow -> zero -> reverse -> slow -> fast.
+    const onDropSurge = f.sinceDrop >= 0 && f.sinceDrop < 0.22;
+    const tau = onDropSurge ? 0.035 : 0.12;
+    const slewed =
+      dt > 0 ? entry.effectiveRate + (desiredRate - entry.effectiveRate) * (1 - Math.exp(-dt / tau)) : desiredRate;
+
+    const mag = Math.abs(slewed);
+    if (slewed < -0.02 && entry.ringCount >= 4) {
+      if (!entry.el.paused) entry.el.pause();
+      entry.ringCursor += dt * mag * RING_FPS;
+      if (entry.ringCursor >= entry.ringCount - 1) {
+        entry.ringCursor = entry.ringCount - 1;
+        entry.bounceForward = true;
+      }
+      entry.effectiveRate = slewed;
+    } else if (entry.ringCursor > 0.5 && entry.ringCount >= 2) {
+      // Catch up forward smoothly through the ring buffer back to the live playhead.
+      if (!entry.el.paused) entry.el.pause();
+      if (slewed > 0.02) entry.ringCursor = Math.max(0, entry.ringCursor - dt * mag * RING_FPS);
+      entry.effectiveRate = slewed;
+    } else {
+      entry.ringCursor = 0;
+      entry.bounceForward = false;
+      entry.effectiveRate = slewed;
+      const playRate = Math.min(3.8, Math.max(0.08, mag));
+      if (Math.abs(entry.el.playbackRate - playRate) > 0.02) entry.el.playbackRate = playRate;
+      if (entry.el.paused) void entry.el.play().catch(() => undefined);
+    }
+
+    if (entry.el.readyState >= 2 && entry.el.videoWidth > 0 && entry.el.videoHeight > 0) {
+      const vw = entry.el.videoWidth;
+      const vh = entry.el.videoHeight;
+      if (!entry.tex) {
+        const tex = gl.createTexture();
+        if (!tex) return undefined;
+        gl.bindTexture(gl.TEXTURE_2D, tex);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+        entry.tex = tex;
+      }
+      if (entry.ringCursor <= 0.5 && (!entry.ready || entry.w !== vw || entry.h !== vh || entry.el.currentTime !== entry.lastUploadedTime)) {
+        gl.bindTexture(gl.TEXTURE_2D, entry.tex);
+        gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, true);
+        gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, entry.el);
+        gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false);
+        entry.w = vw;
+        entry.h = vh;
+        entry.ready = true;
+        entry.lastUploadedTime = entry.el.currentTime;
+        const vt = entry.el.currentTime;
+        const wrapped = vt < entry.lastCaptureVideoTime - 0.1;
+        if (entry.lastCaptureVideoTime < 0 || wrapped || vt - entry.lastCaptureVideoTime >= 1 / RING_FPS) {
+          entry.lastCaptureVideoTime = vt;
+          this.captureVideoRing(gl, entry);
+        }
+      }
+      if (!entry.ready) return undefined;
+      entry.playTime = entry.el.currentTime;
+      if (entry.ringCursor > 0.5) {
+        const base = Math.floor(entry.ringCursor);
+        const frac = entry.ringCursor - base;
+        const f0 = this.ringAt(entry, base);
+        const f1 = this.ringAt(entry, Math.min(entry.ringCount - 1, base + 1));
+        entry.activeTex = f0 ?? entry.tex;
+        entry.activeW = f0 ? RING_W : entry.w;
+        entry.activeH = f0 ? RING_H : entry.h;
+        entry.echoTex = f1 ?? entry.activeTex;
+        entry.echoW = f1 ? RING_W : entry.activeW;
+        entry.echoH = f1 ? RING_H : entry.activeH;
+        entry.ringBlend = frac;
+      } else {
+        entry.activeTex = entry.tex;
+        entry.activeW = entry.w;
+        entry.activeH = entry.h;
+        const echoFrame = entry.ringCount > 4 ? this.ringAt(entry, 4) : null;
+        entry.echoTex = echoFrame ?? entry.tex;
+        entry.echoW = echoFrame ? RING_W : entry.w;
+        entry.echoH = echoFrame ? RING_H : entry.h;
+        entry.ringBlend = -1;
+      }
+      return entry;
+    }
+    return undefined;
   }
 
   /** Start loading any image of `spec` that is missing and mark the rest as used now. */
@@ -490,10 +986,15 @@ export class Renderer {
 
     this.frameCounter++;
     this.activeImageUrls.clear();
+    this.activeVideoUrls.clear();
     for (const state of [f.slotA, f.slotB]) {
       if (!state) continue;
       const spec = this.sceneById.get(state.id);
       for (const image of spec?.images ?? []) this.activeImageUrls.add(sceneImageUrl(image));
+      if (spec) for (const video of this.videosFor(spec) ?? []) this.activeVideoUrls.add(video.url);
+    }
+    for (const [url, entry] of this.videos) {
+      if (!this.activeVideoUrls.has(url) && !entry.el.paused) entry.el.pause();
     }
     if (f.slotB) for (const image of transitionImages(f.fx)) this.ensureImage(image);
 
@@ -679,6 +1180,13 @@ export class Renderer {
     }
     if (!spec || !program || !program.program || !program.locations || !slot.targets) return slot;
 
+    const videos = this.videosFor(spec);
+    const allowReverse = spec.id === 'dog-reveal';
+    const vidEntries: (VideoEntry | undefined)[] = [0, 1, 2, 3].map((idx) => {
+      const vidSpec = videos?.[idx];
+      return vidSpec ? this.ensureVideo(gl, vidSpec, f, state.params, allowReverse) : undefined;
+    });
+
     const read = slot.targets[slot.write];
     const write = slot.targets[1 - slot.write];
     const u = program.locations;
@@ -687,24 +1195,46 @@ export class Renderer {
     gl.disable(gl.BLEND);
     gl.useProgram(program.program);
     gl.activeTexture(gl.TEXTURE0);
+    const vid0 = spec.feedback ? undefined : vidEntries[3];
     const ref0 = spec.feedback ? undefined : spec.images?.[3];
     const image0 = ref0 !== undefined ? this.images.get(sceneImageUrl(ref0)) : undefined;
-    gl.bindTexture(gl.TEXTURE_2D, spec.feedback ? read.tex : (image0?.tex ?? this.blackTex));
+    const chan0Tex = spec.feedback ? read.tex : (vid0?.activeTex ?? image0?.tex ?? this.blackTex);
+    gl.bindTexture(gl.TEXTURE_2D, chan0Tex);
     const res = this.channelRes;
     res.fill(0);
-    res[0] = image0?.tex ? image0.w : write.w;
-    res[1] = image0?.tex ? image0.h : write.h;
+    res[0] = vid0?.activeTex ? vid0.activeW : image0?.tex ? image0.w : write.w;
+    res[1] = vid0?.activeTex ? vid0.activeH : image0?.tex ? image0.h : write.h;
     res[2] = 1;
+    const chTime = this.channelTime;
+    chTime.fill(0);
     for (let i = 1; i < 4; i++) {
+      const vid = vidEntries[i - 1];
       const ref = spec.images?.[i - 1];
       const image = ref !== undefined ? this.images.get(sceneImageUrl(ref)) : undefined;
+      // Channel 3 doubles as the time-echo trail frame when no explicit channel 3 media exists.
+      const echoSource = i === 3 && !vid && !image && vidEntries[0]?.echoTex ? vidEntries[0] : undefined;
       gl.activeTexture(gl.TEXTURE0 + i);
-      gl.bindTexture(gl.TEXTURE_2D, image?.tex ?? this.blackTex);
-      if (image?.tex) {
+      gl.bindTexture(gl.TEXTURE_2D, vid?.activeTex ?? image?.tex ?? echoSource?.echoTex ?? this.blackTex);
+      if (vid?.activeTex) {
+        res[i * 3] = vid.activeW;
+        res[i * 3 + 1] = vid.activeH;
+        res[i * 3 + 2] = 1;
+        chTime[i] = i === 2 ? vid.effectiveRate : vid.el.currentTime;
+      } else if (image?.tex) {
         res[i * 3] = image.w;
         res[i * 3 + 1] = image.h;
         res[i * 3 + 2] = 1;
+      } else if (echoSource?.echoTex) {
+        res[i * 3] = echoSource.echoW;
+        res[i * 3 + 1] = echoSource.echoH;
+        res[i * 3 + 2] = 1;
+        chTime[i] = echoSource.ringBlend;
       }
+    }
+    if (vidEntries[0]?.activeTex) {
+      chTime[1] = vidEntries[0].playTime;
+      chTime[2] = vidEntries[0].effectiveRate;
+      chTime[3] = vidEntries[0].ringBlend;
     }
     gl.uniform2f(u.iResolution, write.w, write.h);
     gl.uniform1f(u.iTime, f.now);
@@ -712,6 +1242,7 @@ export class Renderer {
     gl.uniform4f(u.iMouse, 0, 0, 0, 0);
     gl.uniform1f(u.iTimeDelta, f.dt);
     if (u.iChannelResolution) gl.uniform3fv(u.iChannelResolution, res);
+    if (u.iChannelTime) gl.uniform1fv(u.iChannelTime, chTime);
     gl.uniform1f(u.uPhase, f.beatPhase);
     gl.uniform1f(u.uBarPhase, f.barPhase);
     gl.uniform1f(u.uBeat, f.beat);
@@ -1006,6 +1537,7 @@ export class Renderer {
     for (const entry of this.images.values()) if (entry.tex) gl.deleteTexture(entry.tex);
     this.images.clear();
     this.imageBytes = 0;
+    this.clearVideos(true);
     this.compiling = 0;
     if (loseContext) gl.getExtension('WEBGL_lose_context')?.loseContext();
   }

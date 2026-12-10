@@ -104,6 +104,20 @@ export const STYLE_SETS: readonly StyleSet[] = [
     weight: 0.6,
     bars: 1.2,
   },
+  {
+    id: 'dog-showroom',
+    name: 'Dog Showroom',
+    blurb: 'Underground parking garage, wet asphalt, cool LEDs and amber/cyan rim light',
+    palette: [
+      [0.04, 0.08, 0.14],
+      [0.10, 0.72, 0.88],
+      [1.00, 0.62, 0.18],
+      [0.92, 0.96, 1.00],
+    ],
+    weight: 0.55,
+    bars: 1.2,
+    world: 'light',
+  },
 ];
 
 export function styleSetById(id: string): StyleSet | undefined {

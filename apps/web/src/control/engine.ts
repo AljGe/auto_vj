@@ -20,6 +20,7 @@ import type { ChannelMessage, OutputSettings } from './bus';
 import { MidiPorts } from './midi';
 import { PerfWatch } from './perfWatch';
 import { ScenePreviews } from './scenePreviews';
+import { loadShowroomVideos } from './showroomVideos';
 import { loadPersisted, loadStings, paramKey, savePersisted, storedStings, withSavedParams } from './settings';
 import type { SceneParamValues } from './settings';
 import { EngineStore, MODEL_FILES } from './store';
@@ -195,6 +196,7 @@ export class ControlEngine {
     this.previewRenderer = new Renderer(canvas, { maxImageBytes: 64 * 1024 * 1024, maxImageDim: 1024 });
     this.previewRenderer.resize(480, 270, window.devicePixelRatio || 1);
     this.previewRenderer.prepare(this.store.get().scenes);
+    void loadShowroomVideos(this.previewRenderer);
     if (overlay) {
       this.previewLayer?.destroy();
       this.previewLayer = new StingLayer(overlay);

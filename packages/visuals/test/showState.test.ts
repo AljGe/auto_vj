@@ -1,5 +1,14 @@
 import { describe, expect, it } from 'vitest';
-import { ShowState, stateName, type SceneSpec, type StingEvent } from '../src/engine/showState';
+import {
+  ShowState,
+  createShowroomPlayhead,
+  showroomPlayback,
+  showroomPlaybackRate,
+  stateName,
+  stepShowroomPlayhead,
+  type SceneSpec,
+  type StingEvent,
+} from '../src/engine/showState';
 import { detectParams } from '../src/importShaders';
 
 const SCENES: SceneSpec[] = [
@@ -620,5 +629,97 @@ describe('ShowState', () => {
     expect(after).toBeGreaterThan(0.6 * f.whiteout);
     let t = 18.01;
     while (r.frame((t += 0.02)).whiteout > 0.05) expect(t).toBeLessThan(19.5);
+  });
+
+  it('speed-ramps showroom playback: slows down in calm sections and surges to 1.8x+ on drops and kicks', () => {
+    expect(showroomPlaybackRate({ sinceDrop: 10, kickPulse: 0, energy: 0, tension: 0 })).toBeCloseTo(0.4, 5);
+    expect(showroomPlaybackRate({ sinceDrop: 10, kickPulse: 0, energy: 0, tension: 0, state: 0 })).toBeCloseTo(0.25, 5);
+    expect(showroomPlaybackRate({ sinceDrop: 0.05, kickPulse: 0, energy: 0.5, tension: 0 })).toBeCloseTo(1.8, 5);
+    expect(showroomPlaybackRate({ sinceDrop: 0.19, kickPulse: 0, energy: 0.5, tension: 0 })).toBeCloseTo(1.8, 5);
+    expect(showroomPlaybackRate({ sinceDrop: 0.5, kickPulse: 0, energy: 0.5, tension: 0 })).toBeLessThan(0.55);
+    expect(showroomPlaybackRate({ sinceDrop: 10, kickPulse: 1, energy: 1, tension: 0 })).toBeCloseTo(1.8, 5);
+    expect(showroomPlaybackRate({ sinceDrop: 0.05, kickPulse: 0, energy: 1, tension: 0, state: 3 })).toBeCloseTo(2.05, 5);
+  });
+
+  it('triggers beat slow-downs, speed-ups, and musical reverse play via showroomPlayback', () => {
+    const base = { sinceDrop: 10, kickPulse: 0, energy: 0.7, tension: 0.2, snare: 0 };
+    // Smooth fast -> slow -> fast -> slow wave across beatTime.
+    const fast0 = showroomPlayback({ ...base, beatTime: 0.0 }, 0.8, 0);
+    const slow1 = showroomPlayback({ ...base, beatTime: 1.0 }, 0.8, 0);
+    const fast2 = showroomPlayback({ ...base, beatTime: 2.0 }, 0.8, 0);
+    const slow3 = showroomPlayback({ ...base, beatTime: 3.0 }, 0.8, 0);
+    expect(fast0.rate).toBeGreaterThan(2.4);
+    expect(slow1.rate).toBeLessThan(0.22);
+    expect(fast2.rate).toBeGreaterThan(2.4);
+    expect(slow3.rate).toBeLessThan(0.22);
+    // Reverse=0 stays strictly forward; Reverse=0.55 reverses on phrase turnarounds, snares, and cooldowns, never on the drop.
+    expect(showroomPlayback({ ...base, state: 4 }, 0.75, 0).reverse).toBe(false);
+    expect(showroomPlayback({ ...base, state: 4 }, 0.75, 0.55).rate).toBeLessThan(0);
+    expect(showroomPlayback({ ...base, bar: 3, barPhase: 0.6 }, 0.75, 0.55).rate).toBeLessThan(0);
+    expect(showroomPlayback({ ...base, snare: 0.8 }, 0.75, 0.55).rate).toBeLessThan(0);
+    expect(showroomPlayback({ ...base, sinceDrop: 0.08, state: 3 }, 0.75, 0.95).rate).toBeGreaterThan(1.5);
+  });
+
+  it('executes the 4-stage reveal cycle: whole-video sweep, reverse onto half, slow motion, and fast return to start', () => {
+    const duration = 20;
+    const barSec = 2.0; // 120 BPM (period 0.5, meter 4)
+    const dt = 1 / 60;
+    const ph = createShowroomPlayhead(0.4);
+
+    const stepAtBarPos = (barPos: number, sinceDrop = 5) => {
+      const bar = Math.floor(barPos);
+      const barPhase = barPos - bar;
+      const now = barPos * barSec;
+      stepShowroomPlayhead(
+        ph,
+        dt,
+        duration,
+        { now, sinceDrop, kickPulse: 0, energy: 0.75, tension: 0.2, snare: 0, bar, barPhase, beatTime: now / 0.5, period: 0.5, meter: 4 },
+        0.8,
+        0.55,
+      );
+    };
+
+    // Stage 0 (0.00..0.72 bars, frames 0..86 at 60fps/120BPM): fast whole-video forward sweep toward ~0.96*duration.
+    for (let s = 1; s <= 45; s++) stepAtBarPos(s / 120, s < 6 ? 0.05 : 5);
+    expect(ph.landmark).toBe(0);
+    expect(ph.rate).toBeGreaterThan(8.0);
+    for (let s = 46; s <= 88; s++) stepAtBarPos(s / 120);
+    // Stage 1 (0.75..1.65 bars, frames 90..198): fast reverse onto half (0.52*duration = 10.4s).
+    for (let i = 89; i <= 150; i++) stepAtBarPos(i / 120);
+    expect(ph.landmark).toBe(1);
+    expect(ph.moveDir).toBe(-1);
+    expect(ph.rate).toBeLessThan(-3.5);
+
+    // Finish Stage 1 -> enter Stage 2 (1.65..3.25 bars, frames 198..390): ultra-slow motion hold near half (10.4s).
+    for (let i = 151; i <= 260; i++) stepAtBarPos(i / 120);
+    expect(ph.landmark).toBe(2);
+    expect(Math.abs(ph.time - 0.52 * duration)).toBeLessThan(1.0);
+    expect(ph.rate).toBeGreaterThan(0.05);
+    expect(ph.rate).toBeLessThan(0.25);
+
+    // Stage 3 (3.25..4.00 bars, frames 390..480): fast seamless sweep back to start (~0.02*duration = 0.4s).
+    for (let i = 261; i <= 425; i++) stepAtBarPos(i / 120);
+    expect(ph.landmark).toBe(3);
+    expect(ph.moveDir).toBe(-1);
+    expect(ph.rate).toBeLessThan(-5.0);
+    for (let i = 426; i <= 478; i++) stepAtBarPos(i / 120);
+    expect(ph.time < 1.5).toBe(true);
+
+    // Reverse disabled stays non-negative throughout the entire 4-bar cycle.
+    const fwd = createShowroomPlayhead(0.25);
+    for (let i = 0; i < 480; i++) {
+      const barPos = i / 120;
+      const bar = Math.floor(barPos);
+      stepShowroomPlayhead(
+        fwd,
+        dt,
+        duration,
+        { now: i / 60, sinceDrop: 5, kickPulse: 0, energy: 0.75, tension: 0.2, bar, barPhase: barPos - bar, period: 0.5, meter: 4 },
+        0.8,
+        0,
+      );
+      expect(fwd.rate).toBeGreaterThanOrEqual(0);
+    }
   });
 });

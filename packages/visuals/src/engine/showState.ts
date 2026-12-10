@@ -17,6 +17,14 @@ export interface SceneParam {
   index?: number;
 }
 
+export interface SceneVideo {
+  url: string;
+  /** Base slow-mo playback rate (default 0.4). */
+  slowRate?: number;
+  /** Peak burst playback rate on drops/kicks (default 1.8). */
+  burstRate?: number;
+}
+
 export interface SceneSpec {
   id: string;
   name: string;
@@ -33,6 +41,11 @@ export interface SceneSpec {
    * row. Black until loaded; iChannelResolution[n] is the image size once it is.
    */
   images?: SceneImage[];
+  /**
+   * Optional looping video clips bound to iChannel1..3 ahead of `images`,
+   * speed-ramped with drops and kicks (`0.4x` slow-mo to `1.8x` burst).
+   */
+  videos?: SceneVideo[];
 }
 
 /**
@@ -825,4 +838,245 @@ export class ShowState {
 /** State name for a numeric uState, for HUD/debug use. */
 export function stateName(state: number): DirectorState {
   return DIRECTOR_STATES[state] ?? 'GROOVE';
+}
+
+export interface ShowroomPlayback {
+  /** Signed playback rate: positive = forward, negative = reverse via GPU frame ring. */
+  rate: number;
+  /** Target direction before ring-buffer bounds clamping. */
+  reverse: boolean;
+}
+
+/**
+ * Beat-reactive fast-to-slow / slow-to-fast speed ramps and musical reverse play:
+ * - Oscillates smoothly (`fast -> slow -> fast -> slow`) locked to `beatTime`
+ *   (fast on even beats / downbeats / drops, ultra-slow-mo on odd beats /
+ *   pockets / breakdowns).
+ * - Surges to `burstRate` (`1.8x..2.2x`) for ~200 ms on bass drops and sharp
+ *   kick/snare transients.
+ * - Reverses musically (`rate < 0`) based on `reverseAmt` (`0` = forward only,
+ *   `0.55` = phrase turnarounds / backbeat pulls / cooldowns, `1.0` = reverse-dominant).
+ */
+export function showroomPlayback(
+  f: Pick<FrameState, 'sinceDrop' | 'kickPulse' | 'energy' | 'tension'> &
+    Partial<Pick<FrameState, 'snare' | 'state' | 'beatPhase' | 'barPhase' | 'bar' | 'beatTime'>>,
+  rampAmt = 0.75,
+  reverseAmt = 0,
+  slowRate = 0.4,
+  burstRate = 1.8,
+): ShowroomPlayback {
+  const energy = Math.max(0, Math.min(1, f.energy));
+  const tension = Math.max(0, Math.min(1, f.tension));
+  const snare = Math.max(0, f.snare ?? 0);
+  const rampScale = Math.max(0, Math.min(1, rampAmt));
+
+  const dropSurge =
+    f.sinceDrop >= 0 && f.sinceDrop < 4
+      ? f.sinceDrop < 0.2
+        ? 1
+        : Math.exp(-(f.sinceDrop - 0.2) * 10)
+      : 0;
+
+  // Smooth fast -> slow -> fast -> slow wave over each 2-beat half-bar when beatTime is present.
+  let speedWave = 0;
+  if (f.beatTime !== undefined) {
+    const raw = 0.5 + 0.5 * Math.cos(f.beatTime * Math.PI);
+    const smooth = raw * raw * (3 - 2 * raw);
+    // Sharper peak & wider ultra-slow trough so fast bursts pop harder against deep slow-mo.
+    speedWave = Math.pow(smooth, 2.2);
+  } else if (f.beatPhase !== undefined) {
+    speedWave = Math.exp(-f.beatPhase * 5.5);
+  }
+  const beatHit = speedWave * (0.55 + 0.45 * energy);
+  const kickRamp = Math.pow(Math.max(0, f.kickPulse), 2.2) * (0.35 + 0.65 * energy);
+  const snareRamp = Math.pow(snare, 2.0) * 0.45 * energy;
+  const waveBoost = Math.min(1, Math.max(kickRamp, snareRamp, beatHit));
+  const boost = Math.min(1, Math.max(dropSurge, waveBoost * (0.35 + 0.65 * rampScale)));
+
+  const hasBeatClock = f.beatTime !== undefined;
+  const calmSlow =
+    (f.state === 0 || f.state === 4) && energy < 0.35
+      ? hasBeatClock
+        ? Math.max(0.08, slowRate * 0.25)
+        : Math.max(0.25, slowRate * (0.625 + 0.375 * (energy / 0.35)))
+      : hasBeatClock
+        ? Math.max(0.08, slowRate * (1 - 0.8 * rampScale))
+        : slowRate;
+  const base = hasBeatClock
+    ? calmSlow + 0.08 * tension
+    : calmSlow + 0.25 * tension + (f.state !== undefined ? 0.2 * energy : 0);
+  const beatBurst = hasBeatClock ? Math.max(burstRate, 2.8 + 0.8 * rampScale) : burstRate;
+  const peakBoost = f.state === 3 || f.state === 5 ? beatBurst + (hasBeatClock ? 0.5 : 0.25) * energy : beatBurst;
+  const mag = Math.min(4.2, Math.max(0.08, base + (peakBoost - base) * boost));
+
+  // Musical reverse triggers: never reverse on the drop impact itself.
+  const onDrop = f.sinceDrop >= 0 && f.sinceDrop < 0.35;
+  let reverse = false;
+  if (!onDrop && reverseAmt > 0.05) {
+    if (reverseAmt >= 0.85) {
+      reverse = true;
+    } else {
+      const bar = f.bar ?? 0;
+      const barPhase = f.barPhase ?? 0;
+      const beatPhase = f.beatPhase ?? 0;
+      const inCooldown = f.state === 4 && reverseAmt >= 0.25;
+      const phraseTurn = (bar & 3) === 3 && barPhase >= 0.5 && reverseAmt >= 0.35;
+      const backbeatScratch = (bar & 1) === 1 && barPhase >= 0.5 && reverseAmt >= 0.5;
+      const offbeatPull = beatPhase >= 0.52 && reverseAmt >= 0.68;
+      const snarePull = snare > 0.6 && reverseAmt >= 0.45;
+      reverse = inCooldown || phraseTurn || backbeatScratch || offbeatPull || snarePull;
+    }
+  }
+  return { rate: reverse ? -mag : mag, reverse };
+}
+
+export function showroomPlaybackRate(
+  f: Pick<FrameState, 'sinceDrop' | 'kickPulse' | 'energy' | 'tension'> &
+    Partial<Pick<FrameState, 'snare' | 'state'>>,
+  slowRate = 0.4,
+  burstRate = 1.8,
+): number {
+  return showroomPlayback(f, 1, 0, slowRate, burstRate).rate;
+}
+
+export interface ShowroomPlayheadState {
+  /** Current position in the video (seconds, wrapped 0..duration). */
+  time: number;
+  /** Current signed playback speed (e.g. -14 .. +14). */
+  rate: number;
+  /** Active target time (seconds) during a whip/sweep move, or null while cruising. */
+  targetTime: number | null;
+  /** Signed direction of the current move (+1 forward, -1 reverse). */
+  moveDir: 1 | -1;
+  /** Initialized bar anchor so the 4-bar choreography opens cleanly from stage 0. */
+  lastMoveBar: number;
+  /** Timestamp of the last drop trigger to debounce consecutive resets. */
+  lastTriggerAt: number;
+  /** Current choreography stage: 0 = full sweep, 1 = reverse to half, 2 = slow-mo hold, 3 = fast to start. */
+  landmark: number;
+  /** Bar index anchored to stage 0 (updated on drop). */
+  phraseBarOffset?: number;
+  /** Remaining phase time (seconds) budget for the active sweep stage. */
+  stageEndPhase?: number;
+}
+
+export function createShowroomPlayhead(initialTime = 0): ShowroomPlayheadState {
+  return {
+    time: initialTime,
+    rate: 0.4,
+    targetTime: null,
+    moveDir: 1,
+    lastMoveBar: -1,
+    lastTriggerAt: -10,
+    landmark: -1,
+    phraseBarOffset: 0,
+    stageEndPhase: 0.75,
+  };
+}
+
+function directedDistance(from: number, to: number, duration: number, dir: 1 | -1): number {
+  const f = ((from % duration) + duration) % duration;
+  const t = ((to % duration) + duration) % duration;
+  return dir > 0 ? (t - f + duration) % duration : (f - t + duration) % duration;
+}
+
+/**
+ * Choreographed 4-bar orbital cycle for long reveal footage (`dog-reveal`):
+ *   Stage 0 (0.00..0.75 bars): fast whole-video forward sweep (`~0 -> 0.96*dur`) showing both sides
+ *   Stage 1 (0.75..1.65 bars): fast reverse back onto the half (`0.96 -> 0.52*dur`, dead-center Front View)
+ *   Stage 2 (1.65..3.25 bars): ultra-slow motion hold (`0.08x..0.14x`) on the front view
+ *   Stage 3 (3.25..4.00 bars): fast return to the start (`0.52 -> 0.02*dur`, seamlessly reversing along the arc)
+ */
+export function stepShowroomPlayhead(
+  state: ShowroomPlayheadState,
+  dt: number,
+  duration: number,
+  f: Pick<FrameState, 'now' | 'sinceDrop' | 'kickPulse' | 'energy' | 'tension'> &
+    Partial<Pick<FrameState, 'snare' | 'state' | 'beatPhase' | 'barPhase' | 'bar' | 'beatTime' | 'period' | 'meter'>>,
+  rampAmt = 0.75,
+  reverseAmt = 0.55,
+): ShowroomPlayheadState {
+  if (!(duration > 0.5)) return state;
+  const startTarget = 0.02 * duration;
+  const halfTarget = 0.52 * duration;
+  const endTarget = 0.96 * duration;
+  const ramp = Math.max(0, Math.min(1, rampAmt));
+  const rev = Math.max(0, Math.min(1, reverseAmt));
+  const bar = f.bar ?? 0;
+  const barPhase = Math.max(0, Math.min(0.999, f.barPhase ?? 0));
+  const barSec = Math.max(0.8, Math.min(4.0, (f.period ?? 0.5) * (f.meter ?? 4)));
+  const sinceTrigger = f.now - state.lastTriggerAt;
+
+  if (state.lastMoveBar < 0) {
+    state.lastMoveBar = bar;
+    state.phraseBarOffset = bar;
+  }
+
+  // On a bass drop, immediately restart the 4-stage sweep cycle from the whole-video whip.
+  if (f.sinceDrop >= 0 && f.sinceDrop < 0.16 && sinceTrigger > 2.0 && ramp > 0.15) {
+    state.phraseBarOffset = bar;
+    state.lastTriggerAt = f.now;
+    state.landmark = -1;
+  }
+
+  const offset = state.phraseBarOffset ?? 0;
+  const relBar = (((bar - offset) % 4) + 4) % 4;
+  const phrasePos = relBar + barPhase;
+
+  const desiredStage =
+    phrasePos < 0.75 ? 0 : phrasePos < 1.65 ? 1 : phrasePos < 3.25 ? 2 : 3;
+
+  if (desiredStage !== state.landmark && ramp > 0.15) {
+    state.landmark = desiredStage;
+    if (desiredStage === 0) {
+      state.targetTime = endTarget;
+      state.moveDir = 1;
+      state.stageEndPhase = 0.72;
+    } else if (desiredStage === 1) {
+      state.targetTime = halfTarget;
+      state.moveDir = rev > 0.15 ? -1 : 1;
+      state.stageEndPhase = 1.6;
+    } else if (desiredStage === 2) {
+      state.targetTime = null;
+      state.moveDir = 1;
+      state.stageEndPhase = 3.25;
+    } else {
+      state.targetTime = startTarget;
+      state.moveDir = rev > 0.15 ? -1 : 1;
+      state.stageEndPhase = 3.96;
+    }
+  }
+
+  let desiredRate: number;
+  if (state.targetTime !== null) {
+    const dist = directedDistance(state.time, state.targetTime, duration, state.moveDir);
+    if (dist <= 0.14) {
+      state.targetTime = null;
+      desiredRate = 0.09 + 0.04 * Math.max(0, Math.min(1, f.energy));
+    } else {
+      const endPhase = state.stageEndPhase ?? 4.0;
+      const remBars = Math.max(0.12, endPhase - phrasePos);
+      const remSec = remBars * barSec;
+      const maxSpeed = Math.max(16.0, duration * 1.2) * (0.45 + 0.55 * ramp);
+      const paceSpeed = (dist / remSec) * (1.38 + 0.22 * Math.max(0, Math.min(1, f.energy)));
+      const targetSpeed = Math.min(maxSpeed, Math.max(2.6 + 2.2 * ramp, paceSpeed));
+      const brake = Math.min(1, dist / Math.max(0.8, targetSpeed * 0.16));
+      const eased = brake * brake * (3 - 2 * brake);
+      const speed = 0.1 + (targetSpeed - 0.1) * eased;
+      desiredRate = state.moveDir * speed;
+    }
+  } else if (ramp > 0.15) {
+    // Stage 2 ultra-slow motion hold (with tiny subtle breath on kicks).
+    const kickLift = Math.pow(Math.max(0, f.kickPulse), 2.0) * 0.08 * ramp;
+    desiredRate = 0.08 + 0.04 * Math.max(0, Math.min(1, f.energy)) + kickLift;
+  } else {
+    desiredRate = showroomPlayback(f, ramp, rev).rate;
+  }
+
+  const tau = state.targetTime !== null ? 0.025 : 0.07;
+  state.rate = dt > 0 ? state.rate + (desiredRate - state.rate) * (1 - Math.exp(-dt / tau)) : desiredRate;
+  if (rev <= 0.05 && state.rate < 0) state.rate = Math.abs(state.rate);
+  const stepDt = Math.min(0.1, Math.max(0, dt));
+  state.time = (((state.time + state.rate * stepDt) % duration) + duration) % duration;
+  return state;
 }
