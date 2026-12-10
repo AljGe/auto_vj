@@ -20,6 +20,7 @@
 
 import { ChannelBus } from '../control/bus';
 import type { ChannelMessage, OutputSettings } from '../control/bus';
+import { loadShowroomVideos } from '../control/showroomVideos';
 import { paletteDelta, RenderScaleController, Renderer, ShowState } from '@autovj/visuals';
 import type { SceneSpec } from '@autovj/visuals';
 import type { Palette } from '@autovj/core';
@@ -78,6 +79,7 @@ const startedAt = performance.now();
 
 const state = new ShowState(() => (performance.now() + offsetMs + presentLeadMs) / 1000);
 const renderer = new Renderer(canvas);
+void loadShowroomVideos(renderer);
 const scaler = new RenderScaleController();
 const stings = new StingLayer(overlay);
 state.onSting((event) => stings.onEvent(event));

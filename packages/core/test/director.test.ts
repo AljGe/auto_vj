@@ -1451,7 +1451,7 @@ describe('transition kits', () => {
   });
 
   it('never draws an effect outside its kit through a long run of a pinned set', () => {
-    for (const set of ['inner-landscape', 'extinct', 'bloom', 'fossil-record', 'warehouse', 'light-lab']) {
+    for (const set of ['inner-landscape', 'extinct', 'bloom', 'fossil-record', 'warehouse', 'light-lab', 'dog-showroom']) {
       const rig = new Rig({
         scenes: [1, 2, 3].map((n): CatalogScene => ({
           id: `${set}-${n}`,

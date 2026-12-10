@@ -4,6 +4,7 @@ import { EXTRA_SCENES } from './extra';
 import { FOSSIL_SCENES } from './fossil';
 import { INNER_SCENES } from './inner';
 import { COMMON, param } from './lib';
+import { SHOWROOM_SCENES } from './showroom';
 import { STYLE_SCENES } from './styles';
 
 /** Domain-warped gradient-noise clouds with a star layer. Params: scale, drift. */
@@ -704,4 +705,5 @@ export const BUILT_IN_SCENES: SceneSpec[] = [
   ...BLOOM_SCENES,
   ...FOSSIL_SCENES,
   ...INNER_SCENES,
+  ...SHOWROOM_SCENES,
 ];
