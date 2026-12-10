@@ -34,7 +34,7 @@ export const STYLE_SETS: readonly StyleSet[] = [
   {
     id: 'inner-landscape',
     name: 'Inner Landscape',
-    blurb: 'Portals, light beings and burning forests; biospiritual, photographic',
+    blurb: 'Sky and water portals, celestial veils, light beings, burning ridges and flooded groves; biospiritual, photographic',
     palette: [
       [0.05, 0.07, 0.2],
       [0.12, 0.42, 0.46],
@@ -60,7 +60,7 @@ export const STYLE_SETS: readonly StyleSet[] = [
   {
     id: 'bloom',
     name: 'Bloom',
-    blurb: 'Iridescent bloom, a flower chain and glowing rings in a dark studio',
+    blurb: 'Iridescent flowers, morphing 3D petals, floating gardens, floral vortices, prism blooms and flower chains',
     palette: [
       [0.03, 0.42, 0.95],
       [0.18, 0.85, 0.88],

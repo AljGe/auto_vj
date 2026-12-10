@@ -313,7 +313,20 @@ function cutBoost(fx: string, p: number, cutT: number, i: number, nowMs: number)
     case 'newspaper':
     case 'crt-off':
     case 'meteor':
+    case 'petal-cascade':
+    case 'lotus-fold':
+    case 'mist-part':
+    case 'ash-drift':
       return Math.exp(-Math.abs(p - cutT) * 18) * (1 - cutT);
+    case 'petal-unfurl':
+    case 'corolla-iris':
+    case 'pollen-pulse':
+    case 'kaleido-bloom':
+    case 'pentimento':
+    case 'portal-veil':
+    case 'light-veil':
+    case 'solarize':
+      return Math.exp(-Math.abs(Math.abs(p - 0.5) * 2 - cutT) * 14) * (1 - cutT);
     case 'glitch':
     case 'jelly':
     case 'whip':

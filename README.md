@@ -293,8 +293,11 @@ dithers it, so HDR highlights roll off instead of clipping.
 Every crossfade runs through a transition effect: modern VJ ones (dissolve, luma fade,
 film burn, ripple, swirl, kaleidoscope, glitch, whip pan, zoom punch, slices, pixelate,
 iris, light wipe), classic slideware ones (cube, flip, doors, page curl, crumpled
-paper, shatter, blinds, checkerboard), **Extinct Futures** wipes (Aero water wipe,
-Vectorhearts ink, Alegria arm) and extinct novelty ones, the **Donk** family (star wipe,
+paper, shatter, blinds, checkerboard), **Inner Landscape** pentimento & portal transitions
+(pentimento, portal veil, divine shaft, mist parting, spectral halo, ember & ash),
+**Extinct Futures** wipes (Aero water wipe, Vectorhearts ink, Alegria arm), **Bloom** rhythmic
+botanical transitions (petal unfurl, corolla iris, petal cascade, kaleido bloom, pollen pulse,
+lotus fold — all synced to the cut's beat span `uSpan`) and extinct novelty ones, the **Donk** family (star wipe,
 heart wipe, newspaper spin, tube off, dial-up, goo, meteor, hypno spiral, jelly, Rex
 chomp: a T-rex behind the screen bites through the glass on the beats, cracking it and
 knocking shards out, then drags the rest away; egg hatch: the screen cracks like an
@@ -306,8 +309,9 @@ every set; luma fade and film burn in Inner Landscape; ripple and swirl in Inner
 Landscape, Bloom and Light Lab; kaleidoscope in Extinct Futures, Bloom, Warehouse and
 Light Lab; zoom punch in Extinct Futures, Bloom and Warehouse; glitch, whip pan, slices,
 pixelate and shatter in Extinct Futures and Warehouse; cube, flip, doors and blinds in
-Extinct Futures; page curl, crumpled paper and checkerboard in Fossil Record; the Extinct
-Futures wipes in Extinct Futures; the Donk family in Fossil Record. The four gags always
+Extinct Futures; page curl, crumpled paper and checkerboard in Fossil Record; the Inner
+Landscape family in Inner Landscape; the Extinct Futures wipes in Extinct Futures; the Bloom
+family in Bloom; the Donk family in Fossil Record. The four gags always
 run at least a bar (`minBeats` in the transition registry), on phrase cuts and from the
 Fire length alike. A set whose whole kit of a pace is switched off falls back to every
 effect of that pace, so unticking all the non-Donk punch effects still lets Donk run
@@ -338,10 +342,11 @@ each declared `uParamN` becomes a slider bound to exactly that element. A scene 
 shader fails to compile in the preview or the output window is flagged **shader failed**
 in the list instead of silently rendering black.
 
-Twenty-six built-in scenes cover ambient drift, grooves, builds, drops and peaks, from 2D
+Thirty built-in scenes cover ambient drift, grooves, builds, drops and peaks, from 2D
 feedback and flow fields to raymarched tunnels, column fields and mirror surfaces, plus
-ten style pieces (`mercury`, `hyperbloom`, `superbloom`, `bloom-3d`, `bloom-chain`,
-`acid-wave`, `y2k`, `aero`, `vectorhearts`, `pixel-plaza`) and three night landscapes
+six Extinct Futures pieces (`mercury`, `acid-wave`, `y2k`, `aero`, `vectorhearts`,
+`pixel-plaza`), eight Bloom pieces (`hyperbloom`, `superbloom`, `bloom-3d`, `petal-morph`,
+`petal-garden`, `bloom-vortex`, `bloom-prism`, `bloom-chain`) and three night landscapes
 (`portal`, `lumen-stag`, `omen`). Feedback scenes read their own previous frame through
 `iChannel0`. Slider values persist per scene; a slider that was renamed or moved by an
 update starts from its new default.
@@ -354,9 +359,9 @@ from the current set and pulls the palette towards the set's own colours.
 
 | Set | Scenes | Look |
 |---|---|---|
-| Inner Landscape | `portal`, `lumen-stag`, `omen`, `deep`, and the depthscapes `forest-moon`, `rainbow-stag`, `barren`, `megalodon`, `fallen-rex`, `suburb-portal`, `ridge-omen` | biospiritual night photography: a radiant opening in the clouds over a suburban treeline, a stag made of light, a forest fire under meteors; still photographs turned into slow 2.5D shots (in `forest-moon` a stag of light now and then crosses the clearing) |
+| Inner Landscape | `portal`, `lumen-stag`, `omen`, `deep`, and the depthscapes `forest-moon`, `rainbow-stag`, `barren`, `megalodon`, `fallen-rex`, `suburb-portal`, `ridge-omen`, `lake-portal`, `meadow-veil`, `ashen-grove`, `road-apparition` | biospiritual night photography: sky and water portals, parting celestial veils, light beings, burning ridges and flooded dead groves; still photographs turned into slow 2.5D shots with depth-edge backlight halation and pentimento shimmer (in `forest-moon` a stag of light now and then crosses the clearing) |
 | Extinct Futures | `aero`, `vectorhearts`, `pixel-plaza`, `y2k`, `mercury`, `plasma`, `acid-wave`, `horizon`, `optik` | Frutiger Aero (with caustic water and 2007-style equalizer bars), Vectorhearts / Metro Grunge silhouette dancer, Pixel Plaza (2000s Flash isometric club/icy plaza with BPM-dancing pixel avatars and melody speech bubbles), Y2K chrome, mercury, acid house, outrun, op-art |
-| Bloom | `hyperbloom`, `superbloom`, `bloom-3d`, `bloom-chain`, `riser-rings` | iridescent bloom, rounded 3D flowers with hypnotic gradients, one chain of interlocking oval links draped across a dark studio in flowing palette colour, glowing rings; blue, aqua and green with a pink accent |
+| Bloom | `hyperbloom`, `superbloom`, `bloom-3d`, `petal-morph`, `petal-garden`, `bloom-vortex`, `bloom-prism`, `bloom-chain`, `riser-rings` | iridescent flowers, multi-species morphing 3D petals (`bloom-3d` and `petal-morph`), an infinite floating 3D flower canopy (`petal-garden`), a spiraling floral drop tunnel (`bloom-vortex`), refractive glass-petal prism blooms (`bloom-prism`), a draped oval chain and glowing rings; blue, aqua and green with a pink accent |
 | Fossil Record | `meteor-season`, `memphis`, `homepage`, `glass-rex` | dinosaurs under a meteor shower, Memphis confetti, a Web 1.0 page with a beat hit counter, a box-art T-rex headbanging into the screen glass on every beat |
 | Light Lab | `nebula`, `kaleido-feedback`, `ink-flow`, `ridgeline`, `burst-particles` | abstract; director palette untouched. Every scene in it ships switched off |
 | Warehouse | `tunnel`, `laser-fans`, `fracture`, `blocks`, `riser-rings` | club geometry in red, amber and UV |
@@ -407,21 +412,43 @@ wires keep their soft edges and move with their own depth; pass `matte: true` to
 camera magnifies the picture up to about 2x.
 A camera move uncovers what the photo never saw behind its near edges. The **background
 plate** (`<id>-plate.jpg`, its depth in the depth PNG's blue channel) has those strips
-painted in by LaMa (big-lama, Apache-2.0), and the shader shows it, on its own parallax,
+painted in by LaMa (big-lama, Apache-2.0) or Flux Fill, and the shader shows it, on its own parallax,
 wherever the photo would smear across an uncovered gap; where even the plate runs out
-it shows a soft blur of it. At rest the photo is untouched. `plate.py` fetches CUDA
+it shows a soft blur of it. At rest the photo is untouched. `plate.py` also accepts
+`--plate-depth DEPTH16` (`--depth-only` to keep an existing plate) to align a real Depth Pro 2
+depth map of the plate onto the photo's depth scale, preventing sky depth from leaking behind
+middle-layer trees; all eleven built-in depthscapes are prepared at 2752x1536 with Depth Pro 2
+photo and plate depth maps. `plate.py` fetches CUDA
 PyTorch (about 2.5 GB, once) and the LaMa weights (about 200 MB, once, into the torch hub
 cache); it runs on an NVIDIA GPU when there is one (about 13 s a scene, mostly the mask)
 and falls back to the CPU (about 30-45 s). A scene without a plate renders as before. Scene `images` load into `iChannel1..3`; they are black until
 loaded.
 
 LaMa fills a large hole with a blurry continuation of the foreground, which reads as a
-ghost of the displaced edge. For a foreground too large for that (`suburb`, `ridge`,
-`barren`, `fallen-rex`) the plate is instead a clean background generated by Flux Fill
-(`flux1-fill-dev`, run through the local ComfyUI stack at `~/comfy`): the model
-regenerates the scene without the foreground, and the shader samples it the same way.
-The hole mask is the same one `plate.py` computes; the prompt describes the scene
-without the foreground. The plate's depth still comes from `plate.py`'s far-side fill.
+ghost of the displaced edge. Where that shows, the plate is painted with Flux Fill instead
+(every depthscape carries one): `uv run tools/landscapes/fill.py ID "PROMPT"`
+(`flux1-fill-dev` through the local ComfyUI stack at `~/comfy`; about 100 s an image on an
+RTX 3080), and the shader samples it the same way. The hole is the one `plate.py` computes
+unless `--mask` gives another; the prompt describes the scene without what the hole covers.
+Fill follows whatever is left around the hole, so mask all of what should go: the stag's
+purple aura, the beam's haze, the reflections of the trunks. A hole shaped like an object
+gets that object painted back, so trunks that stand against the sky are removed by keeping
+the sky and repainting everything below the ridge line instead. After a new plate, take its
+depth with Depth Pro 2 and `plate.py ID --plate-depth DEPTH16 --depth-only`. `--near T`
+masks everything nearer than T as well, for an object too wide for the hole to peel
+whole. `--keep-size` repaints a photo at its own size (`--photo`), for taking a beam's
+haze out of `<id>-clean.jpg`; `beams.py ID R,G,B --light-only` then writes `beams.jpg`,
+the photo minus the clean photo, again.
+
+An image-editing model removes the foreground and keeps the rest of the photo in place, so its
+plate meets the photo at every silhouette: `edit.py ID "PROMPT" OUT.png` sends the photo to
+OpenRouter (`OPENROUTER_API_KEY`; the photo leaves the machine, about $0.06 an edit), `fill.py
+ID "" --fill OUT.png` composes it, and `plate.py ID --registered` takes the plate's depth from
+the photo's, filling the far side only where the edit removed something. Check that the model
+kept the framing: Nano Banana 3 did for `ashen-grove`, the MAI-Image-2.7 models did not.
+For an older plate whose depth calls dark treeline crowns sky (they render pale),
+`plate.py ID --lift` gives them the land's depth; skip it where the sky is as dark as the
+land (`ridge`).
 
 **Style** in the Show card: **Duality** (the default) swings between the two sides of
 the Extinct show with the music. Breakdowns and cooldowns are the **dark side** (Inner
@@ -504,9 +531,9 @@ the event, so they follow tempo changes and land on the beat; with no tempo a be
 (**tint** recolours the whole mark). Several stings on one trigger take turns; at most
 three play at once.
 
-Six mantra stings (`Mantra: inner landscape`, `nothing disappears`, `ash`, `door`, `held`,
-`sky`) breathe a lowercase line in a slowly tracking serif in the lower third on
-breakdowns, dark side only.
+Ten mantra stings (`Mantra: inner landscape`, `nothing disappears`, `ash`, `door`, `held`,
+`sky`, `pentimento`, `sanctuary`, `veil`, `forever`) breathe a lowercase line in a slowly
+tracking serif in the lower third on breakdowns, dark side only.
 
 Built-in stings carry a revision. When a built-in is redesigned its revision goes up, and
 a browser's saved settings for an older revision are dropped except its on/off state

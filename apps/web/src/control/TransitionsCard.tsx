@@ -12,9 +12,19 @@ const FAMILIES: { name: string; hint: string; list: TransitionDef[] }[] = [
   { name: 'Modern', hint: 'Auto-picked in the sets listed on each chip', list: TRANSITIONS.filter((t) => t.family === 'modern') },
   { name: 'Classic', hint: 'Auto-picked in the sets listed on each chip', list: TRANSITIONS.filter((t) => t.family === 'classic') },
   {
+    name: 'Inner Landscape',
+    hint: 'Auto-picked in Inner Landscape; click to fire anywhere',
+    list: TRANSITIONS.filter((t) => t.family === 'inner'),
+  },
+  {
     name: 'Extinct Futures',
     hint: 'Auto-picked in Extinct Futures; click to fire anywhere',
     list: TRANSITIONS.filter((t) => t.family === 'extinct'),
+  },
+  {
+    name: 'Bloom',
+    hint: 'Auto-picked in Bloom; click to fire anywhere',
+    list: TRANSITIONS.filter((t) => t.family === 'bloom'),
   },
   {
     name: 'Donk',

@@ -51,6 +51,10 @@ uniform sampler2D iChannel0;
 uniform sampler2D iChannel1;
 uniform sampler2D iChannel2;
 uniform sampler2D iChannel3;
+uniform sampler2D uDepthHiZ;
+uniform sampler2D uPrepass;
+uniform sampler2D uNoise;
+uniform vec2 uDepthHiZRes;
 uniform vec3 iChannelResolution[4];
 uniform float iChannelTime[4];
 uniform float uPhase;
@@ -108,6 +112,10 @@ export const SCENE_UNIFORMS = [
   'iChannel1',
   'iChannel2',
   'iChannel3',
+  'uDepthHiZ',
+  'uPrepass',
+  'uNoise',
+  'uDepthHiZRes',
   'iChannelResolution',
   'iChannelTime',
   'uPhase',

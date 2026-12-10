@@ -1349,6 +1349,64 @@ describe('retraction, dissolve opt-out, and Donk scoping', () => {
     const innerFx = ofKind(inner.cues, 'cut').map((c) => c.fx).filter((x): x is string => Boolean(x));
     for (const fx of innerFx) expect(extinctFxSet.has(fx)).toBe(false);
   });
+
+  it('scopes Bloom transitions to the bloom set, not Extinct Futures, Fossil Record or dark side', () => {
+    const bloomFxSet = new Set(TRANSITIONS.filter((t) => t.family === 'bloom').map((t) => t.id));
+    expect(bloomFxSet).toEqual(new Set(['petal-unfurl', 'corolla-iris', 'petal-cascade', 'kaleido-bloom', 'pollen-pulse', 'lotus-fold']));
+
+    const bloom = new Rig({
+      scenes: [
+        { id: 'b1', tags: ['GROOVE'], styles: ['bloom'] },
+        { id: 'b2', tags: ['GROOVE'], styles: ['bloom'] },
+      ],
+      settings: { styleSet: 'bloom', cutRate: 2 },
+    });
+    bloom.bars(120);
+    const bloomFx = ofKind(bloom.cues, 'cut').map((c) => c.fx).filter((x): x is string => Boolean(x));
+    expect(bloomFx.some((fx) => bloomFxSet.has(fx))).toBe(true);
+
+    for (const styleSet of ['extinct', 'fossil-record', 'inner-landscape'] as const) {
+      const other = new Rig({
+        scenes: [
+          { id: 'o1', tags: ['GROOVE', 'AMBIENT'], styles: [styleSet] },
+          { id: 'o2', tags: ['GROOVE', 'AMBIENT'], styles: [styleSet] },
+        ],
+        settings: { styleSet, cutRate: 2 },
+      });
+      other.bars(80, styleSet === 'inner-landscape' ? QUIET : undefined);
+      const otherFx = ofKind(other.cues, 'cut').map((c) => c.fx).filter((x): x is string => Boolean(x));
+      for (const fx of otherFx) expect(bloomFxSet.has(fx)).toBe(false);
+    }
+  });
+
+  it('scopes Inner Landscape transitions to inner-landscape, not light-side sets', () => {
+    const innerFxSet = new Set(TRANSITIONS.filter((t) => t.family === 'inner').map((t) => t.id));
+    expect(innerFxSet).toEqual(new Set(['pentimento', 'portal-veil', 'light-veil', 'mist-part', 'solarize', 'ash-drift']));
+
+    const inner = new Rig({
+      scenes: [
+        { id: 'i1', tags: ['AMBIENT', 'GROOVE'], styles: ['inner-landscape'] },
+        { id: 'i2', tags: ['AMBIENT', 'GROOVE'], styles: ['inner-landscape'] },
+      ],
+      settings: { styleSet: 'inner-landscape', cutRate: 2 },
+    });
+    inner.bars(120, QUIET);
+    const innerFx = ofKind(inner.cues, 'cut').map((c) => c.fx).filter((x): x is string => Boolean(x));
+    expect(innerFx.some((fx) => innerFxSet.has(fx))).toBe(true);
+
+    for (const styleSet of ['extinct', 'bloom', 'fossil-record', 'warehouse'] as const) {
+      const other = new Rig({
+        scenes: [
+          { id: 'o1', tags: ['GROOVE'], styles: [styleSet] },
+          { id: 'o2', tags: ['GROOVE'], styles: [styleSet] },
+        ],
+        settings: { styleSet, cutRate: 2 },
+      });
+      other.bars(80);
+      const otherFx = ofKind(other.cues, 'cut').map((c) => c.fx).filter((x): x is string => Boolean(x));
+      for (const fx of otherFx) expect(innerFxSet.has(fx)).toBe(false);
+    }
+  });
 });
 
 describe('transition kits', () => {
@@ -1357,16 +1415,22 @@ describe('transition kits', () => {
     ids(transitionPool(state, punch, [], world, style));
 
   it('gives each built-in set only its kit', () => {
-    expect(pool('GROOVE', false, 'inner-landscape')).toEqual(['burn', 'dissolve', 'iris', 'luma', 'swirl', 'wipe']);
-    expect(pool('GROOVE', true, 'inner-landscape')).toEqual(['iris', 'wipe']);
+    expect(pool('GROOVE', false, 'inner-landscape')).toEqual([
+      'ash-drift', 'burn', 'dissolve', 'iris', 'light-veil', 'luma', 'mist-part', 'pentimento', 'portal-veil', 'solarize', 'swirl', 'wipe',
+    ]);
+    expect(pool('GROOVE', true, 'inner-landscape')).toEqual(['iris', 'light-veil', 'portal-veil', 'solarize', 'wipe']);
     expect(pool('GROOVE', true, 'extinct')).toEqual([
       'aero-wipe', 'alegria-wipe', 'blinds', 'cube', 'flip', 'glitch', 'ink-bloom', 'iris', 'pixelate', 'shatter', 'slices', 'whip', 'wipe', 'zoom',
     ]);
-    expect(pool('GROOVE', true, 'bloom')).toEqual(['iris', 'wipe', 'zoom']);
+    expect(pool('GROOVE', true, 'bloom')).toEqual([
+      'corolla-iris', 'iris', 'kaleido-bloom', 'petal-cascade', 'petal-unfurl', 'pollen-pulse', 'wipe', 'zoom',
+    ]);
     expect(pool('GROOVE', true, 'fossil-record')).toEqual(['checker', 'chomp', 'claw-tear', 'crt-off', 'egg-hatch', 'heart-wipe', 'iris', 'jelly', 'meteor', 'newspaper', 'star-wipe', 'wipe']);
     expect(pool('GROOVE', true, 'warehouse')).toEqual(['glitch', 'iris', 'pixelate', 'shatter', 'slices', 'whip', 'wipe', 'zoom']);
     expect(pool('AMBIENT', false, 'light-lab')).toEqual(['dissolve', 'kaleido', 'ripple', 'swirl']);
-    expect(pool('GROOVE', false, 'bloom', 'light')).toEqual(['dissolve', 'iris', 'swirl', 'wipe']);
+    expect(pool('GROOVE', false, 'bloom', 'light')).toEqual([
+      'corolla-iris', 'dissolve', 'iris', 'kaleido-bloom', 'lotus-fold', 'petal-cascade', 'petal-unfurl', 'pollen-pulse', 'swirl', 'wipe',
+    ]);
   });
 
   it('gives All, and a set no transition names, the modern and classic families', () => {
@@ -1383,7 +1447,7 @@ describe('transition kits', () => {
     expect(ids(transitionPool('GROOVE', true, nonDonkPunch, undefined, 'extinct'))).toEqual(
       ids(TRANSITIONS.filter((t) => t.family === 'donk' && t.punch)),
     );
-    expect(ids(transitionPool('GROOVE', true, ['iris', 'wipe'], undefined, 'inner-landscape'))).not.toContain('iris');
+    expect(ids(transitionPool('GROOVE', true, ['iris', 'wipe', 'portal-veil', 'light-veil', 'solarize'], undefined, 'inner-landscape'))).not.toContain('iris');
   });
 
   it('never draws an effect outside its kit through a long run of a pinned set', () => {

@@ -621,4 +621,36 @@ describe('ShowState', () => {
     let t = 18.01;
     while (r.frame((t += 0.02)).whiteout > 0.05) expect(t).toBeLessThan(19.5);
   });
+
+  it('derives identical cam seeds across two ShowState instances and restores cam and sinceDrop', () => {
+    const preview = rig();
+    const output = rig();
+    preview.frame(10);
+    output.frame(10);
+    const cut = { type: 'cue' as const, at: 12.345, cue: { kind: 'cut' as const, sceneId: 'b', transition: 'hard' as const, xfadeMs: 0 } };
+    preview.state.onCue(cut);
+    output.state.onCue(cut);
+    const pf = preview.frame(12.4);
+    const of = output.frame(12.4);
+    expect(pf.slotA.cam).toEqual(of.slotA.cam);
+    expect(pf.cam).toEqual(of.cam);
+
+    // Cutting to the same scene at a later time yields a fresh seed.
+    preview.state.onCue({ type: 'cue', at: 20.5, cue: { kind: 'cut', sceneId: 'b', transition: 'hard', xfadeMs: 0 } });
+    const later = preview.frame(20.6);
+    expect(later.slotA.cam).not.toEqual(of.slotA.cam);
+
+    // Mid-scene output open via restore(visual) preserves both cam and sinceDrop.
+    preview.state.onMod({ type: 'mod', state: 'DROP', tension: 0, zoom: 1, contrast: 1, saturation: 1, bloom: 1, palette: [] });
+    preview.frame(21.0);
+    preview.frame(23.5);
+    const pfDrop = preview.frame(23.5);
+    const lateOutput = rig();
+    lateOutput.state.restore(preview.state.visual);
+    const lf = lateOutput.frame(23.5);
+    expect(lf.slotA.cam).toEqual(pfDrop.slotA.cam);
+    expect(lf.sinceDrop).toBeCloseTo(pfDrop.sinceDrop, 6);
+    expect(lf.sinceDrop).toBeGreaterThan(2);
+    expect(lf.sinceDrop).toBeLessThan(4);
+  });
 });

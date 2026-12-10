@@ -301,42 +301,61 @@ void mainImage(out vec4 outColor, in vec2 fragCoord) {
 }`;
 
 /**
- * Slow curtains of light in deep water with drifting motes. Colour comes from
- * the palette's hue, lifted to a real saturation even when the director hands
- * over a muted ambient palette. Params: depth, glow, drift.
+ * Slow sanctuary curtains of light piercing deep water with caustic shimmer,
+ * an overhead luminous portal opening, drifting bioluminescent motes, and a
+ * nocturnal film-grain finish matching the Inner Landscape set.
+ * Params: depth, glow, drift.
  */
 const DEEP = `${COMMON}
 void mainImage(out vec4 outColor, in vec2 fragCoord) {
   vec2 p = centered(fragCoord);
   float t = uSceneTime * mix(0.015, 0.08, uParams[2]) + 0.04 * uFlow;
-  vec3 top = rich(uPalette[1], 0.8) * 0.5;
-  vec3 bottom = rich(uPalette[0], 0.8) * 0.07;
-  float rise = smoothstep(-0.55, 0.6, p.y);
+  vec3 holy = mix(vec3(1.0, 0.98, 0.95), uPalette[3], 0.25);
+  vec3 top = rich(uPalette[1], 0.65) * 0.32;
+  vec3 bottom = rich(uPalette[0], 0.65) * 0.045;
+  float rise = smoothstep(-0.55, 0.62, p.y);
   vec3 col = mix(bottom, top, rise * rise);
 
-  float glow = mix(0.5, 1.6, uParams[1]) * (0.8 + 0.35 * uAir + 0.25 * uMid);
+  // Overhead water-surface sanctuary opening casting shafts down into the deep.
+  vec2 surf = vec2(0.14 * sin(uCam.x * TAU + t * 0.6), 0.56);
+  vec2 ds = (p - surf) * vec2(0.85, 1.9);
+  float glow = mix(0.5, 1.6, uParams[1]) * (0.8 + 0.32 * uAir + 0.25 * uMid + 0.35 * uAnticipation);
+  float portal = exp(-dot(ds, ds) * 3.8);
+  col += holy * portal * 0.95 * glow;
+
+  // Caustic ripple veil along the underside of the water surface.
+  vec2 cq = vec2(p.x * 4.5 / max(0.75 - p.y, 0.25), (0.6 - p.y) * 5.0);
+  float caust = pow(max(1.0 - abs(fbm3(cq + vec2(t * 2.4, -t * 1.3)) - 0.5) * 3.2, 1e-6), 4.0);
+  col += mix(top * 1.8, holy, 0.6) * caust * smoothstep(-0.15, 0.52, p.y) * 0.65 * glow;
+
   for (int i = 0; i < 4; i++) {
     float fi = float(i);
     float depth = 1.0 + fi * 0.55 * mix(0.5, 1.6, uParams[0]);
-    vec2 q = vec2(p.x * depth + fi * 3.7 + uCam.x * 10.0, p.y);
-    q.x += (q.y + 0.5) * 0.3 * sin(t * 2.0 + fi * 1.9);
+    vec2 q = vec2((p.x - surf.x * 0.5) * depth + fi * 3.7 + uCam.x * 10.0, p.y);
+    q.x += (q.y + 0.5) * 0.32 * sin(t * 2.0 + fi * 1.9);
     q.x += 0.35 * fbm3(vec2(q.x * 0.8, q.y * 0.5 - t * 3.0 + fi * 5.0));
-    float c = gnoise(vec2(q.x * 2.0, t * 4.0 + fi * 9.0));
-    c = smoothstep(0.42, 0.85, c);
-    float fall = smoothstep(-0.6, 0.5, p.y);
-    col += rich(pal(fi * 0.21 + 0.15 + t * 0.4), 0.75) * c * fall * fall * glow * 0.9 / depth;
+    float c = gnoise(vec2(q.x * 2.1, t * 4.0 + fi * 9.0));
+    c = smoothstep(0.42, 0.86, c);
+    float fall = smoothstep(-0.6, 0.52, p.y);
+    vec3 rayCol = mix(rich(pal(fi * 0.21 + 0.15 + t * 0.35), 0.65), holy, 0.35 * fall);
+    col += rayCol * c * fall * fall * glow * 0.85 / depth;
   }
 
+  // Suspended bioluminescent motes drifting gently upward.
   for (int l = 0; l < 2; l++) {
     float fl = float(l);
-    vec2 g = p * (11.0 + 9.0 * fl) + vec2(t * 2.0 * (fl + 1.0) + uCam.y * 30.0, t * 4.0);
+    vec2 g = p * (12.0 + 10.0 * fl) + vec2(t * 1.8 * (fl + 1.0) + uCam.y * 30.0, -t * 3.6);
     vec2 h = hash22(floor(g) + fl * 17.0);
-    float mote = smoothstep(0.07, 0.0, length(fract(g) - 0.5 - (h - 0.5) * 0.8)) * step(0.55, h.x);
-    mote *= 0.5 + 0.5 * sin(uSceneTime * (0.5 + h.y) + h.x * 30.0);
-    col += rich(uPalette[3], 0.4) * mote * (0.7 + 0.6 * uAir);
+    float mote = smoothstep(0.065, 0.0, length(fract(g) - 0.5 - (h - 0.5) * 0.8)) * step(0.58, h.x);
+    mote *= 0.45 + 0.55 * sin(uSceneTime * (0.5 + h.y) + h.x * 30.0);
+    col += mix(rich(uPalette[3], 0.35), holy, 0.5) * mote * (0.7 + 0.8 * uAir);
   }
 
-  col *= 0.9 + 0.12 * sin(TAU * uBarTime * 0.5) + 0.12 * uKickPulse;
+  col *= 0.88 + 0.12 * sin(TAU * uBarTime * 0.5) + 0.14 * uKickPulse;
+  // Photographic nocturnal vignette and subtle film grain for set cohesion.
+  col *= 1.0 - 0.38 * dot(p, p);
+  float grain = hash21(fragCoord + fract(uSceneTime * 7.13) * 311.0) - 0.5;
+  col = max(col + grain * (0.025 + 0.04 * sqrt(max(luma(col), 0.0))), 0.0);
   outColor = vec4(col, 1.0);
 }`;
 

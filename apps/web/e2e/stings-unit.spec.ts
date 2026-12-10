@@ -314,7 +314,7 @@ test('normalizeSting clamps and the built-ins are consistent', () => {
   expect(bound('predrop')).toEqual(['countdown']);
   expect(bound('countin')).toEqual(['countdown']);
   expect(bound('buildup')).toEqual(['draw-on']);
-  expect(bound('breakdown')).toEqual(['drift', ...Array(6).fill('breathe')]);
+  expect(bound('breakdown')).toEqual(['drift', ...Array(10).fill('breathe')]);
   expect(bound('phrase')).toEqual([]);
 });
 
@@ -472,7 +472,7 @@ test('in Duality mode the picker plays only stings of the side on screen', () =>
 test('the dark side gets lowercase mantras only; the Extinct pack and the loud marks stay light', () => {
   for (const s of EXTINCT_STINGS) expect(s.world, s.id).toBe('light');
   const mantras = BUILT_IN_STINGS.filter((s) => s.id.startsWith('mantra-'));
-  expect(mantras.length).toBe(6);
+  expect(mantras.length).toBe(10);
   for (const s of mantras) {
     expect(s).toMatchObject({ world: 'dark', enabled: true, preset: 'breathe', look: 'whisper', font: 'serif', triggers: ['breakdown'] });
     expect(s.y).toBeGreaterThan(2 / 3);

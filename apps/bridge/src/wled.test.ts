@@ -215,9 +215,24 @@ describe('WledSink', () => {
     expect(sink.state.pattern).toBe('bars');
     expect(sink.state.cut?.fx).toBe('wipe');
 
-    sink.handle({ t: 'cue', leadMs: 0, name: 'cut', detail: 'bloom-chain', scene: 'bloom-chain', style: 'bloom', fx: 'wipe', transition: 'xfade' }, 0);
+    sink.handle({ t: 'cue', leadMs: 0, name: 'cut', detail: 'bloom-chain', scene: 'bloom-chain', style: 'bloom', fx: 'petal-unfurl', transition: 'xfade' }, 0);
     sink.packets(0);
     expect(sink.state.pattern).toBe('sparkle');
+    expect(sink.state.cut?.fx).toBe('petal-unfurl');
+    // Center-out bloom cut marker peaks near the centre (LED 1 of 4) early in the cut.
+    const bloomFrame = sink.frame(20);
+    const midLum = bloomFrame[1 * 3] + bloomFrame[1 * 3 + 1] + bloomFrame[1 * 3 + 2];
+    const edgeLum = bloomFrame[0] + bloomFrame[1] + bloomFrame[2];
+    expect(midLum).toBeGreaterThan(edgeLum);
+
+    sink.handle({ t: 'cue', leadMs: 0, name: 'cut', detail: 'suburb-portal', scene: 'suburb-portal', style: 'inner-landscape', fx: 'portal-veil', transition: 'xfade' }, 1000);
+    sink.packets(1000);
+    expect(sink.state.pattern).toBe('orbit');
+    expect(sink.state.cut?.fx).toBe('portal-veil');
+    const innerFrame = sink.frame(1020);
+    const inMid = innerFrame[1 * 3] + innerFrame[1 * 3 + 1] + innerFrame[1 * 3 + 2];
+    const inEdge = innerFrame[0] + innerFrame[1] + innerFrame[2];
+    expect(inMid).toBeGreaterThan(inEdge);
   });
 
   it('shifts the render clock by the WLED offset', () => {

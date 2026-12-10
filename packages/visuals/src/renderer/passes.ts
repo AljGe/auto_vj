@@ -214,3 +214,50 @@ void main() {
   float a = step(d, 6.0) * uFlash;
   fragColor = vec4(vec3(1.0), a);
 }`;
+
+/**
+ * Conservative 8x8 reduction of a packed `depth16` texture: R = max photo near,
+ * G = max plate near, B = min photo near, A = min plate near. Uses exact
+ * texelFetch over the 8x8 tile so 1-texel wires and twigs are never missed.
+ */
+export const DEPTH_HIZ_BASE = `#version 300 es
+precision highp float;
+out vec4 fragColor;
+uniform sampler2D src;
+uniform ivec2 srcSize;
+void main() {
+  ivec2 base = ivec2(gl_FragCoord.xy) * 8;
+  float maxP = 0.0, maxB = 0.0;
+  float minP = 1.0, minB = 1.0;
+  for (int dy = 0; dy < 8; dy++) {
+    int y = min(base.y + dy, srcSize.y - 1);
+    for (int dx = 0; dx < 8; dx++) {
+      int x = min(base.x + dx, srcSize.x - 1);
+      vec4 t = texelFetch(src, ivec2(x, y), 0);
+      float p = dot(t.rg, vec2(65280.0, 255.0) / 65535.0);
+      maxP = max(maxP, p);
+      minP = min(minP, p);
+      maxB = max(maxB, t.b);
+      minB = min(minB, t.b);
+    }
+  }
+  fragColor = vec4(maxP, maxB, minP, minB);
+}`;
+
+/** Conservative 2x2 Hi-Z mip downsample: max(R, G), min(B, A). */
+export const DEPTH_HIZ_DOWN = `#version 300 es
+precision highp float;
+out vec4 fragColor;
+uniform sampler2D src;
+uniform ivec2 srcSize;
+void main() {
+  ivec2 base = ivec2(gl_FragCoord.xy) * 2;
+  vec4 a = texelFetch(src, min(base + ivec2(0, 0), srcSize - 1), 0);
+  vec4 b = texelFetch(src, min(base + ivec2(1, 0), srcSize - 1), 0);
+  vec4 c = texelFetch(src, min(base + ivec2(0, 1), srcSize - 1), 0);
+  vec4 d = texelFetch(src, min(base + ivec2(1, 1), srcSize - 1), 0);
+  fragColor = vec4(
+    max(max(a.rg, b.rg), max(c.rg, d.rg)),
+    min(min(a.ba, b.ba), min(c.ba, d.ba))
+  );
+}`;

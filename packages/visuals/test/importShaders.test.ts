@@ -136,7 +136,9 @@ describe('built-in scenes', () => {
     expect(byId.get('suburb-portal')?.enabled).toBe(true);
     expect(byId.get('ridge-omen')?.enabled).toBe(true);
     expect(byId.get('riser-rings')?.styles).toEqual(['warehouse', 'bloom']);
-    for (const id of ['hyperbloom', 'superbloom', 'bloom-3d', 'bloom-chain']) expect(byId.get(id)?.styles, id).toEqual(['bloom']);
+    for (const id of ['hyperbloom', 'superbloom', 'bloom-3d', 'petal-morph', 'petal-garden', 'bloom-vortex', 'bloom-prism', 'bloom-chain']) {
+      expect(byId.get(id)?.styles, id).toEqual(['bloom']);
+    }
     for (const id of ['optik', 'plasma']) expect(byId.get(id)?.styles, id).toEqual(['extinct']);
     expect(byId.get('deep')?.styles).toEqual(['inner-landscape']);
     for (const scene of BUILT_IN_SCENES) {

@@ -102,6 +102,70 @@ const REX = `
 #define DN_READY (uImage0Res.x > 0.0)
 ${DINO_HEAD}`;
 
+/** Shared palette and beat-locked rhythm helpers for the Bloom transitions. */
+const BLOOM_FX = `
+vec3 blPal(float t) {
+  t = fract(t) * 4.0;
+  int i = int(t);
+  float f = fract(t);
+  f = f * f * (3.0 - 2.0 * f);
+  return mix(uPalette[i & 3], uPalette[(i + 1) & 3], f);
+}
+vec3 blRich(vec3 c, float target) {
+  float l = luma(c);
+  vec3 d = c - l;
+  float m = max(max(abs(d.r), abs(d.g)), abs(d.b));
+  return max(l + d * max(1.0, target * l / max(m, 0.03 * l + 1e-4)), 0.0);
+}
+// Beat-locked rhythmic progression for a span of S beats:
+// returns vec4(beatPos, steppedEase, beatAttackPulse, beatCount).
+vec4 blRhythm(float p, float S) {
+  float n = clamp(floor(S + 0.5), 1.0, 8.0);
+  float b = p * n;
+  float bi = floor(b);
+  float bf = fract(b);
+  float stepE = (bi + smoothstep(0.0, 0.62, bf)) / n;
+  float pulse = exp(-bf * 4.2) * sin(PI * clamp(p, 0.0, 1.0));
+  return vec4(b, clamp(stepE, 0.0, 1.0), pulse, n);
+}
+// Pure self-luminous high-dynamic-range gradient band (no specular/material):
+// deep obsidian black troughs, hyper-saturated colour and luminous white crests.
+vec3 blGlossBand(float hue, float t, float form) {
+  float w = 0.5 + 0.5 * sin(t * 2.0 * PI);
+  vec3 vivid = blRich(blPal(hue), 3.8);
+  vec3 col = mix(vec3(0.005, 0.006, 0.012), vivid * 1.12, smoothstep(0.08, 0.46, w));
+  col = mix(col, mix(vivid, vec3(1.30, 1.32, 1.38), 0.80), smoothstep(0.78, 0.99, w) * 0.85);
+  return col * form;
+}
+`;
+
+/** Shared light, mote and slow beat-breathing helpers for the Inner Landscape transitions. */
+const INNER_FX = `
+vec3 inHoly() {
+  return mix(vec3(1.0, 0.98, 0.94), uPalette[3], 0.22);
+}
+vec3 inMist() {
+  return mix(vec3(0.06, 0.09, 0.14), uPalette[1] * 0.42, 0.45);
+}
+float inMotes(vec2 p, float density, float sharp) {
+  float m = 0.0;
+  for (int l = 0; l < 2; l++) {
+    float fl = float(l);
+    vec2 g = p * (1.0 + 0.62 * fl) + fl * vec2(17.3, 5.1);
+    vec2 id = floor(g);
+    vec3 h = vec3(hash22(id + fl * 31.0), hash21(id * 1.31 + fl));
+    vec2 d = fract(g) - 0.15 - 0.7 * h.xy;
+    m += exp(-dot(d, d) * sharp * (0.6 + h.z)) * step(1.0 - density, h.z);
+  }
+  return m;
+}
+float inBreath(float p) {
+  float S = uSpan > 0.25 ? clamp(floor(uSpan + 0.5), 1.0, 8.0) : 4.0;
+  float bf = fract(p * S);
+  return exp(-bf * 3.5) * sin(PI * clamp(p, 0.0, 1.0));
+}
+`;
+
 const BODIES: Record<string, string> = {
   dissolve: `
 vec3 transition(vec2 uv, float p) {
@@ -585,6 +649,243 @@ vec3 transition(vec2 uv, float p) {
   vec3 col = mix(getA(uv), getB(uv), m);
   return col + accent() * exp(-abs(l.x - edge) * cols * 30.0) * sin(PI * t) * 0.8;
 }`,
+  // Inner Landscape: pentimento — the incoming image shimmers up through translucent
+  // layers of A like a hidden underpainting emerging through dark oil glaze and film grain.
+  pentimento: `${INNER_FX}
+vec3 transition(vec2 uv, float p) {
+  if (p <= 0.0) return getA(uv);
+  if (p >= 1.0) return getB(uv);
+  float env = sin(PI * p);
+  float breath = inBreath(p);
+  vec2 q = toQ(uv);
+  vec2 driftDir = normalize(vec2(uSeed.x - 0.5, (uSeed.y - 0.5) * 0.6) + vec2(0.18, 0.07));
+  // Subtle opposing double-exposure parallax drift, zero at both ends.
+  vec2 offA = driftDir * (0.018 * env * p);
+  vec2 offB = -driftDir * (0.022 * env * (1.0 - p));
+  offA.x /= ASP;
+  offB.x /= ASP;
+  vec3 a = getA(mirror(uv + offA));
+  vec3 b = getB(mirror(uv + offB));
+  // Ghostly underpainting echo of B shifted gently upward (Duane Michals double-exposure).
+  vec2 ghostOff = vec2(0.012 * (uSeed.z - 0.5) / ASP, 0.018) * env;
+  vec3 bGhost = getB(mirror(uv + offB + ghostOff));
+
+  // Translucent glaze thinning across organic brushwork & B's brightest highlights first.
+  float glaze = fbm(q * 2.6 + vec2(uSeed.x * 19.0, p * 0.45 + uSeed.y * 13.0));
+  float lb = luma(b);
+  float lumLift = clamp(lb / (0.35 + lb), 0.0, 1.0);
+  float revealKey = 0.62 * glaze + 0.38 * (1.0 - lumLift);
+  float band = 0.28;
+  float s = p * (1.0 + 2.0 * band) - band;
+  float m = smoothstep(revealKey - band, revealKey + band, s);
+
+  // First the luminous underpainting bleeds through A's shadows before A fully yields.
+  float underBleed = smoothstep(0.04, 0.48, p) * (1.0 - smoothstep(0.62, 1.0, p));
+  vec3 under = mix(b, bGhost, 0.45) * (0.55 + 0.65 * lumLift);
+  vec3 col = mix(a + under * underBleed * 0.48, b, m);
+
+  // Subtle silver-ivory luminous veil along the thinning paint seam + fine emulsion grain.
+  float seam = exp(-abs(s - revealKey) * 14.0) * env;
+  vec3 holy = inHoly();
+  col += (holy * 0.22 + mix(uPalette[2], holy, 0.5) * 0.14 * breath) * seam * (0.4 + 0.8 * lumLift);
+  float grain = (hash21(uv * uResolution + fract(p * 37.0) * 131.0) - 0.5) * 0.035 * env;
+  return max(col + grain, 0.0);
+}`,
+
+  // Inner Landscape: a radiant elliptical portal tears open in the upper sky with
+  // Pelton halo rings and volumetric rays, revealing B on the other side.
+  'portal-veil': `${INNER_FX}
+vec3 transition(vec2 uv, float p) {
+  if (p <= 0.0) return getA(uv);
+  if (p >= 1.0) return getB(uv);
+  float env = sin(PI * p);
+  float breath = inBreath(p);
+  vec2 q = toQ(uv);
+  vec2 c = toQ(vec2(0.5 + (uSeed.x - 0.5) * 0.24, 0.58 + (uSeed.y - 0.5) * 0.16));
+  vec2 d = q - c;
+  // Slightly vertical elliptical sanctuary opening.
+  vec2 de = vec2(d.x, d.y * 1.18);
+  float r = length(de);
+  float ang = atan(de.y, de.x);
+  float maxR = length(abs(c) + vec2(0.5 * ASP, 0.5)) * 1.28 + 0.12;
+
+  float t = ease(p);
+  float edgeNoise = 1.0 + 0.10 * (vnoise(vec2(ang * 3.5 + uSeed.z * 9.0, p * 3.0)) - 0.5) * (1.0 - t * 0.85);
+  float R = mix(0.0, maxR, t * t * 0.45 + t * 0.55) * edgeNoise;
+  float dist = r - R;
+
+  // Gentle depth pull inside the opening as you pass through into B.
+  vec2 pullUv = toUv(c + d / mix(1.10, 1.0, smooth01(p)));
+  vec3 a = getA(uv) * (1.0 - 0.35 * exp(-max(dist, 0.0) * 10.0) * env);
+  vec3 b = getB(mirror(pullUv));
+  float insideM = 1.0 - smoothstep(-0.025, 0.035, dist);
+  vec3 col = mix(a, b, insideM);
+
+  // Saturated white portal rim, Pelton concentric halo rings and soft radial rays.
+  vec3 holy = inHoly();
+  vec3 gold = mix(uPalette[2], holy, 0.45);
+  float rim = exp(-abs(dist) * 48.0) * 1.65 + exp(-abs(dist) * 12.0) * 0.42;
+  float rays = pow(max(vnoise(vec2(ang * 5.0 + uSeed.x * 7.0, p * 2.2)), 1e-6), 3.0)
+             + 0.5 * pow(max(vnoise(vec2(ang * 12.0 + 3.0, -p * 1.8)), 1e-6), 4.0);
+  float halo = (0.5 + 0.5 * sin(r * 28.0 - p * 12.0)) * exp(-abs(dist) * 18.0) * insideM;
+  col += holy * rim * env * (0.9 + 0.35 * breath);
+  col += mix(gold, holy, 0.65) * rays * exp(-max(dist, 0.0) * 4.2) * (1.0 - insideM * 0.7) * env * 0.75;
+  col += mix(uPalette[1], holy, 0.7) * halo * env * 0.35;
+  return col;
+}`,
+
+  // Inner Landscape: a vertical column of saturated white sanctuary light descends
+  // from above with rising dust motes and widens across the horizon to unveil B.
+  'light-veil': `${INNER_FX}
+vec3 transition(vec2 uv, float p) {
+  if (p <= 0.0) return getA(uv);
+  if (p >= 1.0) return getB(uv);
+  float env = sin(PI * p);
+  float breath = inBreath(p);
+  vec2 q = toQ(uv);
+  float cx = (uSeed.x - 0.5) * 0.34 * ASP;
+  // Beam descends quickly then widens to encompass the full frame width.
+  float descend = smoothstep(0.0, 0.34, p);
+  float widen = ease(clamp((p - 0.14) / 0.80, 0.0, 1.0));
+  float maxW = 0.5 * ASP + abs(cx) + 0.25;
+  float halfW = mix(0.035, maxW, widen * widen * 0.55 + widen * 0.45);
+
+  float dx = abs(q.x - cx);
+  float yGate = smoothstep(mix(0.65, -0.65, descend), mix(0.85, -0.50, descend), q.y);
+  float inBeam = (1.0 - smoothstep(halfW - 0.09, halfW + 0.09, dx)) * yGate;
+  // B rises softly out of the sanctuary column as it opens.
+  float reveal = smoothstep(0.18, 0.86, p) * inBeam + smoothstep(0.76, 1.0, p) * (1.0 - inBeam);
+  reveal = clamp(reveal, 0.0, 1.0);
+  vec3 col = mix(getA(uv), getB(uv), reveal);
+
+  // Streaked saturated white shaft, soft luminous wall along its spreading edges, rising dust.
+  float streak = 0.55 + 0.65 * vnoise(vec2((q.x - cx) * 14.0 + uSeed.y * 9.0, q.y * 2.4 - p * 3.0));
+  float coreShaft = exp(-dx * dx / max(halfW * halfW * 0.38, 0.002)) * yGate * (1.0 - smoothstep(0.58, 1.0, p));
+  float wall = exp(-abs(dx - halfW) * 26.0) * yGate * env;
+  float dust = inMotes(q * 18.0 + vec2(0.0, -p * 3.8 + uSeed.z * 11.0), 0.38, 220.0);
+  vec3 holy = inHoly();
+  vec3 gold = mix(uPalette[2], holy, 0.5);
+  col += holy * (coreShaft * streak * 1.15 + wall * 0.95) * env * (0.9 + 0.3 * breath);
+  col += mix(gold, holy, 0.7) * dust * (coreShaft + wall) * env * 1.6;
+  return col;
+}`,
+
+  // Inner Landscape: two depth-parallaxed nocturnal fog banks roll across and part,
+  // backlit by a soft celestial glow as A recedes into mist and B surfaces.
+  'mist-part': `${INNER_FX}
+vec3 transition(vec2 uv, float p) {
+  if (p <= 0.0) return getA(uv);
+  if (p >= 1.0) return getB(uv);
+  float env = sin(PI * p);
+  float dir = uSeed.x < 0.5 ? 1.0 : -1.0;
+  vec2 q = toQ(uv);
+
+  float farFog = fbm(vec2(q.x * 2.1 - dir * p * 1.1 + uSeed.y * 13.0, q.y * 3.2 + 0.25 * p));
+  float nearFog = fbm(vec2(q.x * 3.4 + dir * p * 1.8 + uSeed.z * 21.0, q.y * 4.4 - 0.15 * p));
+  float density = clamp(0.55 * farFog + 0.65 * nearFog, 0.0, 1.0);
+
+  // Subtle horizontal atmospheric veil moving with the fog banks.
+  float sweep = (dir > 0.0 ? uv.x : 1.0 - uv.x);
+  float key = 0.55 * sweep + 0.45 * density;
+  float edge = 0.28;
+  float s = p * (1.0 + 2.0 * edge) - edge;
+  float m = smoothstep(key - edge, key + edge, s);
+
+  vec3 a = getA(uv);
+  vec3 b = getB(uv);
+  vec3 col = mix(a, b, m);
+
+  // Backlit twilight mist concentrated in the crossing band and lower horizon.
+  float band = exp(-abs(s - key) * 6.5) * env;
+  float lowBias = 0.55 + 0.45 * smoothstep(0.55, -0.45, q.y);
+  float moon = exp(-length(q - vec2(0.0, 0.18)) * 2.2);
+  vec3 mistCol = inMist() + inHoly() * (0.28 * moon + 0.16 * density);
+  float fogAlpha = clamp(density * (0.45 * env + 0.65 * band) * lowBias, 0.0, 0.88);
+  col = mix(col, mistCol, fogAlpha);
+  col += inHoly() * 0.14 * moon * band * density;
+  return col;
+}`,
+
+  // Inner Landscape: darkroom spectral halo — luminous edges of A softly solarize
+  // into silver-white contours and cross-expose with B's emerging light silhouettes.
+  solarize: `${INNER_FX}
+vec3 transition(vec2 uv, float p) {
+  if (p <= 0.0) return getA(uv);
+  if (p >= 1.0) return getB(uv);
+  float env = sin(PI * p);
+  float breath = inBreath(p);
+  vec2 tx = 2.2 / max(uResolution, vec2(1.0));
+  vec3 a = getA(uv);
+  vec3 b = getB(uv);
+
+  // Soft luminance gradient (contour energy) on A and B.
+  float ea = length(vec2(
+    luma(getA(clamp(uv + vec2(tx.x, 0.0), 0.0, 1.0))) - luma(getA(clamp(uv - vec2(tx.x, 0.0), 0.0, 1.0))),
+    luma(getA(clamp(uv + vec2(0.0, tx.y), 0.0, 1.0))) - luma(getA(clamp(uv - vec2(0.0, tx.y), 0.0, 1.0)))
+  ));
+  float eb = length(vec2(
+    luma(getB(clamp(uv + vec2(tx.x, 0.0), 0.0, 1.0))) - luma(getB(clamp(uv - vec2(tx.x, 0.0), 0.0, 1.0))),
+    luma(getB(clamp(uv + vec2(0.0, tx.y), 0.0, 1.0))) - luma(getB(clamp(uv - vec2(0.0, tx.y), 0.0, 1.0)))
+  ));
+  float edgeA = clamp(ea * 3.8, 0.0, 1.0);
+  float edgeB = clamp(eb * 3.8, 0.0, 1.0);
+
+  // Sabattier-like tonal veil: midtones dip slightly into nocturnal indigo while rims glow silver-white.
+  float peak = env * env;
+  vec3 haloA = mix(a, vec3(luma(a)) * vec3(0.75, 0.86, 1.05), 0.45 * peak);
+  vec3 haloB = mix(b, vec3(luma(b)) * vec3(0.88, 0.92, 1.05), 0.45 * peak);
+  float sw = smooth01(p);
+  vec3 col = mix(haloA, haloB, sw);
+
+  // Delicate chromatic halation + glowing contours + spectral motes.
+  vec2 q = toQ(uv);
+  vec3 holy = inHoly();
+  vec3 tint = mix(uPalette[1], uPalette[3], 0.55);
+  float rimGlow = mix(edgeA, edgeB, sw) * peak;
+  col += holy * rimGlow * (1.25 + 0.45 * breath);
+  col += tint * (edgeA * (1.0 - sw) + edgeB * sw) * env * 0.45;
+  float motes = inMotes(q * 22.0 + vec2(0.0, -p * 2.2 + uSeed.z * 7.0), 0.25, 280.0);
+  col += holy * motes * peak * 0.85;
+  return col;
+}`,
+
+  // Inner Landscape: ecological anxiety — a wind-driven front of dark nocturnal smoke
+  // and glowing embers sweeps diagonally across A, revealing B out of drifting ash.
+  'ash-drift': `${INNER_FX}
+vec3 transition(vec2 uv, float p) {
+  if (p <= 0.0) return getA(uv);
+  if (p >= 1.0) return getB(uv);
+  float env = sin(PI * p);
+  float dir = uSeed.x < 0.5 ? 1.0 : -1.0;
+  vec2 q = toQ(uv);
+
+  float tilt = 0.32 * (uSeed.y - 0.5);
+  float axis = (dir > 0.0 ? uv.x : 1.0 - uv.x) * 0.82 + (1.0 - uv.y) * 0.18 + tilt * (uv.y - 0.5);
+  float turb = fbm(q * 3.1 + vec2(-dir * p * 1.4 + uSeed.z * 17.0, -p * 1.2));
+  float key = clamp(0.68 * axis + 0.32 * turb, 0.0, 1.0);
+  float edge = 0.18;
+  float s = p * (1.0 + 2.0 * edge) - edge;
+  float dist = s - key;
+
+  vec3 a = getA(uv);
+  vec3 b = getB(uv);
+  // Subtle darkening smoke right ahead of the ember front.
+  float smokeBand = exp(-dist * dist * 16.0) * env;
+  float reveal = smoothstep(-0.08, 0.10, dist);
+  vec3 col = mix(a * (1.0 - 0.45 * smokeBand), b, reveal);
+
+  vec3 smokeCol = vec3(0.05, 0.035, 0.04) + mix(vec3(0.6, 0.22, 0.06), uPalette[2], 0.3) * 0.18 * turb;
+  col = mix(col, smokeCol, smokeBand * (0.45 + 0.45 * turb) * 0.72);
+
+  // Restrained charred ember rim + drifting glowing sparks along the gust.
+  vec3 ember = mix(vec3(1.0, 0.44, 0.10), uPalette[2], 0.25);
+  float rim = exp(-abs(dist) * 42.0) * (0.5 + 0.8 * turb) * env;
+  vec2 sparkP = q * 24.0 + vec2(-dir * p * 6.5, -p * 5.2) + uSeed.xy * 11.0;
+  float sparks = inMotes(sparkP, 0.42, 300.0) * exp(-abs(dist) * 5.5) * env;
+  col += ember * (rim * 1.25 + sparks * 2.1);
+  return col;
+}`,
+
   // Extinct Futures: a glossy aqua wave and sweeping lens flare refract A into B.
   'aero-wipe': `
 vec3 transition(vec2 uv, float p) {
@@ -779,6 +1080,322 @@ vec3 transition(vec2 uv, float p) {
   // Crisp dark-navy flat vector outline around the arm & hand.
   float outline = smoothstep(aa * 2.2, 0.0, abs(allD)) * smoothstep(0.02, 0.1, t) * (1.0 - fullBlob);
   col = mix(col, vec3(0.08, 0.11, 0.26), outline * 0.65);
+  return col;
+}`,
+
+  // Bloom: concentric multi-tier petal rings unfurl outward on beat swells,
+  // refracting B along curled iridescent rims.
+  'petal-unfurl': `${BLOOM_FX}
+vec3 transition(vec2 uv, float p) {
+  if (p <= 0.0) return getA(uv);
+  if (p >= 1.0) return getB(uv);
+  float S = uSpan > 0.25 ? uSpan : 4.0;
+  vec4 rhy = blRhythm(p, S);
+  float prog = mix(smooth01(p), rhy.y, 0.62);
+  float env = sin(PI * p);
+
+  vec2 q = toQ(uv);
+  vec2 c = toQ(0.5 + (uSeed.xy - 0.5) * 0.26);
+  vec2 dq = q - c;
+  float r = length(dq);
+  vec2 dir = dq / max(r, 1e-4);
+  float maxR = length(abs(c) + vec2(ASP, 1.0) * 0.5) + 0.22;
+  float pet = 5.0 + floor(uSeed.z * 4.0);
+  float sgn = uSeed.x < 0.5 ? 1.0 : -1.0;
+  float px = 1.6 / max(uResolution.y, 1.0);
+
+  // Outer petal tier reveals B; mid and inner offset whorls trail behind with translucent colour bands.
+  float t0 = clamp(prog / 0.84, 0.0, 1.0);
+  float t1 = clamp((prog - 0.10) / 0.82, 0.0, 1.0);
+  float t2 = clamp((prog - 0.20) / 0.80, 0.0, 1.0);
+
+  float a0 = atan(dq.y, dq.x) + sgn * (0.45 * (1.0 - t0) + 0.12 * rhy.z);
+  float sh0 = 0.54 + 0.46 * pow(max(abs(cos(a0 * pet * 0.5)), 1e-6), mix(1.35, 0.55, t0));
+  float d0 = r - ease(t0) * maxR * 1.18 * sh0;
+
+  float a1 = atan(dq.y, dq.x) + PI / pet - sgn * (0.35 * (1.0 - t1));
+  float sh1 = 0.50 + 0.50 * pow(max(abs(cos(a1 * pet * 0.5)), 1e-6), mix(1.45, 0.58, t1));
+  float d1 = r - ease(t1) * maxR * 1.12 * sh1;
+
+  float a2 = atan(dq.y, dq.x) + sgn * (0.28 * (1.0 - t2));
+  float sh2 = 0.56 + 0.44 * pow(max(abs(cos(a2 * pet * 0.5)), 1e-6), mix(1.2, 0.5, t2));
+  float d2 = r - ease(t2) * maxR * 1.08 * sh2;
+
+  vec2 off = dir * 0.024 * exp(-abs(d0) * 26.0) * env;
+  off.x /= ASP;
+  vec3 a = getA(mirror(uv + off * 0.7)) * (1.0 - 0.35 * exp(-max(d0, 0.0) * 16.0) * env);
+  vec3 b = getB(mirror(toUv(c + dq / mix(1.14, 1.0, ease(t0))) - off * 0.6));
+
+  float m0 = 1.0 - smoothstep(-px, px, d0);
+  float m1 = (1.0 - smoothstep(-px * 2.0, px * 2.0, d1)) * smoothstep(-0.14, 0.02, d1);
+  float m2 = (1.0 - smoothstep(-px * 2.0, px * 2.0, d2)) * smoothstep(-0.12, 0.02, d2);
+
+  vec3 col = mix(a, b, m0);
+  vec3 rim0 = blRich(blPal(a0 / (2.0 * PI) + p * 0.8 + uSeed.z), 2.4);
+  vec3 rim1 = blRich(blPal(a1 / (2.0 * PI) + p * 0.8 + 0.33 + uSeed.z), 2.6);
+  vec3 rim2 = blRich(blPal(a2 / (2.0 * PI) + p * 0.8 + 0.66 + uSeed.z), 2.6);
+
+  // Translucent iridescent petal lips between the three tiers.
+  col = mix(col, mix(b, rim1 * 0.85, 0.48), m1 * env * 0.85);
+  col = mix(col, mix(b, rim2 * 0.9, 0.42), m2 * env * 0.75);
+  col += rim0 * (1.55 * exp(-abs(d0) * 65.0) + 0.30 * exp(-abs(d0) * 16.0)) * env * (0.85 + 0.45 * rhy.z);
+  col += rim1 * exp(-abs(d1) * 55.0) * env * 0.85;
+  col += rim2 * exp(-abs(d2) * 55.0) * env * 0.75;
+  return col;
+}`,
+
+  // Bloom: sculpted overlapping petals spiral shut on beats into a glowing bud,
+  // then blossom wide open to unveil B.
+  'corolla-iris': `${BLOOM_FX}
+vec3 transition(vec2 uv, float p) {
+  if (p <= 0.0) return getA(uv);
+  if (p >= 1.0) return getB(uv);
+  float S = uSpan > 0.25 ? uSpan : 4.0;
+  vec4 rhy = blRhythm(p, S);
+  vec2 q = toQ(uv);
+  float maxR = length(vec2(ASP, 1.0)) * 0.52 + 0.12;
+  float pet = 6.0 + 2.0 * floor(uSeed.y * 2.0);
+  float sgn = uSeed.x < 0.5 ? 1.0 : -1.0;
+  float px = 1.5 / max(uResolution.y, 1.0);
+
+  const float MID = 0.48;
+  bool closing = p < MID;
+  float u = closing ? p / MID : (p - MID) / (1.0 - MID);
+  float eu = mix(ease(u), smooth01(u), 0.35);
+  // Aperture radius shrinks to 0 at MID, then blooms back out to full frame.
+  float openFrac = closing ? (1.0 - eu) : eu;
+  float rad = openFrac * maxR * 1.15;
+
+  float spin = sgn * (rhy.y * 1.9 + (closing ? 0.8 * eu : -0.8 * (1.0 - eu)));
+  float r = length(q);
+  float ang = atan(q.y, q.x) + spin + 0.32 * r * (1.0 - openFrac) * sgn;
+  float sector = 2.0 * PI / pet;
+  float localA = mod(ang, sector) / sector;
+  float petalCurve = 0.62 + 0.38 * pow(max(abs(cos(ang * pet * 0.5)), 1e-6), 0.72);
+  float d = r - rad * petalCurve;
+
+  // Base picture visible inside the floral aperture.
+  vec2 innerUv = closing
+    ? toUv(q * mix(1.0, 1.12, eu))
+    : toUv(q / mix(1.14, 1.0, eu));
+  vec3 pic = closing ? getA(mirror(innerUv)) : getB(mirror(innerUv));
+
+  // Sculpted plump iridescent petals forming the shutter blades outside the aperture.
+  float blade = 1.0 - smoothstep(-px, px, -d);
+  float symA = abs(localA - 0.5) * 2.0;
+  float vein = 0.5 + 0.5 * cos(symA * PI);
+  float overlapShadow = smoothstep(0.0, 0.14, localA) * smoothstep(1.0, 0.86, localA);
+  float hue = floor(mod(ang, 2.0 * PI) / sector) / pet * 0.5 + r * 0.65 + symA * 0.22 + p * 0.7 + uSeed.z;
+  vec3 petCol = blGlossBand(hue, r * 1.35 + symA * 0.75 - p * 1.1, (0.38 + 0.62 * vein) * (0.28 + 0.72 * overlapShadow));
+  petCol += mix(blRich(blPal(hue + 0.3), 3.0), vec3(1.3), 0.5) * exp(-abs(d) * 42.0) * (0.8 + 0.5 * rhy.z);
+
+  float env = sin(PI * p);
+  // Soft luminous stamen bud flash right at the midpoint switch.
+  float bd = (p - MID) * 7.5;
+  float bud = exp(-bd * bd);
+  vec3 col = mix(pic * (1.0 - 0.25 * exp(-max(-d, 0.0) * 18.0) * env), petCol, blade);
+  col += blRich(blPal(hue + 0.45), 2.2) * exp(-r * 5.0) * bud * 0.85;
+  col += blRich(blPal(hue + 0.2), 2.2) * exp(-abs(d) * 80.0) * env * (1.2 + 0.5 * rhy.z);
+  return col;
+}`,
+
+  // Bloom: a beat-synced diagonal breeze of overlapping translucent petals
+  // sweeps A away and unveils B in its wake.
+  'petal-cascade': `${BLOOM_FX}
+float pcPetal(vec2 lp, float halfLen, float rad) {
+  // Plump rounded pill / capsule petal silhouette.
+  float dx = max(abs(lp.x) - halfLen, 0.0);
+  return length(vec2(dx, lp.y)) - rad;
+}
+vec3 transition(vec2 uv, float p) {
+  if (p <= 0.0) return getA(uv);
+  if (p >= 1.0) return getB(uv);
+  float S = uSpan > 0.25 ? uSpan : 4.0;
+  vec4 rhy = blRhythm(p, S);
+  float prog = mix(smooth01(p), rhy.y, 0.52);
+  float env = sin(PI * p);
+
+  float dir = uSeed.x < 0.5 ? 1.0 : -1.0;
+  float tilt = (uSeed.y - 0.5) * 0.42;
+  float coord = (dir > 0.0 ? uv.x : 1.0 - uv.x) + tilt * (uv.y - 0.5);
+  float front = mix(-0.34, 1.34, prog);
+  float wave = 0.045 * sin(uv.y * 10.0 + prog * 8.0 + uSeed.z * 11.0);
+  float dist = coord - (front + wave);
+
+  vec2 refractOff = vec2(dir * 0.022 / ASP, 0.008 * sin(uv.y * 12.0)) * exp(-dist * dist * 24.0) * env;
+  float mask = 1.0 - smoothstep(-0.04, 0.04, dist);
+  vec3 col = mix(getA(mirror(uv + refractOff)), getB(mirror(uv - refractOff * 0.7)), mask);
+
+  // Three depth layers of drifting sculpted petals concentrated across the gust front.
+  vec2 q = toQ(uv);
+  float gust = prog * 2.1 + 0.05 * rhy.z;
+  float band = exp(-dist * dist * 13.0) * env;
+  for (int layer = 0; layer < 3; layer++) {
+    float fl = float(layer);
+    float scale = 2.8 + fl * 1.25;
+    vec2 flow = vec2(-dir * gust * (1.1 + 0.32 * fl), -gust * (0.25 + 0.14 * fl) * (uSeed.y < 0.5 ? 1.0 : -1.0));
+    vec2 g = q * scale + flow + vec2(fl * 7.3, uSeed.z * 19.0);
+    vec2 cell = floor(g);
+    vec2 f = fract(g) - 0.5;
+    vec2 h = hash22(cell + fl * 31.0);
+    vec2 off = (h - 0.5) * 0.32;
+    float spin = (h.x - 0.5) * 2.6 + prog * 2.8 * (h.y - 0.5) + 0.25 * rhy.z;
+    vec2 lp = rot(spin) * (f - off);
+    float rad = 0.17 + 0.05 * h.x;
+    float pd = pcPetal(lp, 0.14 + 0.08 * h.y, rad);
+    float show = step(0.16, h.x) * band * smoothstep(0.025, -0.025, pd);
+    if (show > 0.01) {
+      // Symmetric cross-section gradient across each plump pill petal (no lighting).
+      float across = clamp((pd + rad) / rad, 0.0, 1.0);
+      float form = 0.45 + 0.55 * sqrt(max(1.0 - across * across, 0.0));
+      float hue = h.y * 0.55 + across * 0.55 + p * 0.5 + fl * 0.18;
+      vec3 pCol = blGlossBand(hue, across * 1.25 - p * 1.0 + h.y, form);
+      col = mix(col, pCol, show * (0.82 + 0.16 * (1.0 - fl * 0.25)));
+    }
+  }
+  col += blRich(blPal(uv.y * 0.5 + p * 0.9 + uSeed.z), 2.2) * exp(-abs(dist) * 38.0) * env * (0.55 + 0.35 * rhy.z);
+  return col;
+}`,
+
+  // Bloom: rhythmic botanical kaleidoscope that steps its petal symmetry on
+  // beats, morphs A to B through a prism stamen core, and unfolds cleanly.
+  'kaleido-bloom': `${BLOOM_FX}
+vec3 transition(vec2 uv, float p) {
+  if (p <= 0.0) return getA(uv);
+  if (p >= 1.0) return getB(uv);
+  float S = uSpan > 0.25 ? uSpan : 4.0;
+  vec4 rhy = blRhythm(p, S);
+  float env = sin(PI * p);
+  float beatKick = rhy.z;
+
+  vec2 q = toQ(uv);
+  float r = length(q);
+  float sgn = uSeed.x < 0.5 ? 1.0 : -1.0;
+  float segs = 6.0 + 2.0 * floor(uSeed.y * 3.0);
+  float sector = 2.0 * PI / segs;
+
+  float rotA = sgn * (1.75 * rhy.y + 0.45 * env);
+  float a = atan(q.y, q.x) + rotA;
+  float ka = abs(mod(a, sector) - 0.5 * sector);
+  float petalScale = 1.0 - 0.30 * env - 0.08 * beatKick + 0.06 * env * cos(ka * segs);
+  vec2 folded = vec2(cos(ka), sin(ka)) * r * petalScale;
+  vec2 kuv = mirror(toUv(folded));
+  vec2 s = mix(uv, kuv, smooth01(min(env * 1.55, 1.0)));
+
+  // Prism chromatic dispersion peaking at the midpoint fold.
+  vec2 caDir = (q / max(r, 1e-4)) * (0.014 * env * (1.0 + 0.55 * beatKick));
+  caDir.x /= ASP;
+  float sw = smoothstep(0.35, 0.65, p);
+  vec3 colA = vec3(getA(mirror(s + caDir)).r, getA(s).g, getA(mirror(s - caDir)).b);
+  vec3 colB = vec3(getB(mirror(s + caDir)).r, getB(s).g, getB(mirror(s - caDir)).b);
+  vec3 col = mix(colA, colB, sw);
+
+  // Iridescent petal-fold ribs and glowing stamen mandala at the centre.
+  float rib = exp(-ka * 24.0) + exp(-abs(ka - 0.5 * sector) * 24.0);
+  float stamen = exp(-r * 6.5) * (0.55 + 0.45 * cos(ka * segs * 2.0));
+  vec3 tint = blRich(blPal(r * 0.9 + p * 1.1 + uSeed.z), 2.8);
+  col += tint * (rib * 0.32 + stamen * 0.85) * env * (0.85 + 0.5 * beatKick);
+  return col;
+}`,
+
+  // Bloom: harmonic flower-shaped ripple rings expand on each beat, switching
+  // sculpted zones from A to B with liquid refraction and glowing pollen bokeh.
+  'pollen-pulse': `${BLOOM_FX}
+vec3 transition(vec2 uv, float p) {
+  if (p <= 0.0) return getA(uv);
+  if (p >= 1.0) return getB(uv);
+  float S = uSpan > 0.25 ? uSpan : 4.0;
+  vec4 rhy = blRhythm(p, S);
+  float prog = mix(smooth01(p), rhy.y, 0.58);
+  float env = sin(PI * p);
+
+  vec2 q = toQ(uv);
+  vec2 c = toQ(0.5 + (uSeed.xy - 0.5) * 0.30);
+  vec2 dq = q - c;
+  float r = length(dq);
+  vec2 dir = dq / max(r, 1e-4);
+  float ang = atan(dq.y, dq.x);
+  float pet = 5.0 + floor(uSeed.z * 4.0);
+  float petalMod = 0.78 + 0.22 * cos(ang * pet + p * 2.4 * (uSeed.x < 0.5 ? 1.0 : -1.0));
+  float rf = r / petalMod;
+  float maxR = (length(abs(c) + vec2(ASP, 1.0) * 0.5) + 0.12) / 0.56;
+
+  float front = mix(-0.18, maxR + 0.18, prog);
+  float dist = rf - front;
+  float wave = sin(rf * 28.0 - rhy.x * 2.0 * PI) * exp(-abs(dist) * 4.2);
+  vec2 off = dir * wave * 0.026 * env;
+  off.x /= ASP;
+
+  float m = 1.0 - smoothstep(-0.11, 0.11, dist);
+  vec3 col = mix(getA(mirror(uv + off)), getB(mirror(uv - 0.7 * off)), m);
+
+  // Iridescent crest highlight along the floral ripple.
+  vec3 crestCol = blRich(blPal(ang / (2.0 * PI) + rf * 0.7 - p * 0.8 + uSeed.z), 2.6);
+  col += crestCol * (0.95 * exp(-abs(dist) * 28.0) + 0.38 * pow(max(wave * 0.5 + 0.5, 1e-6), 6.0) * exp(-abs(dist) * 5.0)) * env * (0.85 + 0.5 * rhy.z);
+
+  // Soft pollen bokeh orbs drifting along the expanding floral wave crest.
+  float crestBand = exp(-abs(dist) * 5.5) * env;
+  for (int l = 0; l < 2; l++) {
+    float fl = float(l);
+    vec2 g = (q - c) * (8.5 + 5.0 * fl) - dir * prog * (2.6 + fl) + fl * 13.7;
+    vec2 h = hash22(floor(g) + floor(uSeed.z * 43.0) + fl * 17.0);
+    vec2 bd = fract(g) - 0.5 - (h - 0.5) * 0.45;
+    float br = 0.16 + 0.14 * h.y;
+    float orb = smoothstep(br, br * 0.25, length(bd)) * step(0.45, h.x) * crestBand;
+    col += mix(blRich(blPal(h.y + p + fl * 0.3), 2.4), vec3(1.0), 0.35) * orb * (0.75 + 0.45 * rhy.z);
+  }
+  return col;
+}`,
+
+  // Bloom: radial lotus facets lift and curl on beat steps, revealing
+  // iridescent curved petal undersides before settling flat onto B.
+  'lotus-fold': `${BLOOM_FX}
+vec3 transition(vec2 uv, float p) {
+  if (p <= 0.0) return getA(uv);
+  if (p >= 1.0) return getB(uv);
+  float S = uSpan > 0.25 ? uSpan : 4.0;
+  vec4 rhy = blRhythm(p, S);
+  float prog = mix(p, rhy.y, 0.52);
+
+  vec2 q = toQ(uv);
+  vec2 c = toQ(0.5 + (uSeed.xy - 0.5) * 0.18);
+  vec2 dq = q - c;
+  float r = length(dq);
+  float ang = atan(dq.y, dq.x);
+  float segs = 6.0 + 2.0 * floor(uSeed.y * 3.0);
+  float sector = 2.0 * PI / segs;
+  float idx = floor((ang + PI) / sector);
+  float midA = (idx + 0.5) * sector - PI;
+  float localA = ang - midA;
+
+  // Alternate lotus whorls stagger their fold rhythmically across the bar.
+  float alt = mod(idx, 2.0);
+  float delay = alt * 0.22 + hash11(idx * 3.7 + uSeed.z * 29.0) * 0.18;
+  float lt = clamp((prog - delay) / 0.60, 0.0, 1.0);
+  float theta = ease(lt) * PI;
+  float cf = cos(theta);
+  float sf = sin(theta);
+
+  // Rotate into the sector's radial/tangential frame to curl each petal facet.
+  vec2 radDir = vec2(cos(midA), sin(midA));
+  vec2 tanDir = vec2(-radDir.y, radDir.x);
+  float uRad = dot(dq, radDir);
+  float uTan = dot(dq, tanDir);
+  float curlScale = mix(1.0, 0.78, sf);
+  vec2 srcQ = c + radDir * (uRad / max(abs(cf), 0.18)) * curlScale + tanDir * uTan;
+  vec2 srcUv = mirror(toUv(srcQ));
+
+  vec3 pic = cf >= 0.0 ? getA(srcUv) : getB(srcUv);
+  float sheen = pow(max(sf, 1e-6), 1.4);
+  float edgeGlow = exp(-abs(abs(localA) - 0.5 * sector) * 34.0) * sf;
+  float hue = idx / segs + r * 0.75 + p * 0.65 + uSeed.z;
+  float lobeGloss = 0.5 + 0.5 * cos(localA * segs);
+  vec3 underside = blGlossBand(hue, r * 1.25 + lobeGloss * 0.65 - p * 1.1, 0.35 + 0.65 * lobeGloss);
+
+  // Mid-fold exposes the glossy iridescent petal underside; ends settle cleanly to A or B.
+  float flipMask = smoothstep(0.68, 0.08, abs(cf)) * smoothstep(0.0, 0.08, lt) * smoothstep(1.0, 0.92, lt);
+  vec3 col = mix(pic * mix(1.0, 0.35 + 0.65 * abs(cf), sf), underside, flipMask * 0.88);
+  col += mix(blRich(blPal(hue + 0.35), 2.8), vec3(1.3), 0.45) * (edgeGlow * 0.9 + sheen * exp(-r * 6.0) * 0.55) * (0.85 + 0.45 * rhy.z);
   return col;
 }`,
   // Donk: B inside a five-point star that spins and grows from the middle.

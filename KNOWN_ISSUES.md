@@ -24,8 +24,17 @@ devices in Chromium.
   `bloom-3d` and `bloom-chain` were added later and judged on the same synthetic
   envelope. `bloom-chain` was rewritten as one chain (five link SDFs per step
   instead of fifteen) and measured 54 ms/frame at 1280x720 on lavapipe, so it
-  still needs a real GPU or a lower render scale; `superbloom` and `bloom-3d`
-  were not measured. `fracture` and `blocks`
+  still needs a real GPU or a lower render scale; `superbloom` was not measured.
+  The Bloom extension (`packages/visuals/src/scenes/bloom.ts` and the six `bloom`
+  transitions in `transitions.ts`) was judged on software WebGL (lavapipe) stills
+  and 4-shot sweeps driven by synthetic beat/drop envelopes, not in motion against
+  real audio or on a real GPU: at 640x360 on lavapipe, upgraded multi-species
+  `bloom-3d` measured 15.3 ms, `petal-morph` 6.5 ms, `petal-garden` 22.8 ms,
+  `bloom-vortex` 6.9 ms and `bloom-prism` 4.5 ms; the six rhythmic Bloom
+  transitions (`petal-unfurl`, `corolla-iris`, `petal-cascade`, `kaleido-bloom`,
+  `pollen-pulse`, `lotus-fold`) measured 0.7-1.7 ms at 640x360. They
+  sync their rhythmic pulses to `uSpan` (falling back to 4 beats when unknown) and
+  were not measured against a formal flash-safety limit. `fracture` and `blocks`
   brighten a large part of the frame on every kick; this is outside the strobe cap and
   was not measured against a flash-safety limit.
 - `glass-rex` (scene) and `chomp` (transition) raymarch a T-rex head. They were judged on
@@ -260,7 +269,7 @@ earlier version that switched its loudness every 100 ms hurt the director far mo
   they were tuned under. Small sets run longer (Fossil Record 1.5x, Bloom and Warehouse
   1.2x) so they do not repeat as fast; the multipliers are a guess from the pool sizes,
   not measured on real sets.
-- Transitions (`packages/visuals/src/transitions.ts`, 35 effects) were judged on a
+- Transitions (`packages/visuals/src/transitions.ts`, 51 effects) were judged on a
   contact sheet of two synthetic letter cards at seven progress steps and on one live cube
   in the demo, not in motion against real audio. Cost on software WebGL at 640x360 is
   0.2-0.8 ms for most, 2.8 ms for `zoom` (14 taps) and 5.1 ms for `shatter` (50
@@ -454,8 +463,180 @@ earlier version that switched its loudness every 100 ms hurt the director far mo
   preparing again.
 - The new suburb and ridge files are larger (depth PNGs 2.7 and 3.3 MB at 2752 wide).
 
+- The Inner Landscape extension (December 2026: four new FLUX.1-dev + Depth Pro 2 + LaMa
+  plate + sky-matte depthscapes `lake-portal`, `meadow-veil`, `ashen-grove`, `road-apparition`,
+  subsequently refined to 2752x1536 via FLUX.1-dev img2img; all five older Depth Pro 1 scenes
+  `forest-moon`, `rainbow-stag`, `barren`, `megalodon`, `fallen-rex` also upgraded to 2752x1536
+  with Depth Pro 2 maps; all eleven depthscapes now carry pixel-aligned Depth Pro 2 plate depth
+  in the blue channel via `plate.py --plate-depth`, fixing the float32 `fill_far` sky-leak
+  behind middle-layer trees; upgraded shared `DEPTHSCAPE` silhouette backlight halation,
+  pentimento shimmer and palette-harmonized twilight fog; upgraded
+  `lumen-stag` and `deep`; six `inner` transitions `pentimento`, `portal-veil`, `light-veil`,
+  `mist-part`, `solarize`, `ash-drift`; four extra dark-side mantras) was judged on software
+  WebGL (lavapipe) stills at 960x540 (including Drift=1 parallax checks) and on the 7-step
+  transition contact sheet, never in motion against real audio or on a real GPU. Median
+  rAF frame periods at 640x360 on lavapipe measured 16.7 ms (`lake-portal`, `ashen-grove`,
+  `deep`), 33.3 ms (`meadow-veil`), 50.0 ms (`road-apparition`) and 66.7 ms (`lumen-stag`);
+  the six `inner` transitions measured 0.3-0.8 ms at 640x360. The `portal-veil`, `light-veil`
+  and `solarize` transitions and the new portals/beams draw HDR highlights outside the strobe
+  cap and were not measured against a flash-safety limit. `ashen-grove` and `lake-portal`
+  water reflections are layered approximations rather than raytraced reflections. Because all
+  eleven depthscapes are now 2752x1536, each loaded scene uses more GPU texture memory and
+  `apps/web/public/landscapes/` is larger on disk.
 - Depth Pro and Depth Pro 2 weights are under Apple's research-only, non-commercial licence;
   whether depth maps made with them may be used in a paid show was not checked.
+- Depthscape 2.5D/3D polish & efficiency pass (December 2026: shared `prepassPrograms`
+  cache in `Renderer` compiling 1 shared prepass program across all 11 depthscapes,
+  `activeParam` prepass skip when Lasers=0, 256x256 tileable 4-channel `uNoise` texture on
+  unit 6 replacing heavy per-pixel `fbm`/`fbm3` in fog, laser haze, clouds and water ripples;
+  Hi-Z min/max range gating for flat-tile disocclusion skip, 4-step empty-space leaps and
+  160-step wire budget; unified 4-tap bilateral central-difference normals & silhouette
+  cross; 10-tap Hi-Z god rays with falloff early-out; true z=0 `camO` virtual camera ray
+  origin; border-clearing `laserSource` rigs, Hi-Z-accelerated `traceLaserRay`, smooth
+  world-depth `laserScanPlane` sheets with visible galvo turnaround & tree cast-shadow lanes,
+  haze-coupled beam core optics with early-out guard and smoothly windowed strike halos;
+  `softGlow` highlight knee on portals/veils/halos/flames; organic non-starburst portals,
+  perspective-foreshortened Fresnel water reflections, light-clustered bokeh motes, removed
+  double vignette and dry-rock `reflectY` on `megalodon`/`barren`; `oldSky` guarded against
+  hallucinated dark plate land) was verified on 960x540 software WebGL (lavapipe) stills and
+  synthetic envelopes, never in motion against real audio or on a real GPU. Synchronous
+  (`gl.readPixels`) full-frame median times at 960x540 on lavapipe dropped 25-41% across all
+  tested scenes (`forest-moon` no-laser Drift 0.3: 85.5 -> 58.9 ms, beams Drift 1.0: 112.3 ->
+  71.9 ms with beam overhead cut 22.5 -> 5.5 ms, scan Drift 1.0: 92.3 -> 57.5 ms;
+  `ashen-grove` no-laser: 81.4 -> 51.1 ms, beams: 99.1 -> 60.8 ms, scan: 84.7 -> 56.1 ms;
+  `rainbow-stag` beams: 87.3 -> 54.2 ms; `ridge-omen`: 76.8 -> 45.2 ms; `meadow-veil`: 72.5 ->
+  50.4 ms; `barren` scan: 66.6 -> 49.8 ms; `suburb-portal` & `megalodon`: 42.1 ms).
+- Flux Fill plates and Depth Pro 2 plate depth for the eight depthscapes whose LaMa or
+  first Fill plates still showed through (December 2026; `tools/landscapes/fill.py`,
+  FLUX.1-Fill-dev Q4_K through the ComfyUI stack at `~/comfy`, 30 steps at 1376x768:
+  94-114 s an image, 175-217 s at 1920 wide on the RTX 3080):
+  - `rainbow-stag`: the hole plus a box over the stag's purple aura, which the old plate
+    carried and Drift 1 showed as a glow round the moving stag.
+  - `forest-moon`: the hole plus a ring round the moon's disc, so no branch is cut off at
+    its rim; the disc and its rays are Fill's now.
+  - `meadow-veil`: the hole plus the whole fence: one treeline across the frame.
+  - `lake-portal`: the hole, found at the photo's size (at the plate's it misses the trunk
+    at the left shore); open sky and the far shore to the left edge, no leafy branch.
+  - `road-apparition`: the hole, the poles and the wires (a black-top-hat of the photo
+    over the sky and the trees between them); the road's dashed centre line is a solid
+    line in the plate.
+  - `ashen-grove`: everything below the ridge crest and a blob round each trunk above it,
+    the sky kept, so the ridge silhouette is the photo's and the slabs behind the trunks
+    are gone. Fill drew a hard shoreline (two thin bright lines); rows 402-426 of the
+    plate are a vertical blend between forest and water. Where trunks crossed the sky
+    the plate has faint tonal patches.
+  - `fallen-rex`: the beam's haze band repainted out of `fallen-rex-clean.jpg` (1920 wide,
+    `--keep-size`; the X on the skull and its glow stay), and `fallen-rex-beams.jpg`
+    written again with `beams.py --light-only`, so the haze rides the beam layer. The
+    plate is repainted with the whole skeleton and the green haze round the X masked
+    (`--near 0.35`): no bones, no light shaft.
+  - `megalodon`: the sky right of the dorsal fin repainted with the beam's green light
+    taken out of Fill's input first; the cone that reached the top of the frame is gone
+    from `megalodon-clean.jpg` and rides the beam layer (its light sum went from 7.3 to
+    17.1). A green halo hugging the head stays, as the hit marks do. The plate is
+    repainted with `--near 0.3` from a greyscale input with a box round the shark masked:
+    the "mushy blob" was the shark's own middle, which the hole alone leaves in a plate.
+  Every new plate got a Depth Pro 2 map of itself aligned into the blue channel. Plate
+  depth 0 where Depth Pro 2 calls the plate land, behind real foreground in the hole:
+  `ashen-grove` 0.6% -> 0.0%, `lake-portal` 2.1% -> 0.0% (not the backlog's 4.0% and
+  5.6%, whose definition was not kept). Judged on stills at Drift 1 (software WebGL,
+  960x540, five camera shots a scene, fog and lasers off, before against after): the
+  glow round the stag, the ghost band by the willow, the fence and tree smears, the
+  doubled wires and the slabs behind the trunks are gone; not checked in motion, on a
+  real GPU or with real audio. What Fill did whenever less than all of it was masked:
+  it follows what is left round the hole (the stag's aura came back as a lightning bolt;
+  a beam regrew from the marks on the shark's head in five passes), it paints an object
+  back into a hole shaped like it (trunks), it speckles a ragged hole edge (fill.py takes
+  the median there), and a negated noun comes out ("no skeleton" gave a live dinosaur).
+  The landscapes folder is now 55 MB.
+  - Depth texture format/resolution: 2752x1536 `RGBA8` depth maps (16.9 MB, unmipped) still
+    pack plate depth into 8-bit `B` (can step on smooth slopes) and consume ~43 MB/scene VRAM;
+    moving non-wire scenes to 1920-wide or higher-precision plate depth remains open.
+  - Laser/portal HDR highlights remain unmeasured against a formal flash-safety limit.
+
+- Inner landscape shadows behind foreground items (December 2026, seen in the demo at
+  Drift 1): `ashen-grove` dark shadows behind the trunks; `fallen-rex` dark
+  shadows behind the skeleton; `megalodon` a dark shadow behind the dorsal fin;
+  `lake-portal` a dark (against the sky matte) shadow behind the left tree crown;
+  `suburb-portal` odd edges on the last layer against the sky matte, and the cables
+  glisten (aliasing?); `road-apparition` fine except the cables in front of the dark wood,
+  which carry sky-matte-coloured shadows (the ones against the sky are fine);
+  `rainbow-stag` fine except an outline shadow on the stag itself; `forest-moon` many
+  dark shadows behind the trees. Causes, found on 960x540 software WebGL stills at a fixed
+  pose (eye 0.05, dolly 0.15), never in motion or on a real GPU:
+  1. Plate depth nearer than what the plate shows (Depth Pro 2 reads clouds and Fill's
+     patches as land; quantile matching lifted backgrounds to the depth of the object
+     they hide), so fog, the light and the sky paint shade an uncovered strip as near land.
+     Fixed: `plate.py` `clamp_far` holds plate depth in the hole to the far side of its
+     edge (+0.02) and to 0 where that is sky, except where the plate shows what the photo
+     shows and its depth agrees or calls it sky (`unchanged`, `SAME_TOL` 0.05,
+     `SAME_DEPTH` 0.03): there it takes the photo's depth. That exception was needed
+     because the hole peels the top of a far ridge too, and the first version turned a
+     kept ridge into sky. Applied to the other ten with `--clamp` from their original
+     depth maps (14-40 % of hole pixels changed). The `megalodon` fin shadow is gone;
+     `fallen-rex` is a little cleaner; `forest-moon`, `lake-portal`, `barren`,
+     `meadow-veil` and `ridge-omen` show no visible change. The inverse error stays: Depth
+     Pro 2 puts sky-valued blotches in the `road-apparition` woods (sky paint beside the
+     cables). Lifting them to the far side was tried and dropped: behind the dense willow
+     in `lake-portal` it turned Fill's open sky into land.
+  2. Partly fixed. Fill plates do not match the photo at the silhouettes: `fill.py` bends
+     the fill's shading at the edge of the mask it was given, and the big manual masks put
+     that edge far from the foreground. `forest-moon`'s plate is a dark-rayed starburst
+     where the photo has a misty glow; `rainbow-stag`'s purple aura was masked out.
+     `ashen-grove` has a new plate: `edit.py` (Nano Banana 3 on OpenRouter, $0.06) removed
+     the trunks, log and reeds and kept the photo's ridge, water and sky in place; `fill.py
+     --fill` composed it; `plate.py --registered` took its depth from the photo (the far
+     side only where the edit removed something). Of four models on the price/performance
+     front (rankings in `~/auto_vj-notes/2026-12-10-generative-model-rankings.md`), only
+     Nano Banana 3 kept the registration (2 px at 688 wide, same brightness): both MAI-Image-2.7
+     models reframed the photo, and FLUX 3.1 came out 16 % brighter. On stills at two
+     poses the dark slabs and the broken ridge line are gone. Left open: a dark box where
+     the ridge meets the left frame edge at eye (-0.05, 0.03); one trunk foot whose bark
+     matches the ridge keeps trunk depth; Depth Pro 2 on this plate put the far ridge at
+     infinity, so `--plate-depth` is wrong for it. `forest-moon`, `rainbow-stag` (aura
+     kept), `fallen-rex` and `megalodon` got the same treatment ($0.25 for the four
+     edits; all came back at scale 1.00 and no offset, brightness 0.98-1.14x). The
+     isotropic `fill_far` raised a land "tent" where the stag's head stood against the
+     sky and kept the body's silhouette in the ground, so `--registered` now refines along
+     rows (`row_fill`): sky where the kept pixels left and right are sky, else between
+     them, never nearer than `fill_far`. All five were rerun with it (`ashen-grove`
+     unchanged on stills). The "trunk before the ridge" test now compares with the
+     nearest land behind (sky excluded) instead of requiring a land far side, and the
+     flood-grow is a connected-components pass (`surface_of`, scipy: same output,
+     `megalodon` 80 s instead of over 10 min). Left open: a small pink fragment by the
+     stag's hind leg; a thin dark strip still runs above `fallen-rex`'s back at
+     eye (-0.05, 0.03).
+     Also fixed: Depth Pro 2 called some treeline crowns sky in the old plates, and the
+     sky paint and fog washed them pale (the `road-apparition` blotches). `plate.py
+     --lift` gives land depth to hole pixels whose plate depth is sky but whose plate is
+     darker than 0.6x the photo's sky within 48 texels. Applied to `barren`, `suburb`,
+     `lake-portal`, `meadow-veil` and `road-apparition` (0.04-0.67 % of each picture);
+     not to `ridge`, where the sky is as dark as the land and it put a dark slab over the
+     city glow.
+  3. Mostly fixed in the shader. The photo and plate are mipmapped, and `texture()` at the
+     marched uv picked the mip level from a 2x2 quad whose uvs jump across a depth edge,
+     so every silhouette got a blurry, quad-stepped rim: that was the dotted outlines,
+     `rainbow-stag`'s stair-stepped ghost and most of `forest-moon`'s and `barren`'s
+     speckle. They are now sampled with `textureGrad` on the undisplaced picture point
+     (`gBdx`, `gBdy`). Separately, the march started below a near object whenever it lay
+     between the three level-2 Hi-Z taps that set the start depth (rays span about 140
+     texels at eye 0.05); it now takes five taps at a level whose tiles cover the gap
+     between them. That removed `ashen-grove`'s dark boxes where trunks cross the ridge.
+     Left open: thin wires are still point-sampled by the march, so in motion at 960x540
+     (about 2.9x minification) they break into dots; at 1920x1080 they stay nearly solid.
+     A fix would supersample the march on thin structures (cost unmeasured on a real
+     GPU).
+  4. Fixed in the shader: photo pixels within 1.5 texels beyond a nearer edge carry part
+     of the object; once a move opens the edge by more than about a texel, they take the
+     registered plate instead, so no contour trails the object. Unchanged at rest. In
+     `suburb`, `matte.py` widened the land edge after the plate depth was made, so the
+     crowns' edges may still disagree (the olive fringe; not rechecked).
+  All of the above was checked on 960x540 software-WebGL stills at two poses (eye
+  (0.05, 0) dolly 0.15 and eye (-0.05, 0.03) dolly -0.1) for all eleven scenes, never in
+  motion, on a real GPU or with audio. Also seen and still open: under the `suburb`
+  wires a faint darker ribbon follows each wire in motion (also before these changes);
+  `barren` shows rainbow-coloured tree crowns at large moves (also before); the
+  `lake-portal` willow fronds were not rechecked at large moves.
 
 ## Bridge
 

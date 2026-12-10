@@ -113,6 +113,10 @@ export const BUILT_IN_STINGS: readonly StingDef[] = [
       ['mantra-door', 'Mantra: door', 'every forest is a door'],
       ['mantra-held', 'Mantra: held', 'i am held by the light'],
       ['mantra-sky', 'Mantra: sky', 'breathe. the sky is open'],
+      ['mantra-beneath', 'Mantra: pentimento', 'something luminous waits beneath the surface'],
+      ['mantra-sanctuary', 'Mantra: sanctuary', 'this quiet earth is a sanctuary'],
+      ['mantra-veil', 'Mantra: veil', 'let the sky part gently'],
+      ['mantra-forever', 'Mantra: forever', 'i keep what is tender safe, forever'],
     ] as const
   ).map(([id, name, text]) =>
     builtin(id, name, '', {

@@ -17,6 +17,15 @@ export interface SceneParam {
   index?: number;
 }
 
+export interface ScenePrepass {
+  /** Shadertoy-style fragment body rendered into an RGBA16F target bound to `uPrepass`. */
+  source: string;
+  width: number;
+  height: number;
+  /** Optional `uParams` index; when that slider is <= 0.01 the prepass draw is skipped. */
+  activeParam?: number;
+}
+
 export interface SceneSpec {
   id: string;
   name: string;
@@ -27,6 +36,8 @@ export interface SceneSpec {
   enabled: boolean;
   params: SceneParam[];
   source?: string;
+  /** Optional tiny GPU pre-pass executed right before the main shader and bound to `uPrepass`. */
+  prepass?: ScenePrepass;
   /**
    * Images (same-origin URLs) bound to iChannel1..3, in order, and a fourth to
    * iChannel0 when the scene has no feedback; flipped so v = 0 is the bottom
@@ -36,10 +47,10 @@ export interface SceneSpec {
 }
 
 /**
- * A plain URL is a picture, with mipmaps. `depth16` is 16-bit data packed into
- * red (high byte) and green (low byte): uploaded without mipmaps or colour
- * conversion, so `dot(texture(..).rg, vec2(65280, 255) / 65535)` is exact,
- * filtering included.
+ * A plain URL is a picture, with mipmaps. `depth16` is 16-bit depth packed into
+ * red (high byte) and green (low byte), plate depth in blue and optional soft
+ * sky matte in alpha: uploaded without mipmaps or colour conversion, plus a
+ * conservative 8x8 min/max Hi-Z pyramid bound to `uDepthHiZ`.
  */
 export type SceneImage = string | { url: string; encoding: 'depth16' | 'linear' };
 
@@ -57,6 +68,10 @@ export interface VisualRestore {
   sceneId: string;
   blackout: boolean;
   strobe: { on: boolean; subdivision: number; maxHz: number } | null;
+  /** Per-cut random seed of the active scene so output matches preview on mid-scene opens. */
+  cam?: [number, number, number];
+  /** Seconds since the last DROP so post-drop visuals match on mid-scene opens. */
+  sinceDrop?: number;
 }
 
 export interface SlotState {
@@ -446,20 +461,32 @@ export class ShowState {
   }
 
   restore(visual: VisualRestore): void {
-    this.slotA = this.makeSlot(visual.sceneId);
+    const validCam =
+      Array.isArray(visual.cam) &&
+      visual.cam.length >= 3 &&
+      visual.cam.every((v) => typeof v === 'number' && Number.isFinite(v))
+        ? ([visual.cam[0], visual.cam[1], visual.cam[2]] as [number, number, number])
+        : camSeed(visual.sceneId, 0);
+    this.slotA = this.makeSlot(visual.sceneId, validCam);
     this.slotB = null;
     this.xfadeDur = 0;
     this.blackoutTarget = visual.blackout ? 1 : 0;
     this.blackoutValue = this.blackoutTarget;
     this.strobe = visual.strobe ? { ...visual.strobe } : null;
+    if (typeof visual.sinceDrop === 'number' && Number.isFinite(visual.sinceDrop) && visual.sinceDrop >= 0) {
+      this.sinceDrop = Math.min(NEVER, visual.sinceDrop);
+    }
   }
 
   /** The visual state the output window restores from a snapshot. */
   get visual(): VisualRestore {
+    const active = this.slotB ?? this.slotA;
     return {
-      sceneId: this.slotB ? this.slotB.id : this.slotA.id,
+      sceneId: active.id,
       blackout: this.blackoutTarget > 0.5,
       strobe: this.strobe ? { ...this.strobe } : null,
+      cam: [active.cam[0], active.cam[1], active.cam[2]],
+      sinceDrop: this.sinceDrop,
     };
   }
 
@@ -769,7 +796,7 @@ export class ShowState {
   }
 
   private startScene(id: string, transition: 'hard' | 'xfade', xfadeMs: number, at: number, now: number, fx = ''): void {
-    const slot = this.makeSlot(id);
+    const slot = this.makeSlot(id, camSeed(id, at));
     slot.time = Math.min(0.25, Math.max(0, now - at));
     this.fresh.clear();
     this.fresh.add(slot.serial);
@@ -785,14 +812,14 @@ export class ShowState {
     }
   }
 
-  private makeSlot(id: string): SlotState {
+  private makeSlot(id: string, cam: [number, number, number] = camSeed(id, 0)): SlotState {
     return {
       id,
       time: 0,
       params: this.defaultParams(this.sceneMap.get(id)),
       flow: 0,
       rise: 0,
-      cam: [Math.random(), Math.random(), Math.random()],
+      cam,
       serial: ++this.serial,
     };
   }
@@ -820,6 +847,24 @@ export class ShowState {
     const old = this.defaultParams(before);
     for (let i = 0; i < 8; i++) if (next[i] !== old[i]) slot.params[i] = next[i];
   }
+}
+
+/** Deterministic 3-channel [0, 1) seed from scene id and cut time so preview and output match. */
+function camSeed(id: string, at: number): [number, number, number] {
+  let h = 2166136261;
+  for (let i = 0; i < id.length; i++) {
+    h = Math.imul(h ^ id.charCodeAt(i), 16777619);
+  }
+  const ms = Number.isFinite(at) ? Math.round(at * 1000) : 0;
+  h = Math.imul(h ^ (ms | 0), 16777619);
+  h = Math.imul(h ^ Math.floor(ms / 4294967296), 16777619);
+  const next = (): number => {
+    h = (h + 0x6d2b79f5) | 0;
+    let t = Math.imul(h ^ (h >>> 15), 1 | h);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+  return [next(), next(), next()];
 }
 
 /** State name for a numeric uState, for HUD/debug use. */

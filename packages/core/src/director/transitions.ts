@@ -5,8 +5,8 @@ import type { DirectorState, World } from './types';
 export interface TransitionDef {
   id: string;
   name: string;
-  /** `modern`: VJ-style; `classic`: slideware (cube, page curl...); `extinct`: Extinct Futures wipes; `donk`: Fossil Record novelty. */
-  family: 'modern' | 'classic' | 'extinct' | 'donk';
+  /** `modern`: VJ-style; `classic`: slideware (cube, page curl...); `inner`: Inner Landscape pentimento & portals; `extinct`: Extinct Futures wipes; `bloom`: Bloom rhythmic botanical; `donk`: Fossil Record novelty. */
+  family: 'modern' | 'classic' | 'inner' | 'extinct' | 'bloom' | 'donk';
   /** Reads well over a bar or more. */
   smooth: boolean;
   /** Reads well in a single beat (phrase cuts). */
@@ -48,9 +48,21 @@ export const TRANSITIONS: readonly TransitionDef[] = [
   { id: 'shatter', name: 'Shatter', family: 'classic', smooth: true, punch: true, states: ['GROOVE', 'BUILDUP', 'PEAK'], worlds: ['light'], styles: ['extinct', 'warehouse'] },
   { id: 'blinds', name: 'Blinds', family: 'classic', smooth: true, punch: true, states: ['GROOVE', 'COOLDOWN'], worlds: ['light'], styles: ['extinct'] },
   { id: 'checker', name: 'Checkerboard', family: 'classic', smooth: true, punch: true, states: ['GROOVE', 'COOLDOWN'], worlds: ['light'], styles: ['fossil-record'] },
+  { id: 'pentimento', name: 'Pentimento', family: 'inner', smooth: true, punch: false, states: ['AMBIENT', 'COOLDOWN', 'GROOVE', 'BUILDUP'], worlds: ['dark'], styles: ['inner-landscape'] },
+  { id: 'portal-veil', name: 'Portal veil', family: 'inner', smooth: true, punch: true, states: ['AMBIENT', 'COOLDOWN', 'GROOVE', 'BUILDUP', 'PEAK'], worlds: ['dark'], styles: ['inner-landscape'] },
+  { id: 'light-veil', name: 'Divine shaft', family: 'inner', smooth: true, punch: true, states: ['AMBIENT', 'COOLDOWN', 'GROOVE', 'BUILDUP', 'PEAK'], worlds: ['dark'], styles: ['inner-landscape'] },
+  { id: 'mist-part', name: 'Mist parting', family: 'inner', smooth: true, punch: false, states: ['AMBIENT', 'COOLDOWN', 'GROOVE', 'BUILDUP'], worlds: ['dark'], styles: ['inner-landscape'] },
+  { id: 'solarize', name: 'Spectral halo', family: 'inner', smooth: true, punch: true, states: ['AMBIENT', 'COOLDOWN', 'GROOVE', 'BUILDUP', 'PEAK'], worlds: ['dark'], styles: ['inner-landscape'] },
+  { id: 'ash-drift', name: 'Ember & ash', family: 'inner', smooth: true, punch: false, states: ['AMBIENT', 'COOLDOWN', 'GROOVE', 'BUILDUP'], worlds: ['dark'], styles: ['inner-landscape'] },
   { id: 'aero-wipe', name: 'Aero water wipe', family: 'extinct', smooth: true, punch: true, states: ['AMBIENT', 'COOLDOWN', 'GROOVE', 'BUILDUP', 'PEAK'], worlds: ['light'], styles: ['extinct'] },
   { id: 'ink-bloom', name: 'Vectorhearts ink', family: 'extinct', smooth: true, punch: true, states: ['GROOVE', 'BUILDUP', 'PEAK'], worlds: ['light'], styles: ['extinct'] },
   { id: 'alegria-wipe', name: 'Alegria arm', family: 'extinct', smooth: true, punch: true, states: ['GROOVE', 'BUILDUP', 'PEAK', 'COOLDOWN'], worlds: ['light'], styles: ['extinct'] },
+  { id: 'petal-unfurl', name: 'Petal unfurl', family: 'bloom', smooth: true, punch: true, states: ['AMBIENT', 'COOLDOWN', 'GROOVE', 'BUILDUP', 'PEAK'], worlds: ['light'], styles: ['bloom'] },
+  { id: 'corolla-iris', name: 'Corolla iris', family: 'bloom', smooth: true, punch: true, states: ['GROOVE', 'BUILDUP', 'PEAK', 'COOLDOWN'], worlds: ['light'], styles: ['bloom'] },
+  { id: 'petal-cascade', name: 'Petal cascade', family: 'bloom', smooth: true, punch: true, states: ['AMBIENT', 'COOLDOWN', 'GROOVE', 'BUILDUP', 'PEAK'], worlds: ['light'], styles: ['bloom'] },
+  { id: 'kaleido-bloom', name: 'Kaleido bloom', family: 'bloom', smooth: true, punch: true, states: ['GROOVE', 'BUILDUP', 'PEAK'], worlds: ['light'], styles: ['bloom'] },
+  { id: 'pollen-pulse', name: 'Pollen pulse', family: 'bloom', smooth: true, punch: true, states: ['AMBIENT', 'GROOVE', 'BUILDUP', 'PEAK'], worlds: ['light'], styles: ['bloom'] },
+  { id: 'lotus-fold', name: 'Lotus fold', family: 'bloom', smooth: true, punch: false, states: ['AMBIENT', 'COOLDOWN', 'GROOVE', 'BUILDUP'], worlds: ['light'], styles: ['bloom'] },
   { id: 'star-wipe', name: 'Star wipe', family: 'donk', smooth: true, punch: true, states: ['GROOVE', 'BUILDUP', 'PEAK'], worlds: ['light'], styles: ['fossil-record'] },
   { id: 'heart-wipe', name: 'Heart wipe', family: 'donk', smooth: true, punch: true, states: ['AMBIENT', 'GROOVE', 'COOLDOWN'], worlds: ['light'], styles: ['fossil-record'] },
   { id: 'newspaper', name: 'Newspaper spin', family: 'donk', smooth: true, punch: true, states: ['GROOVE', 'BUILDUP', 'PEAK'], worlds: ['light'], styles: ['fossil-record'] },
