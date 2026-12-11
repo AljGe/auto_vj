@@ -103,11 +103,13 @@ describe('discoverWled', () => {
           : null;
       },
       include: ['10.0.0.9'],
+      subnets: ['10.0.0'],
       concurrency: 8,
     });
     expect(seen).toContain('wled.local');
     expect(seen).toContain('10.0.0.9');
-    expect(seen.some((host) => /^\d+\.\d+\.\d+\.\d+$/.test(host))).toBe(true);
+    expect(seen).toContain('10.0.0.1');
+    expect(seen).toContain('10.0.0.254');
     expect(devices.map((device) => device.host)).toEqual(['10.0.0.9', 'wled.local']);
   });
 });

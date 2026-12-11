@@ -64,10 +64,12 @@ describe('LoudnessMeter', () => {
 
   it('reads silence as very quiet', () => {
     const meter = new LoudnessMeter(SR);
-    const silence = new Float32Array(SR);
+    const silence = new Float32Array(2 * SR);
     for (let i = 0; i < silence.length; i += 128) meter.push(silence.subarray(i, Math.min(silence.length, i + 128)));
     expect(meter.value.shortTerm).toBeLessThan(-60);
     expect(meter.value.energy).toBe(0);
+    // No peak to measure: the peak-to-loudness ratio is not a huge positive number.
+    expect(meter.value.plr).toBe(0);
   });
 });
 

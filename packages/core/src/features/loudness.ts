@@ -189,7 +189,7 @@ export class LoudnessMeter {
       shortTerm: shortTermLufs,
       integrated: this.integratedLoudness(),
       lra: this.values.lra,
-      plr: peakDb - shortTermLufs,
+      plr: peakDb <= -99 ? 0 : peakDb - shortTermLufs,
       peakDb,
       energy: this.values.energy,
     };

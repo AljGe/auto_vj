@@ -86,3 +86,28 @@ test('the scene renders at the chosen or adapted scale, the output at its tier\'
   expect(full.mean).toBeGreaterThan(10);
   expect(full.std).toBeGreaterThan(5);
 });
+
+test('a bfcache pagehide leaves the output renderer alive', async ({ page, context }) => {
+  await page.goto('/?demo=1');
+  await expect
+    .poll(() => page.evaluate(() => document.body.dataset.source), { timeout: 90_000, intervals: [500] })
+    .toBe('demo');
+  const popup = context.waitForEvent('page');
+  await page.getByRole('button', { name: 'Open output window' }).click();
+  const output = await popup;
+  const errors: string[] = [];
+  output.on('pageerror', (err) => errors.push(err.message));
+  await output.waitForLoadState('domcontentloaded');
+  await expect
+    .poll(() => page.evaluate(() => document.body.dataset.output), { timeout: 20_000, intervals: [250] })
+    .toBe('connected');
+  await output.waitForTimeout(2000);
+
+  // A page entering the back/forward cache must keep its renderer.
+  await output.evaluate(() => window.dispatchEvent(new PageTransitionEvent('pagehide', { persisted: true })));
+  const first = await output.screenshot();
+  await output.waitForTimeout(500);
+  const second = await output.screenshot();
+  expect(changedRatio(decodePng(first), decodePng(second))).toBeGreaterThan(0.01);
+  expect(errors).toEqual([]);
+});

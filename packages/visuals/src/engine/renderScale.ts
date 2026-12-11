@@ -78,6 +78,8 @@ export class RenderScaleController {
   private capMs = 0;
   private current = 1;
   private readonly dts: number[] = [];
+  /** Scratch for the percentile sort, reused so a frame does not allocate. */
+  private readonly sortedDts: number[] = [];
   /** 10th and 90th percentile of `dts`, refreshed each update (0 until ten frames). */
   private p10 = 0;
   private p90 = 0;
@@ -101,6 +103,8 @@ export class RenderScaleController {
   private shrink: { from: number; meanDt: number } | null = null;
   private holdUntil = 0;
   private holdFor = CPU_HOLD_MS;
+  /** Consecutive frames without a GPU timing, so a stopped timer falls back to frame times. */
+  private gpuMisses = 0;
 
   constructor(options: Partial<RenderScaleOptions> = {}) {
     this.o = { ...DEFAULTS, ...options };
@@ -164,8 +168,13 @@ export class RenderScaleController {
       }
     }
 
-    if (s.gpu && s.gpu.scale > 0 && s.gpu.scaledMs >= 0) this.timedUpdate(s.gpu, s.busy, s.scene);
-    else if (this.costPerArea <= 0) this.untimedUpdate(s.busy);
+    if (s.gpu && s.gpu.scale > 0 && s.gpu.scaledMs >= 0) {
+      this.gpuMisses = 0;
+      this.timedUpdate(s.gpu, s.busy, s.scene);
+    } else {
+      this.gpuMisses += 1;
+      if (this.costPerArea <= 0 || this.gpuMisses > 30) this.untimedUpdate(s.busy);
+    }
     return this.current;
   }
 
@@ -199,7 +208,10 @@ export class RenderScaleController {
       this.p10 = this.p90 = 0;
       return;
     }
-    const sorted = [...this.dts].sort((a, b) => a - b);
+    const sorted = this.sortedDts;
+    sorted.length = 0;
+    for (const d of this.dts) sorted.push(d);
+    sorted.sort((a, b) => a - b);
     this.p10 = Math.max(4, sorted[Math.floor(sorted.length * 0.1)]);
     this.p90 = sorted[Math.floor(sorted.length * 0.9)];
     // The window moved to a faster display.

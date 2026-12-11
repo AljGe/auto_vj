@@ -1,6 +1,7 @@
 /** Dog Showroom: all five shots compile, load their studio photography and HUD, and render cleanly in WebGL2. */
 import { expect, test } from '@playwright/test';
 import { normalizeVideoManifest } from '../src/control/showroomVideos';
+import { decodePng, luminanceStats } from './png';
 
 const SHOTS = ['dog-reveal', 'dog-stance', 'dog-headlights', 'dog-cold-start', 'dog-profile'] as const;
 
@@ -42,7 +43,10 @@ test('all five dog showroom scenes compile and render with HUD in the output win
     await page.locator(`.tile[data-scene="${id}"] .thumb`).click();
     await expect(page.locator('.tile.live')).toHaveAttribute('data-scene', id, { timeout: 5000 });
     await output.waitForTimeout(1200);
-    await output.screenshot({ path: `e2e-artifacts/showroom-${id}.png` });
+    const shot = await output.screenshot({ path: `e2e-artifacts/showroom-${id}.png` });
+    const stats = luminanceStats(decodePng(shot));
+    expect(stats.mean, `${id} rendered black`).toBeGreaterThan(4);
+    expect(stats.std, `${id} rendered flat`).toBeGreaterThan(3);
     const hasWarn = await page.locator(`.tile[data-scene="${id}"] .badge.warn`).count();
     expect(hasWarn, `${id} failed shader compile`).toBe(0);
   }
@@ -53,6 +57,9 @@ test('all five dog showroom scenes compile and render with HUD in the output win
   await output.waitForTimeout(800);
   await page.evaluate(() => window.autovj!.setSceneParam('dog-reveal', 2, 1));
   await output.waitForTimeout(900);
-  await output.screenshot({ path: 'e2e-artifacts/showroom-dog-reveal-reverse.png' });
+  const reverse = await output.screenshot({ path: 'e2e-artifacts/showroom-dog-reveal-reverse.png' });
+  const reverseStats = luminanceStats(decodePng(reverse));
+  expect(reverseStats.mean, 'dog-reveal reverse rendered black').toBeGreaterThan(4);
+  expect(reverseStats.std, 'dog-reveal reverse rendered flat').toBeGreaterThan(3);
   expect(errors).toEqual([]);
 });

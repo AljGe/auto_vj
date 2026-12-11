@@ -150,7 +150,7 @@ void mainImage(out vec4 outColor, in vec2 fragCoord) {
 
   vec2 impact = vec2(-0.1 + 0.6 * (uCam.z - 0.5), -0.16);
   float di = length((p - impact) * vec2(0.7, 1.4));
-  float ring = uSinceDrop * 0.18;
+  float ring = min(uSinceDrop, 8.0) * 0.18;
   col += vec3(1.8, 0.9, 0.4) * dropGlow * (1.5 * exp(-di * 9.0) + 0.8 * exp(-abs(di - ring) * 40.0) * step(p.y, 0.2));
 
   float plain = -0.17 + 0.015 * gnoise(vec2(p.x * 3.0, 4.0));

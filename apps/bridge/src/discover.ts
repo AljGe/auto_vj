@@ -101,6 +101,8 @@ export interface DiscoverOptions {
   probe?: (host: string) => Promise<WledDeviceInfo | null>;
   /** Extra hosts to probe, e.g. the current target on a NATed host. */
   include?: string[];
+  /** /24 prefixes to scan; defaults to this host's private IPv4 subnets. */
+  subnets?: string[];
   timeoutMs?: number;
   concurrency?: number;
 }
@@ -109,7 +111,7 @@ export interface DiscoverOptions {
 export async function discoverWled(options: DiscoverOptions = {}): Promise<WledDeviceInfo[]> {
   const probe = options.probe ?? ((host: string) => probeWled(host, 80, options.timeoutMs ?? 500));
   const hosts = new Set<string>(['wled.local', ...(options.include ?? [])]);
-  for (const prefix of localSubnets()) {
+  for (const prefix of options.subnets ?? localSubnets()) {
     for (let i = 1; i <= 254; i++) hosts.add(`${prefix}.${i}`);
   }
   const list = [...hosts];

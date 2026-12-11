@@ -1,6 +1,7 @@
 /** Setup tab for the mobile VJ remote (Audio, Output/GPU, Sync, WLED, MIDI, Session QR). */
 
 import { useState } from 'react';
+import { VISUAL_OFFSET_MAX, VISUAL_OFFSET_MIN, WLED_OFFSET_MAX, WLED_OFFSET_MIN } from '../control/syncCalibration';
 import { FPS_CAPS } from '../control/store';
 import type { BeatModelName, GpuMode } from '../control/store';
 import type { VjSessionInfo, VjStateSnapshot } from '../remote/protocol';
@@ -24,7 +25,7 @@ export function SetupTab({
   const s = host.settings;
 
   const nudgeOffset = (delta: number) => {
-    const next = Math.max(-200, Math.min(200, Math.round(s.visualOffsetMs + delta)));
+    const next = Math.max(VISUAL_OFFSET_MIN, Math.min(VISUAL_OFFSET_MAX, Math.round(s.visualOffsetMs + delta)));
     client.send({ action: 'applySettings', patch: { visualOffsetMs: next } });
   };
 
@@ -182,8 +183,8 @@ export function SetupTab({
         <div className="vj-slider-row">
           <input
             type="range"
-            min={-200}
-            max={200}
+            min={VISUAL_OFFSET_MIN}
+            max={VISUAL_OFFSET_MAX}
             step={1}
             value={s.visualOffsetMs}
             onChange={(e) =>
@@ -390,8 +391,8 @@ export function SetupTab({
           </div>
           <input
             type="range"
-            min={-200}
-            max={200}
+            min={WLED_OFFSET_MIN}
+            max={WLED_OFFSET_MAX}
             step={1}
             value={s.wledOffsetMs}
             onChange={(e) =>

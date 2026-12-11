@@ -40,6 +40,8 @@ def option(argv: list[str], name: str, default: str) -> str:
     if name not in argv:
         return default
     at = argv.index(name)
+    if at + 1 >= len(argv):
+        sys.exit(__doc__)
     value = argv[at + 1]
     del argv[at : at + 2]
     return value

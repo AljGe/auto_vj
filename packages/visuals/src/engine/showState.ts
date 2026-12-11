@@ -124,6 +124,11 @@ export interface SlotState {
   /** Seconds since the scene started in this slot (uSceneTime). */
   time: number;
   params: number[];
+  /**
+   * The params frozen when the scene started. Shaders that derive a rate from a
+   * slider read these, so a slider change applies on the next cut, not mid-scene.
+   */
+  rateParams: number[];
   /** Integral of energy dt since the scene started (uFlow). */
   flow: number;
   /** Integral of tension dt since the scene started (uRise). */
@@ -289,6 +294,12 @@ class MonotonicCount {
   value = 0;
   private offset = 0;
   private started = false;
+
+  reset(): void {
+    this.value = 0;
+    this.offset = 0;
+    this.started = false;
+  }
 
   update(raw: number, advance: number, dt: number): number {
     if (!this.started) {
@@ -525,6 +536,32 @@ export class ShowState {
     this.blackoutTarget = visual.blackout ? 1 : 0;
     this.blackoutValue = this.blackoutTarget;
     this.strobe = visual.strobe ? { ...visual.strobe } : null;
+    // Transient state from the previous show must not leak into the restored one.
+    this.cues.length = 0;
+    this.cuesSorted = true;
+    this.envQueue.length = 0;
+    this.envTarget = { kick: 0, snare: 0, mid: 0, air: 0, energy: 0 };
+    this.env = { ...this.envTarget };
+    this.envImmediatePeak = { kick: 0, snare: 0, air: 0 };
+    this.envImmediateDirty = false;
+    this.kickPulse = 0;
+    this.beatCount.reset();
+    this.barCount.reset();
+    this.dropAt = null;
+    this.dropConfTarget = 0;
+    this.dropConf = 0;
+    this.countinFor = null;
+    this.lastSting = null;
+    this.strobeLit = false;
+    this.strobeLitAt = Number.NEGATIVE_INFINITY;
+    this.world = undefined;
+    this.sectionTime = 0;
+    this.lastFrameAt = null;
+    this.sinceDrop = NEVER;
+    this.fullFlash.amp = 0;
+    this.fullFlash.at = Number.NEGATIVE_INFINITY;
+    this.borderFlash.amp = 0;
+    this.borderFlash.at = Number.NEGATIVE_INFINITY;
     if (typeof visual.sinceDrop === 'number' && Number.isFinite(visual.sinceDrop) && visual.sinceDrop >= 0) {
       this.sinceDrop = Math.min(NEVER, visual.sinceDrop);
     }
@@ -716,7 +753,8 @@ export class ShowState {
       this.strobeLit = false;
       return 0;
     }
-    let cycles = Math.max(0.125, s.subdivision);
+    const raw = Number.isFinite(s.subdivision) ? s.subdivision : 1;
+    let cycles = Math.max(0.125, Math.min(8, raw));
     while (cycles > 0.125 && cycles / period > s.maxHz) cycles /= 2;
     const hz = cycles / period;
     if (hz > s.maxHz) {
@@ -874,10 +912,12 @@ export class ShowState {
   }
 
   private makeSlot(id: string, cam: [number, number, number] = camSeed(id, 0)): SlotState {
+    const params = this.defaultParams(this.sceneMap.get(id));
     return {
       id,
       time: 0,
-      params: this.defaultParams(this.sceneMap.get(id)),
+      params,
+      rateParams: params.slice(),
       flow: 0,
       rise: 0,
       cam,
@@ -902,7 +942,9 @@ export class ShowState {
     const next = this.defaultParams(spec);
     const before = previous.get(slot.id);
     if (!before) {
+      // First sight of the spec: the slot was built from defaults, so both copies move.
       slot.params = next;
+      slot.rateParams = next.slice();
       return;
     }
     const old = this.defaultParams(before);

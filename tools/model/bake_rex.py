@@ -167,6 +167,8 @@ def write_png(path, rgb):
 
 
 def main():
+    if len(sys.argv) != 3:
+        sys.exit(__doc__)
     src, out = sys.argv[1], sys.argv[2]
     v, t, mat, names = rest_mesh(src)
     v = to_local(v)

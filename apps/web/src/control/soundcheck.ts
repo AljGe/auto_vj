@@ -17,6 +17,16 @@ export interface SoundcheckBeat {
   downbeat: boolean;
 }
 
+/**
+ * Skips the beats a stalled pump missed instead of emitting them all at once.
+ * Returns the next beat time and how many beats were skipped.
+ */
+export function catchUp(next: number, horizon: number, period: number): { next: number; skipped: number } {
+  if (next >= horizon - period) return { next, skipped: 0 };
+  const skipped = Math.floor((horizon - next) / period);
+  return { next: next + skipped * period, skipped };
+}
+
 /** Map an AudioContext time to control-wall seconds (`performance.now() / 1000`). */
 function contextToWallSec(ctx: AudioContext, targetCtxTime: number): number {
   if (typeof ctx.getOutputTimestamp === 'function') {
@@ -98,6 +108,9 @@ export class SoundcheckClick {
     if (!this.running) return;
     if (this.useWallFallback || !this.ctx) {
       const horizon = performance.now() / 1000 + LOOKAHEAD_S;
+      const caught = catchUp(this.nextWallSec, horizon, PERIOD_S);
+      this.nextWallSec = caught.next;
+      this.beatIndex += caught.skipped;
       while (this.nextWallSec <= horizon) {
         const wallSec = this.nextWallSec;
         const idx = this.beatIndex++;
@@ -108,6 +121,9 @@ export class SoundcheckClick {
     }
     const ctx = this.ctx;
     const horizon = ctx.currentTime + LOOKAHEAD_S;
+    const caught = catchUp(this.nextCtxTime, horizon, PERIOD_S);
+    this.nextCtxTime = caught.next;
+    this.beatIndex += caught.skipped;
     while (this.nextCtxTime <= horizon) {
       const t = this.nextCtxTime;
       const idx = this.beatIndex++;

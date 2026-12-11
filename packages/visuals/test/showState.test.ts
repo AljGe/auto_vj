@@ -185,6 +185,16 @@ describe('ShowState', () => {
     expect(r.frame(14.3).strobeHz).toBeCloseTo(0.5, 6);
   });
 
+  it('survives a non-finite subdivision', () => {
+    const r = rig();
+    r.state.onCue({
+      type: 'cue',
+      at: 10,
+      cue: { kind: 'strobe', on: true, subdivision: Number.POSITIVE_INFINITY as never, maxHz: 3 },
+    });
+    expect(r.frame(10).strobeHz).toBeLessThanOrEqual(3);
+  });
+
   it('never exceeds maxHz when the tempo jumps mid-strobe', () => {
     const r = rig();
     r.state.onCue({ type: 'cue', at: 10, cue: { kind: 'strobe', on: true, subdivision: 2, maxHz: 3 } });
@@ -244,6 +254,46 @@ describe('ShowState', () => {
     const restored = r.frame(10.3);
     expect(restored.slotA.id).toBe('b');
     expect(restored.blackout).toBe(0);
+  });
+
+  it('freezes the rate params at scene start', () => {
+    const r = rig();
+    const withParams = (a: number): SceneSpec[] => [
+      { ...SCENES[0], params: [{ label: 'A', min: 0, max: 1, step: 0.01, default: a }] },
+      SCENES[1],
+    ];
+    r.state.onScenes(withParams(0.2));
+    r.state.restore({ sceneId: 'a', blackout: false, strobe: null });
+    expect(r.frame(10).slotA.rateParams[0]).toBe(0.2);
+
+    r.state.setSceneParam('a', 0, 0.9);
+    const live = r.frame(10.1).slotA;
+    expect(live.params[0]).toBe(0.9);
+    expect(live.rateParams[0]).toBe(0.2);
+
+    // The control persists the slider as the scene's default; the frozen copy waits for a cut.
+    r.state.onScenes(withParams(0.9));
+    expect(r.frame(10.2).slotA.rateParams[0]).toBe(0.2);
+
+    r.state.onCue({ type: 'cue', at: 10.3, cue: { kind: 'cut', sceneId: 'b', transition: 'hard', xfadeMs: 0 } });
+    r.frame(10.4);
+    r.state.onCue({ type: 'cue', at: 10.5, cue: { kind: 'cut', sceneId: 'a', transition: 'hard', xfadeMs: 0 } });
+    const back = r.frame(10.6).slotA;
+    expect(back.params[0]).toBe(0.9);
+    expect(back.rateParams[0]).toBe(0.9);
+  });
+
+  it('drops queued cues and envelopes on restore', () => {
+    const r = rig();
+    r.frame(10);
+    r.state.onCue({ type: 'cue', at: 10.5, cue: { kind: 'flash', amp: 1 } });
+    r.state.onEnv({ type: 'env', wallTime: 10.5, kick: 1, snare: 0, mid: 0, air: 0, energy: 1 });
+    r.state.restore({ sceneId: 'b', blackout: false, strobe: null });
+    const f = r.frame(10.6);
+    expect(f.flash).toBe(0);
+    expect(f.kick).toBe(0);
+    expect(f.section).toBe(0);
+    expect(f.sinceDrop).toBe(1e4);
   });
 
   it('holds envelopes until their wall time plus the visual offset', () => {

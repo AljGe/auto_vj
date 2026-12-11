@@ -108,6 +108,8 @@ export class BeatModelStep implements BeatStepper {
   private steps = 0;
   private generation = 0;
   private inFlight = false;
+  /** The state a run in flight is reading, so a reset can tell it from a fresh one. */
+  private inFlightState: State | null = null;
   /** The three int64 scalars fed every step, rewritten in place. */
   private readonly scalars = new BigInt64Array(3);
 
@@ -147,11 +149,17 @@ export class BeatModelStep implements BeatStepper {
     for (const name of KV_INPUTS) feeds[name] = used.rings.get(name)!.tensor;
     const generation = this.generation;
     this.inFlight = true;
+    this.inFlightState = used;
     let out: Record<string, OrtTensorLike>;
     try {
       out = await this.backend.run(feeds);
+    } catch (err) {
+      // A reset during the failed run owns fresh caches now; the old ones are ours.
+      if (generation !== this.generation) this.releaseState(used);
+      throw err;
     } finally {
       this.inFlight = false;
+      this.inFlightState = null;
     }
     const logits = out['logits'].data;
     const result: [number, number] = [logits[0], logits[1]];
@@ -196,6 +204,7 @@ export class BeatModelStep implements BeatStepper {
     this.generation++;
     // Fresh state: a run in flight may still read the old one (and frees it when it ends).
     if (!this.inFlight) this.releaseState(this.state);
+    else if (this.state !== this.inFlightState) this.releaseState(this.state);
     this.state = this.freshState();
     this.steps = 0;
   }

@@ -71,12 +71,27 @@ export class AudioCapture {
   private workletUrl: string | null = null;
   /** Bumped by every start and stop; an async start that finds it changed backs out. */
   private session = 0;
+  /** The worklet node being built, shared by concurrent callers of the same session. */
+  private creating: Promise<AudioWorkletNode> | null = null;
+  private creatingSession = 0;
 
   /** The current source ended by itself (file played out, share stopped, device unplugged). */
   onEnded: () => void = () => {};
 
   async create(): Promise<AudioWorkletNode> {
     if (this.node) return this.node;
+    if (this.creating && this.creatingSession === this.session) return this.creating;
+    const session = this.session;
+    this.creatingSession = session;
+    this.creating = this.createOnce(session);
+    try {
+      return await this.creating;
+    } finally {
+      this.creating = null;
+    }
+  }
+
+  private async createOnce(session: number): Promise<AudioWorkletNode> {
     const AudioContextCtor = window.AudioContext;
     if (!AudioContextCtor || typeof AudioWorkletNode === 'undefined') {
       throw new UnsupportedBrowserError('this browser has no AudioWorklet support');
@@ -92,6 +107,10 @@ export class AudioCapture {
       this.workletUrl = null;
       await ctx.close();
       throw new UnsupportedBrowserError(`could not load the capture worklet: ${String(err)}`);
+    }
+    if (session !== this.session) {
+      await ctx.close();
+      throw new Superseded('superseded by another source');
     }
     const node = new AudioWorkletNode(ctx, 'autovj-capture', {
       numberOfInputs: 1,

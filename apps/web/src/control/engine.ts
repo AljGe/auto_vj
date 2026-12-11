@@ -67,7 +67,7 @@ const NEUTRAL_PALETTE: [number, number, number][] = [
 
 export class ControlEngine {
   readonly store = new EngineStore();
-  private readonly capture = new AudioCapture();
+  readonly capture = new AudioCapture();
   private readonly channel = new ChannelBus();
   private readonly local = new LocalBus();
   /** Shader source last sent per scene id: a full list goes out only when one changes. */
@@ -523,7 +523,18 @@ export class ControlEngine {
     const maxHz = on ? (settings.flashSafety ? 3 : 8) : 0;
     const now = performance.now() / 1000;
     const at = now + settings.visualOffsetMs / 1000;
-    const cue = { kind: 'strobe' as const, on, subdivision, maxHz };
+    // A remote or a stale caller can send anything; only the union's rates are real.
+    const sub: StrobeSubdivision =
+      subdivision === 16 ||
+      subdivision === 8 ||
+      subdivision === 4 ||
+      subdivision === 2 ||
+      subdivision === 1 ||
+      subdivision === 0.5 ||
+      subdivision === 0.25
+        ? subdivision
+        : 1;
+    const cue = { kind: 'strobe' as const, on, subdivision: sub, maxHz };
     const msg: ChannelMessage = { t: 'cue', type: 'cue', at, cue };
     this.store.set({ manualStrobe: on });
     this.channel.post(msg);
@@ -532,7 +543,7 @@ export class ControlEngine {
       t: 'cue',
       leadMs: Math.round((at - now) * 1000),
       name: 'strobe',
-      detail: `${on ? 'on' : 'off'}:${subdivision}:${maxHz.toFixed(2)}`,
+      detail: `${on ? 'on' : 'off'}:${sub}:${maxHz.toFixed(2)}`,
     });
   }
 
@@ -1071,7 +1082,7 @@ export class ControlEngine {
   async startSyncClick(withWled = true): Promise<void> {
     this.syncClickWithWled = withWled;
     if (this.soundcheck.active) return;
-    if (this.store.get().source !== 'none') {
+    if (this.store.get().source !== 'none' || this.store.get().sourceBusy) {
       this.sourceEpoch++;
       this.leaveSource();
       this.store.set({ source: 'none', sourceBusy: false, fileName: null });
@@ -1114,7 +1125,7 @@ export class ControlEngine {
           this.sendBridge({ t: 'cue', name: 'flash', detail: (beat.downbeat ? 1 : 0.75).toFixed(2), leadMs });
         }
       });
-      this.store.set({ syncClick: true });
+      if (this.soundcheck.active) this.store.set({ syncClick: true });
     } catch (err) {
       this.restoreSyncFlash();
       this.store.set({ syncClick: false, error: `Could not start sync click: ${err instanceof Error ? err.message : String(err)}` });
@@ -1145,6 +1156,10 @@ export class ControlEngine {
 
   dispose(): void {
     this.stopSyncClick();
+    if (this.pendingTimer !== null) {
+      window.clearTimeout(this.pendingTimer);
+      this.pendingTimer = null;
+    }
     if (this.settingsPushTimer !== null) window.clearTimeout(this.settingsPushTimer);
     if (this.previewSyncTimer !== null) window.clearTimeout(this.previewSyncTimer);
     if (this.wledBrightnessTimer !== null) window.clearTimeout(this.wledBrightnessTimer);
@@ -1324,6 +1339,7 @@ export class ControlEngine {
         this.channel.post(this.snapshot());
         break;
       case 'ping':
+        if (typeof msg.t1 !== 'number' || !Number.isFinite(msg.t1)) break;
         this.channel.post({ t: 'pong', t1: msg.t1, t2: performance.now(), timeOrigin: performance.timeOrigin });
         break;
       case 'colors':
@@ -1333,6 +1349,7 @@ export class ControlEngine {
         this.outputSeenAt = performance.now();
         this.outputOpenedAt = 0;
         const output = this.store.get().output;
+        const fps = typeof msg.value === 'number' && Number.isFinite(msg.value) ? msg.value : 0;
         const webgl = msg.ok !== false;
         const scale = typeof msg.scale === 'number' && Number.isFinite(msg.scale) ? msg.scale : null;
         const gpuTimed = msg.gpuTimed === true;
@@ -1345,7 +1362,7 @@ export class ControlEngine {
         if (
           !output.open ||
           !output.connected ||
-          output.fps !== msg.value ||
+          output.fps !== fps ||
           output.webgl !== webgl ||
           output.scale !== scale ||
           output.gpuTimed !== gpuTimed ||
@@ -1356,7 +1373,7 @@ export class ControlEngine {
           output.frameMs !== frameMs
         ) {
           this.store.set({
-            output: { open: true, connected: true, fps: msg.value, webgl, scale, gpuTimed, refreshHz, gpuTier, envAgeMs, doneMs, frameMs },
+            output: { open: true, connected: true, fps, webgl, scale, gpuTimed, refreshHz, gpuTier, envAgeMs, doneMs, frameMs },
           });
         }
         this.checkPerf();

@@ -149,4 +149,38 @@ describe('CrowdEngine', () => {
     expect(b.buildVjState(0).doodles.length).toBe(0);
     expect(b.buildVjState(0).bannedCount).toBe(0);
   });
+  it('caps the per-guest maps and voter sets', () => {
+    const engine = setupEngine();
+    engine.updateSettings({ moderation: 'auto' });
+    const internals = engine as unknown as { cooldowns: Map<string, unknown> };
+    const guest = (i: number): string => `guest-${i.toString().padStart(6, '0')}`;
+    for (let i = 0; i < CROWD_LIMITS.maxGuests + 1; i++) {
+      expect(engine.submitText(guest(i), 'HELLO', 1_000_000).ok).toBe(true);
+    }
+    expect(internals.cooldowns.size).toBe(CROWD_LIMITS.maxGuests);
+
+    // One sting, one vote per guest: the guest past the cap is refused.
+    let last: { ok: boolean } = { ok: true };
+    for (let i = 0; i < CROWD_LIMITS.maxGuests + 1; i++) last = engine.voteSting(guest(i), 'ext-rofl');
+    expect(last.ok).toBe(false);
+  });
+  it('refuses a vote for a sting the current world cannot show', () => {
+    const engine = setupEngine();
+    // The show is in the light world; mantra-1 is a dark-world sting.
+    expect(engine.voteSting('guest-alpha1', 'mantra-1').ok).toBe(false);
+    expect(engine.voteSting('guest-alpha1', 'ext-rofl').ok).toBe(true);
+  });
+  it('keeps the newest approved shoutout at the cap', () => {
+    const engine = setupEngine();
+    const ids: string[] = [];
+    for (let i = 0; i < CROWD_LIMITS.maxShoutouts + 1; i++) {
+      const res = engine.submitText(`guest-${i.toString().padStart(6, '0')}`, `HELLO ${i}`, 1_000_000 + i * 1000);
+      expect(res.ok).toBe(true);
+      if (res.ok) ids.push(res.item.id);
+    }
+    for (const id of ids) engine.approveItem(id);
+    const shoutouts = engine.buildVjState(0).shoutouts.map((s) => s.id);
+    expect(shoutouts).toContain(ids[ids.length - 1]);
+    expect(shoutouts).not.toContain(ids[0]);
+  });
 });

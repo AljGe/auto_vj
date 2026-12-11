@@ -36,7 +36,6 @@ from pathlib import Path
 
 import numpy as np
 from PIL import Image, ImageFilter
-from PIL import Image
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from plate import OUT, box, grow, inpaint  # noqa: E402
 
@@ -55,6 +54,8 @@ def main() -> None:
     scene_id = args[0]
     key = np.array([float(v) for v in args[1].split(",")], dtype=np.float32)
     key /= np.linalg.norm(key)
+    kd = key - key.mean()
+    kd /= np.linalg.norm(kd)
     rgb = np.asarray(Image.open(OUT / f"{scene_id}.jpg").convert("RGB")).astype(np.float32)
     if "--light-only" in sys.argv:
         clean = np.asarray(Image.open(OUT / f"{scene_id}-clean.jpg").convert("RGB")).astype(np.float32)
@@ -66,8 +67,8 @@ def main() -> None:
     # How much of the pixel is beam: its excess along the key colour over its grey.
     grey = rgb.mean(-1, keepdims=True)
     chroma = rgb - grey
-    along = (chroma * (key - key.mean())).sum(-1) / np.linalg.norm(key - key.mean())
-    off = np.linalg.norm(chroma - along[..., None] * (key - key.mean()) / np.linalg.norm(key - key.mean()), axis=-1)
+    along = (chroma * kd).sum(-1)
+    off = np.linalg.norm(chroma - along[..., None] * kd, axis=-1)
     # Beam cores are bright; their haze is grown from them through connected,
     # faintly keyed pixels, so green foliage elsewhere stays. What lies on the
     # subject (the hit marks, the spill) stays in the photo: it already has

@@ -396,7 +396,12 @@ export class HostLink {
     }
     if (msg.t === 'crowdSync' && typeof msg.sync === 'object' && msg.sync !== null) {
       this.crowdSync = msg.sync as CrowdHostSyncState;
-      this.engine.setCrowdSync(this.crowdSync.doodles ?? [], this.crowdSync.stingWeights ?? {});
+      const doodles = Array.isArray(this.crowdSync.doodles) ? this.crowdSync.doodles : [];
+      const weights =
+        this.crowdSync.stingWeights && typeof this.crowdSync.stingWeights === 'object'
+          ? this.crowdSync.stingWeights
+          : {};
+      this.engine.setCrowdSync(doodles, weights);
       return;
     }
     if (msg.t === 'crowdTriggerSting' && typeof msg.stingId === 'string') {

@@ -464,6 +464,8 @@ export class SplatPass {
   private totalBytes = 0;
   private maxBytes: number;
   private disposed = false;
+  /** A program compile failed: retrying every frame would only spam the console. */
+  private failed = false;
   private readonly viewMat = new Float32Array(16);
   private readonly projMat = new Float32Array(16);
   private readonly paletteFlat = new Float32Array(12);
@@ -554,6 +556,7 @@ export class SplatPass {
   }
 
   private ensurePrograms(gl: WebGL2RenderingContext): boolean {
+    if (this.failed) return false;
     if (this.program && this.uniforms && this.fxProgram && this.fxUniforms && this.prepassProgram && this.prepassUniforms && this.quadBuf) {
       return true;
     }
@@ -564,6 +567,7 @@ export class SplatPass {
       if (prog) gl.deleteProgram(prog);
       if (preProg) gl.deleteProgram(preProg);
       if (fxProg) gl.deleteProgram(fxProg);
+      this.failed = true;
       return false;
     }
 
@@ -572,6 +576,7 @@ export class SplatPass {
       gl.deleteProgram(prog);
       gl.deleteProgram(preProg);
       gl.deleteProgram(fxProg);
+      this.failed = true;
       return false;
     }
     gl.bindBuffer(gl.ARRAY_BUFFER, quadBuf);
@@ -947,20 +952,31 @@ export class SplatPass {
     this.gpuTier = null;
   }
 
+  /** Paints the scene's darkest palette stop so a missing splat layer is not a black hole. */
+  private clearDest(gl: WebGL2RenderingContext, f: FrameState, ctx: SplatDrawContext): void {
+    const bg0 = f.palette[0] ?? [0.02, 0.03, 0.05];
+    gl.bindFramebuffer(gl.FRAMEBUFFER, ctx.destFbo);
+    gl.viewport(0, 0, ctx.width, ctx.height);
+    gl.clearColor(bg0[0] * 0.03, bg0[1] * 0.04, bg0[2] * 0.06, 1);
+    gl.clear(gl.COLOR_BUFFER_BIT);
+  }
+
   draw(gl: WebGL2RenderingContext, f: FrameState, slot: SlotState, splat: SceneSplat, ctx: SplatDrawContext): void {
-    if (!this.ensurePrograms(gl)) return;
+    if (!this.ensurePrograms(gl)) {
+      this.clearDest(gl, f, ctx);
+      return;
+    }
     const entry = this.ensureLoaded(gl, splat.url, ctx.frameCounter);
     if (!entry || !entry.texPos || !entry.indexBufs[0] || entry.count === 0) {
-      const bg0 = f.palette[0] ?? [0.02, 0.03, 0.05];
-      gl.bindFramebuffer(gl.FRAMEBUFFER, ctx.destFbo);
-      gl.viewport(0, 0, ctx.width, ctx.height);
-      gl.clearColor(bg0[0] * 0.03, bg0[1] * 0.04, bg0[2] * 0.06, 1);
-      gl.clear(gl.COLOR_BUFFER_BIT);
+      this.clearDest(gl, f, ctx);
       return;
     }
 
     const mrt = this.ensureMrt(gl, ctx.width, ctx.height, ctx.floatTargets);
-    if (!mrt) return;
+    if (!mrt) {
+      this.clearDest(gl, f, ctx);
+      return;
+    }
 
     const lod = this.computeTargetLod(gl, ctx.renderScale ?? 1.0);
     const targetCount = Math.max(1, Math.min(entry.count, Math.round(entry.count * lod)));
@@ -1147,6 +1163,7 @@ export class SplatPass {
 
   dispose(gl: WebGL2RenderingContext | null): void {
     this.disposed = true;
+    this.failed = false;
     this.terminateWorker();
     if (!gl) {
       this.entries.clear();

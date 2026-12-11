@@ -74,8 +74,17 @@ VARIANTS = {
     "large": (243_219_653, "40a1bb746e3e23739a6817d43aa19c68e93ddcab5e5a48cd2afb76920fe40b21", 1, 512, 512),
 }
 
+
+def ensure_upstream() -> None:
+    if not UPSTREAM.exists():
+        subprocess.run(["git", "clone", "-q", "https://github.com/CPJKU/beat_this_live.git", str(UPSTREAM)], check=True)
+    subprocess.run(["git", "-C", str(UPSTREAM), "checkout", "-q", COMMIT], check=True)
+
+
 sys.path.insert(0, str(HERE))
 sys.path.insert(0, str(UPSTREAM))
+# The upstream package must exist before the imports below resolve.
+ensure_upstream()
 
 from beat_this.inference import load_model  # noqa: E402
 from beat_this.model.postprocessor import Postprocessor  # noqa: E402
@@ -111,16 +120,9 @@ OUTPUT_NAMES = [
 ]
 
 
-def ensure_upstream() -> None:
-    if not UPSTREAM.exists():
-        subprocess.run(["git", "clone", "-q", "https://github.com/CPJKU/beat_this_live.git", str(UPSTREAM)], check=True)
-    subprocess.run(["git", "-C", str(UPSTREAM), "checkout", "-q", COMMIT], check=True)
-
-
 def ensure_checkpoint() -> None:
-    if CKPT.exists() and CKPT.stat().st_size == CKPT_BYTES:
-        return
-    subprocess.run(["curl", "-L", "--fail", "--retry", "3", "-o", str(CKPT), CKPT_URL], check=True)
+    if not CKPT.exists() or CKPT.stat().st_size != CKPT_BYTES:
+        subprocess.run(["curl", "-L", "--fail", "--retry", "3", "-o", str(CKPT), CKPT_URL], check=True)
     assert CKPT.stat().st_size == CKPT_BYTES, f"checkpoint size {CKPT.stat().st_size}"
     digest = hashlib.sha256(CKPT.read_bytes()).hexdigest()
     assert digest == CKPT_SHA256, f"checkpoint sha256 {digest}"
@@ -438,7 +440,6 @@ def main() -> None:
     select_variant(parser.parse_args().variant)
     torch.set_grad_enabled(False)
     PUBLIC.mkdir(parents=True, exist_ok=True)
-    ensure_upstream()
     ensure_checkpoint()
 
     model, hparams = load_model(str(CKPT), return_hparams=True)

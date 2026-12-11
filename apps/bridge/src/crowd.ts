@@ -157,6 +157,8 @@ export const CROWD_LIMITS = {
   textCooldownMs: 25_000,
   doodleCooldownMs: 30_000,
   maxWeight: 2.5,
+  /** Ceiling on per-guest maps and voter sets, so a flood cannot grow them without bound. */
+  maxGuests: 4096,
 } as const;
 
 const NEON_COLORS = ['#7be0c0', '#ff6ad5', '#ffd166', '#6ec6ff'] as const;
@@ -395,8 +397,16 @@ export class CrowdEngine {
     if (!entry) {
       entry = { trigger: 0, text: 0, doodle: 0 };
       this.cooldowns.set(guestId, entry);
+      this.capMap(this.cooldowns);
     }
     return entry;
+  }
+
+  /** Drops the oldest entry once a per-guest map is full. */
+  private capMap<K, V>(map: Map<K, V>): void {
+    if (map.size <= CROWD_LIMITS.maxGuests) return;
+    const first = map.keys().next().value;
+    if (first !== undefined) map.delete(first);
   }
 
   /** Curated world-aware stings shown on the soundboard. */
@@ -417,7 +427,7 @@ export class CrowdEngine {
     const guard = this.canInteract(guestId);
     if (!guard.ok) return guard;
     if (!this.settings.allowSoundboard) return { ok: false, error: 'Soundboard is off' };
-    if (typeof stingId !== 'string' || !this.show.stings.some((s) => s.id === stingId)) {
+    if (typeof stingId !== 'string' || !this.visibleStings().some((s) => s.id === stingId)) {
       return { ok: false, error: 'Unknown sting' };
     }
     let voters = this.stingVotes.get(stingId);
@@ -426,7 +436,10 @@ export class CrowdEngine {
       this.stingVotes.set(stingId, voters);
     }
     if (voters.has(guestId)) voters.delete(guestId);
-    else voters.add(guestId);
+    else {
+      if (voters.size >= CROWD_LIMITS.maxGuests) return { ok: false, error: 'Vote limit reached' };
+      voters.add(guestId);
+    }
     return { ok: true };
   }
 
@@ -558,7 +571,10 @@ export class CrowdEngine {
     if (!item) return { ok: false, error: 'Doodle not found' };
     const idx = item.votes.indexOf(guestId);
     if (idx >= 0) item.votes.splice(idx, 1);
-    else item.votes.push(guestId);
+    else {
+      if (item.votes.length >= CROWD_LIMITS.maxGuests) return { ok: false, error: 'Vote limit reached' };
+      item.votes.push(guestId);
+    }
     this.scheduleSave();
     return { ok: true };
   }
@@ -576,11 +592,13 @@ export class CrowdEngine {
       if (!this.show.styles.some((s) => s.id === id)) return { ok: false, error: 'Unknown style' };
       if (this.styleVotes.get(guestId) === id) this.styleVotes.delete(guestId);
       else this.styleVotes.set(guestId, id);
+      this.capMap(this.styleVotes);
       return { ok: true };
     }
     if (!this.show.transitions.some((t) => t.id === id)) return { ok: false, error: 'Unknown transition' };
     if (this.transitionVotes.get(guestId) === id) this.transitionVotes.delete(guestId);
     else this.transitionVotes.set(guestId, id);
+    this.capMap(this.transitionVotes);
     return { ok: true };
   }
 
@@ -658,6 +676,7 @@ export class CrowdEngine {
     const pending = this.items.filter((i) => i.status === 'pending').slice(-CROWD_LIMITS.maxPending);
     const shoutouts = this.items
       .filter((i) => i.status === 'approved' && i.kind === 'text')
+      .sort((a, b) => a.createdAt - b.createdAt)
       .slice(-CROWD_LIMITS.maxShoutouts);
     // Keep doodles with highest votes (tie-break newest) so popular doodles stay in rotation longer.
     const doodles = this.items

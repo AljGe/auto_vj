@@ -49,7 +49,6 @@ class Rig {
   readonly states: DirectorState[] = [];
   wall = 0;
   lastWall = 0;
-  barIndex = 0;
   beatInBar = 0;
   meter = METER;
 
@@ -75,7 +74,6 @@ class Rig {
       period: PERIOD,
       meter: this.meter,
       barStart,
-      barIndex: this.barIndex,
       features,
       detected,
     });
@@ -85,7 +83,6 @@ class Rig {
     this.beatInBar += 1;
     if (this.beatInBar >= this.meter) {
       this.beatInBar = 0;
-      this.barIndex += 1;
     }
     return res;
   }
@@ -335,6 +332,8 @@ describe('ShowDirector drops', () => {
     const rig = new Rig();
     rig.bars(8);
     rig.buildWithGap();
+    const internals = rig.director as unknown as { lastCutBeat: number; recent: string[] };
+    const before = { lastCutBeat: internals.lastCutBeat, recent: internals.recent.slice() };
     rig.kick();
     expect(rig.director.state).toBe('DROP');
     // The features of that beat: nothing happened (a stray onset).
@@ -343,6 +342,9 @@ describe('ShowDirector drops', () => {
     expect(res.mod.state).toBe('BUILDUP');
     expect(ofKind(res.cues, 'strobe').map((s) => s.on)).toEqual([false]);
     expect(ofKind(res.cues, 'sting')).toEqual([]);
+    // The retracted drop left no trace in the cut history.
+    expect(internals.lastCutBeat).toBe(before.lastCutBeat);
+    expect(internals.recent).toEqual(before.recent);
     // The real drop, two beats later, is not locked out by the retracted one.
     rig.beat(GAP);
     rig.kick();
@@ -350,6 +352,23 @@ describe('ShowDirector drops', () => {
     rig.dropBar();
     rig.beat({ levelDb: -6 });
     expect(rig.director.state).toBe('PEAK');
+  });
+
+  it('retracts a provisional drop on a synthetic beat', () => {
+    const rig = new Rig();
+    rig.bars(8);
+    rig.buildWithGap();
+    const internals = rig.director as unknown as { activeSceneId: string };
+    const preDrop = internals.activeSceneId;
+    expect(preDrop).not.toBe('');
+    rig.kick();
+    expect(rig.director.state).toBe('DROP');
+    const res = rig.beat({}, { detected: false });
+    expect(rig.director.state).toBe('BUILDUP');
+    expect(res.mod.state).toBe('BUILDUP');
+    // The cut back to the pre-drop scene lands on the next bar line.
+    rig.beat({}, { barStart: true });
+    expect(ofKind(rig.cues, 'cut').some((c) => c.sceneId === preDrop)).toBe(true);
   });
 
   it('catches an unpredicted drop off the bar line on the fast path', () => {
@@ -655,6 +674,31 @@ describe('ShowDirector strobe', () => {
 });
 
 describe('ShowDirector phrases and scenes', () => {
+  it('clears the transition history on reset', () => {
+    const rig = new Rig();
+    const internals = rig.director as unknown as {
+      recentFx: string[];
+      pickFx: (state: DirectorState, punch: boolean) => string | null;
+    };
+    for (let i = 0; i < 4; i++) internals.pickFx('GROOVE', false);
+    expect(internals.recentFx.length).toBe(3);
+    rig.director.reset();
+    expect(internals.recentFx).toEqual([]);
+  });
+
+  it('re-anchors the phrase when a late detection moves the bar line', () => {
+    const rig = new Rig();
+    rig.beats(3);
+    const director = rig.director;
+    // The bar line is still on beat 1, so the phrase sits two beats in.
+    expect(director.phrase.beat).toBe(2);
+    director.onBarReanchor(METER);
+    expect(director.phrase.beat).toBe(0);
+    // The next bar start continues the phrase from the new anchor.
+    rig.beat({}, { barStart: true });
+    expect(director.phrase.beat).toBe(0);
+  });
+
   it('cuts on phrase boundaries: every 8 bars in GROOVE, every 4 at cutRate 2', () => {
     const run = (cutRate: 1 | 2) => {
       const rig = new Rig({ settings: { cutRate } });

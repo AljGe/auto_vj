@@ -391,7 +391,7 @@ void mainImage(out vec4 outColor, in vec2 fragCoord) {
   float size = mix(0.72, 1.42, uParams[0]);
   float basePetals = 5.0 + floor(uParams[1] * 4.0);
   float glow = mix(0.55, 1.55, uParams[2]);
-  float morphAmt = uParams[3];
+  float morphAmt = uRateParams.w;
   float formation = floor(uCam.x * 3.0);
   float baseSp = uCam.y * 4.0;
   float dropOpen = exp(-max(uSinceDrop, 0.0) * 0.7) * step(0.0, uSinceDrop);
@@ -621,7 +621,7 @@ float pmMap(vec3 p) {
 
 void mainImage(out vec4 outColor, in vec2 fragCoord) {
   vec2 p = centered(fragCoord);
-  float morphAmt = uParams[0];
+  float morphAmt = uRateParams.x;
   pmPetals = 5.0 + floor(uParams[1] * 4.0);
   float dropBurst = exp(-max(uSinceDrop, 0.0) * 0.55) * step(0.0, uSinceDrop);
   pmTwist = mix(0.2, 1.25, uParams[2]) + 0.45 * uTension + 0.30 * dropBurst;
@@ -811,7 +811,7 @@ void mainImage(out vec4 outColor, in vec2 fragCoord) {
   vec2 p = centered(fragCoord);
   pgCell = mix(3.1, 2.05, uParams[0]);
   pgVariety = uParams[1];
-  float drift = mix(0.25, 1.25, uParams[2]);
+  float drift = mix(0.25, 1.25, uRateParams.z);
   float glow = mix(0.55, 1.55, uParams[3]);
   pgBeat = uBeatTime;
   pgSpinBase = uSceneTime * 0.25 + uFlow * 0.42;
@@ -1053,7 +1053,7 @@ float bpMap(vec3 p) {
 void mainImage(out vec4 outColor, in vec2 fragCoord) {
   vec2 p = centered(fragCoord);
   float prism = mix(0.06, 0.30, uParams[0]);
-  float morphSpeed = uParams[1];
+  float morphSpeed = uRateParams.y;
   bpPlump = uParams[2];
   float glow = mix(0.55, 1.55, uParams[3]);
 

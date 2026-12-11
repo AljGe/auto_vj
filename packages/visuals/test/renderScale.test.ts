@@ -40,6 +40,23 @@ function simulate(c: RenderScaleController, sim: Sim, seconds: number, start = 1
 const slowShare = (log: { slow: boolean }[]) => log.filter((f) => f.slow).length / log.length;
 
 describe('RenderScaleController', () => {
+  it('falls back to frame times when GPU timings stop', () => {
+    const c = new RenderScaleController();
+    let t = 1000;
+    c.update({ dtMs: VSYNC, gpu: { scaledMs: 4, fixedMs: 1, scale: 1 }, busy: false }, t);
+    expect(c.timed).toBe(true);
+    // The timer stops reporting: every frame now misses a 60 Hz vsync.
+    let lowest = c.scale;
+    for (let i = 0; i < 120; i++) {
+      t += 40;
+      c.update({ dtMs: 40, gpu: null, busy: false }, t);
+      lowest = Math.min(lowest, c.scale);
+    }
+    // The frame-time path backs off; at the floor it learns the frame is CPU-bound
+    // and restores the scale, so the drop is what proves it engaged.
+    expect(lowest).toBeLessThan(1);
+  });
+
   it('with GPU timings, drops straight to the scale that fits and stays there', () => {
     const c = new RenderScaleController();
     // 30 ms at full scale: 0.6 fits 80 % of a 60 Hz frame with 1 ms of composite.

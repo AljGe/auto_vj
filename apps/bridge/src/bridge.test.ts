@@ -2,6 +2,7 @@ import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises';
 import { createSocket } from 'node:dgram';
 import http from 'node:http';
 import type { AddressInfo } from 'node:net';
+import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -11,9 +12,12 @@ import { MAX_LEAD_MS, OscMap, PHASE_IDLE_MS, type OscArg } from './oscMap';
 import {
   allowedOrigins,
   isInside,
+  isLoopbackRemote,
   MAX_PAYLOAD_BYTES,
   resolveStaticPath,
+  sameWledIdentity,
   startBridge,
+  validWledHost,
   type Bridge,
 } from './server';
 
@@ -461,6 +465,74 @@ describe('WebSocket access', () => {
   });
 });
 
+describe('WebSocket liveness', () => {
+  const bridges: Bridge[] = [];
+  const start = async (options: Parameters<typeof startBridge>[0]): Promise<Bridge> => {
+    const bridge = await startBridge({ port: 0, oscPort: 9, staticDir: null, ...options });
+    bridges.push(bridge);
+    return bridge;
+  };
+
+  afterEach(async () => {
+    await Promise.all(bridges.splice(0).map((bridge) => bridge.close()));
+  });
+
+  it('drops a client that stops reading', async () => {
+    const bridge = await start({ heartbeatMs: 60_000 });
+    const url = `ws://127.0.0.1:${bridge.port}/ws`;
+    const stalled = new WebSocket(url);
+    const sender = new WebSocket(url);
+    const opened = Promise.withResolvers<void>();
+    let count = 0;
+    const ready = (): void => {
+      count += 1;
+      if (count === 2) opened.resolve();
+    };
+    stalled.on('open', ready);
+    sender.on('open', ready);
+    await opened.promise;
+
+    const closed = Promise.withResolvers<void>();
+    stalled.on('close', () => closed.resolve());
+    stalled.on('error', () => closed.resolve());
+    // `ws` keeps its net.Socket on `_socket`; pausing it simulates a stalled reader.
+    const stalledSocket = (stalled as unknown as { _socket: net.Socket })._socket;
+    stalledSocket.pause();
+
+    const payload = JSON.stringify({ t: 'env', kick: 0, snare: 0, mid: 0, air: 0, pad: 'x'.repeat(15_000) });
+    for (let i = 0; i < 1000; i++) sender.send(payload);
+    // Real TCP backpressure: the server only sees a full buffer once the kernel
+    // buffers fill, so this waits on the platform clock rather than a fake one.
+    await new Promise((resolve) => setTimeout(resolve, 400));
+    stalledSocket.resume();
+    await closed.promise;
+    sender.close();
+  }, 15_000);
+
+  it('drops a peer that never answers a ping', async () => {
+    const bridge = await start({ heartbeatMs: 50 });
+    const socket = net.connect(bridge.port, '127.0.0.1');
+    const upgraded = Promise.withResolvers<void>();
+    const closed = Promise.withResolvers<void>();
+    const chunks: Buffer[] = [];
+    socket.on('data', (chunk: Buffer) => {
+      chunks.push(chunk);
+      upgraded.resolve();
+    });
+    socket.on('close', () => closed.resolve());
+    socket.on('error', () => closed.resolve());
+    await new Promise<void>((resolve) => socket.on('connect', () => resolve()));
+    socket.write(
+      `GET /ws HTTP/1.1\r\nHost: 127.0.0.1:${bridge.port}\r\nUpgrade: websocket\r\n` +
+        'Connection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n',
+    );
+    await upgraded.promise;
+    await closed.promise;
+    // The server pinged (0x89) before dropping the peer that never ponged.
+    expect(Buffer.concat(chunks).includes(0x89)).toBe(true);
+  }, 10_000);
+});
+
 describe('OscMap', () => {
   let sent: { address: string; args: OscArg[] }[];
   let map: OscMap;
@@ -619,6 +691,75 @@ describe('OscMap', () => {
   });
 });
 
+describe('WLED identity matching', () => {
+  const lost = { host: '192.168.1.40', port: 21324, leds: 42, mac: 'AA:BB:CC:DD:EE:FF', name: 'Bar' };
+  const device = { host: '192.168.1.41', name: 'Bar', leds: 42, version: '0.14.0' };
+
+  it('matches a device that omits its MAC by name', () => {
+    expect(sameWledIdentity(device, lost)).toBe(true);
+  });
+
+  it('rejects a device with a different name and address', () => {
+    expect(sameWledIdentity({ ...device, host: '192.168.1.99', name: 'Other' }, lost)).toBe(false);
+  });
+
+  it('matches a nameless device that omits its MAC by the address it answered on', () => {
+    expect(sameWledIdentity({ ...device, host: lost.host, name: '' }, lost)).toBe(true);
+    expect(sameWledIdentity({ ...device, host: '192.168.1.99', name: '' }, lost)).toBe(false);
+  });
+});
+
+describe('WLED host validation', () => {
+  it('accepts a bare hostname or IPv4 literal', () => {
+    expect(validWledHost('127.0.0.1')).toBe(true);
+    expect(validWledHost('wled-bar.local')).toBe(true);
+    expect(validWledHost('attacker.example')).toBe(true);
+  });
+
+  it('rejects a port, path, credentials or empty host', () => {
+    expect(validWledHost('127.0.0.1:1234/x')).toBe(false);
+    expect(validWledHost('127.0.0.1:80')).toBe(false);
+    expect(validWledHost('http://127.0.0.1')).toBe(false);
+    expect(validWledHost('user@127.0.0.1')).toBe(false);
+    expect(validWledHost('')).toBe(false);
+  });
+
+  it('treats a non-loopback peer as remote', () => {
+    // Only `socket.remoteAddress` is read, so a minimal stand-in is enough.
+    const remote = { socket: { remoteAddress: '192.168.1.5' } } as unknown as http.IncomingMessage;
+    expect(isLoopbackRemote(remote)).toBe(false);
+    const local = { socket: { remoteAddress: '::ffff:127.0.0.1' } } as unknown as http.IncomingMessage;
+    expect(isLoopbackRemote(local)).toBe(true);
+  });
+});
+
+describe('VJ PIN rate limit', () => {
+  it('locks out a peer after ten wrong PINs', async () => {
+    const bridge = await startBridge({ port: 0, staticDir: null, vjToken: '123456' });
+    const base = `http://127.0.0.1:${bridge.port}`;
+    try {
+      for (let i = 0; i < 10; i++) {
+        expect((await fetch(`${base}/api/vj/auth?token=000000`)).status).toBe(401);
+      }
+      expect((await fetch(`${base}/api/vj/auth?token=000000`)).status).toBe(429);
+      // The lockout outranks a correct PIN until the window expires.
+      expect((await fetch(`${base}/api/vj/auth?token=123456`)).status).toBe(429);
+    } finally {
+      await bridge.close();
+    }
+  }, 10_000);
+
+  it('accepts the right PIN on a fresh bridge', async () => {
+    const bridge = await startBridge({ port: 0, staticDir: null, vjToken: '123456' });
+    const base = `http://127.0.0.1:${bridge.port}`;
+    try {
+      expect((await fetch(`${base}/api/vj/auth?token=123456`)).status).toBe(200);
+    } finally {
+      await bridge.close();
+    }
+  }, 10_000);
+});
+
 describe('WLED API', () => {
   interface WledStatus {
     target: { host: string; port: number; leds: number; mac?: string; name?: string } | null;
@@ -701,6 +842,27 @@ describe('WLED API', () => {
     try {
       expect((await fetch(`${base}/api/wled`)).status).toBe(401);
       expect((await fetch(`${base}/api/wled?token=secret`)).status).toBe(200);
+    } finally {
+      await bridge.close();
+    }
+  }, 10_000);
+
+  it('rejects an out-of-range LED count, port or host', async () => {
+    const bridge = await startBridge({ port: 0, staticDir: null });
+    const base = `http://127.0.0.1:${bridge.port}`;
+    const post = (body: unknown): Promise<Response> =>
+      fetch(`${base}/api/wled`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(body),
+      });
+    try {
+      expect((await post({ host: '127.0.0.1', leds: 1e9 })).status).toBe(400);
+      expect((await post({ host: '127.0.0.1', leds: 0 })).status).toBe(400);
+      expect((await post({ host: '127.0.0.1', udpPort: 70000 })).status).toBe(400);
+      expect((await post({ host: '127.0.0.1', httpPort: 1.5 })).status).toBe(400);
+      expect((await post({ host: '127.0.0.1', fps: 61 })).status).toBe(400);
+      expect((await post({ host: '127.0.0.1:1234/x' })).status).toBe(400);
     } finally {
       await bridge.close();
     }
@@ -820,4 +982,66 @@ describe('WLED output', () => {
       receiver.close();
     }
   }, 10_000);
+});
+
+describe('crowd guest binding', () => {
+  const open = (url: string): Promise<WebSocket> => {
+    const ws = new WebSocket(url);
+    const { promise, resolve, reject } = Promise.withResolvers<WebSocket>();
+    ws.on('open', () => resolve(ws));
+    ws.on('error', reject);
+    return promise;
+  };
+
+  it('rejects a second guest id on one connection', async () => {
+    const bridge = await startBridge({ port: 0, staticDir: null, vjToken: '123456' });
+    const base = `ws://127.0.0.1:${bridge.port}`;
+    const sockets: WebSocket[] = [];
+    try {
+      const host = await open(`${base}/ws/host`);
+      sockets.push(host);
+      host.send(JSON.stringify({ t: 'crowdContext', context: { styles: [{ id: 'bloom', name: 'Bloom' }] } }));
+
+      const vj = await open(`${base}/ws/vj?token=123456`);
+      sockets.push(vj);
+      const vjCrowd: { styleVotes: { id: string; votes: number }[] }[] = [];
+      vj.on('message', (data) => {
+        const msg = JSON.parse(data.toString()) as {
+          t: string;
+          crowd?: { styleVotes: { id: string; votes: number }[] };
+        };
+        if (msg.t === 'vjCrowd' && msg.crowd) vjCrowd.push(msg.crowd);
+      });
+
+      const guest = await open(`${base}/ws/crowd`);
+      sockets.push(guest);
+      const acks: { ok: boolean }[] = [];
+      guest.on('message', (data) => {
+        const msg = JSON.parse(data.toString()) as { t: string; ok?: boolean };
+        if (msg.t === 'crowdAck') acks.push({ ok: msg.ok === true });
+      });
+
+      await vi.waitFor(() =>
+        expect(vjCrowd.some((c) => c.styleVotes.some((v) => v.id === 'bloom'))).toBe(true),
+      );
+
+      guest.send(JSON.stringify({ t: 'votePhrase', guestId: 'guest-alpha1', kind: 'style', id: 'bloom' }));
+      await vi.waitFor(() => expect(acks).toHaveLength(1));
+      expect(acks[0].ok).toBe(true);
+
+      guest.send(JSON.stringify({ t: 'votePhrase', guestId: 'guest-beta22', kind: 'style', id: 'bloom' }));
+      await vi.waitFor(() => expect(acks).toHaveLength(2));
+      expect(acks[1].ok).toBe(false);
+
+      // The first vote stands: one vote, not two.
+      await vi.waitFor(() =>
+        expect(vjCrowd.some((c) => c.styleVotes.some((v) => v.id === 'bloom' && v.votes === 1))).toBe(true),
+      );
+      const last = vjCrowd[vjCrowd.length - 1];
+      expect(last.styleVotes.find((v) => v.id === 'bloom')?.votes).toBe(1);
+    } finally {
+      for (const ws of sockets) ws.close();
+      await bridge.close();
+    }
+  }, 15_000);
 });

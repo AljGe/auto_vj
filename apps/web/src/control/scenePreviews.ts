@@ -24,7 +24,7 @@ const STILL_START = 6;
 const BPM = 124;
 /** Idle ticks before the renderer and its GPU memory are released. */
 const IDLE_TICKS = 150;
-const EMPTY_SLOT: SlotState = { id: '', time: 0, params: [], flow: 0, rise: 0, cam: [0, 0, 0], serial: -1 };
+const EMPTY_SLOT: SlotState = { id: '', time: 0, params: [], rateParams: [], flow: 0, rise: 0, cam: [0, 0, 0], serial: -1 };
 const ZERO_CAM: [number, number, number] = [0, 0, 0];
 
 interface Job {
@@ -285,10 +285,12 @@ export class ScenePreviews {
 
   private makeSlot(spec: SceneSpec, time: number): SlotState {
     const h = hash(spec.id);
+    const p = params(spec);
     return {
       id: spec.id,
       time,
-      params: params(spec),
+      params: p,
+      rateParams: p.slice(),
       flow: 0.6 * time,
       rise: 0.3 * time,
       cam: [h, hash(`${spec.id}:1`), hash(`${spec.id}:2`)],

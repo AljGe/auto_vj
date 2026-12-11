@@ -7,7 +7,10 @@ const engine = new ControlEngine();
 const root = document.getElementById('root');
 if (root) createRoot(root).render(<App engine={engine} />);
 void engine.start();
-window.addEventListener('pagehide', () => engine.dispose());
+window.addEventListener('pagehide', (event) => {
+  // A page going into the back/forward cache comes back as it was.
+  if (!event.persisted) engine.dispose();
+});
 
 if (new URLSearchParams(window.location.search).get('demo') === '1') {
   const unsubscribe = engine.store.subscribe(() => {

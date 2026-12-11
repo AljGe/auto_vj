@@ -21,9 +21,9 @@ function buildSpzV2(
     scale: [number, number, number];
     quat: [number, number, number, number]; // xyzw
   }[],
+  fracBits = 12,
 ): ArrayBuffer {
   const n = splats.length;
-  const fracBits = 12;
   const header = new ArrayBuffer(16);
   const dv = new DataView(header);
   dv.setUint32(0, 0x5053474e, true);
@@ -83,6 +83,14 @@ function buildSpzV2(
 }
 
 describe('SPZ v2 decoder and counting sort', () => {
+  it('rejects a header with impossible fractional bits', async () => {
+    const buf = buildSpzV2(
+      [{ pos: [0, 0, -1], rgb: [0.5, 0.5, 0.5], alpha: 1, scale: [0.1, 0.1, 0.1], quat: [0, 0, 0, 1] }],
+      32,
+    );
+    await expect(decodeSpz(buf)).rejects.toThrow(/fractional bits/);
+  });
+
   it('decodes gzipped SPZ v2 positions, colors, alphas and symmetric 3x3 covariances', async () => {
     const buf = buildSpzV2([
       { pos: [-1.25, 0.5, -4.5], rgb: [0.8, 0.4, 0.2], alpha: 0.9, scale: [0.1, 0.2, 0.3], quat: [0, 0, 0, 1] },
@@ -212,7 +220,11 @@ describe('SPZ v2 decoder and counting sort', () => {
       barTime: 10.125,
       phrasePhase: 0.25,
       sinceDrop: 0.4,
-      sectionTime: 4,
+      section: 4,
+      lastSting: null,
+      period: 0.5,
+      meter: 4,
+      strobeHz: 0,
       dropIn: 8,
       dropConf: 0.7,
       anticipation: 0.5,

@@ -187,7 +187,7 @@ vec3 sgTap(vec2 c, float frame) {
 StagHit sgStag(vec2 q, float phase) {
   StagHit h = StagHit(vec3(0.0, 0.0, 1.0), 0.0, 0.0, 1e3, 0.0);
   vec2 c = (q * SG_TALL + vec2(0.0, SG_FEET)) * SG_CELL.y + vec2(SG_CELL.x * 0.5, 0.0);
-  if (SG_RES.x < 1.0 || any(lessThan(c, vec2(0.0))) || any(greaterThan(c, SG_CELL))) return h;
+  if (any(lessThan(c, vec2(0.0))) || any(greaterThan(c, SG_CELL))) return h;
   float f = fract(phase) * SG_FRAMES;
   float f0 = floor(f);
   vec3 s = mix(sgTap(c, f0), sgTap(c, mod(f0 + 1.0, SG_FRAMES)), f - f0);

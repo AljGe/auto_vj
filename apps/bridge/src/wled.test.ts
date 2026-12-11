@@ -8,6 +8,7 @@ import {
   encodeDrgb,
   encodeRealtime,
   initialWledState,
+  MAX_WLED_LEDS,
   renderBar,
   WledController,
   WledSink,
@@ -113,6 +114,15 @@ describe('renderBar', () => {
     expect(atCut.some((value) => value > 200)).toBe(true);
     expect([...atCut]).not.toEqual([...after]);
   });
+
+  it('renders nothing for a non-finite LED count', () => {
+    expect(renderBar(state(), 0, Infinity)).toHaveLength(0);
+    expect(renderBar(state(), 0, NaN)).toHaveLength(0);
+  });
+
+  it('caps the LED count at MAX_WLED_LEDS', () => {
+    expect(renderBar(state(), 0, 1e9)).toHaveLength(MAX_WLED_LEDS * 3);
+  });
 });
 
 describe('WledSink', () => {
@@ -130,6 +140,11 @@ describe('WledSink', () => {
     expect(packets[0][0]).toBe(2);
     expect(packets[0].length).toBe(2 + 8 * 3);
     expect(packets[0].subarray(2).some((value) => value > 0)).toBe(true);
+  });
+
+  it('caps an absurd LED count instead of allocating it', () => {
+    const sink = new WledSink({ leds: 1e9, send: () => {}, now: () => 0 });
+    expect(sink.frame(0)).toHaveLength(MAX_WLED_LEDS * 3);
   });
 
   it('holds a cue until its lead time', () => {
@@ -433,6 +448,27 @@ describe('detectWled', () => {
     } finally {
       server.close();
     }
+  });
+
+  it('bounds the UDP port it reads', async () => {
+    const serve = async (udpport: number): Promise<number> => {
+      const server = createServer((_req, res) => {
+        res.setHeader('Content-Type', 'application/json');
+        res.end(JSON.stringify({ leds: { count: 42 }, udpport }));
+      });
+      const listening = Promise.withResolvers<void>();
+      server.listen(0, '127.0.0.1', () => listening.resolve());
+      await listening.promise;
+      const port = (server.address() as AddressInfo).port;
+      try {
+        const device = await detectWled('127.0.0.1', port);
+        return device?.udpPort ?? 0;
+      } finally {
+        server.close();
+      }
+    };
+    expect(await serve(70000)).toBe(65535);
+    expect(await serve(21324.5)).toBe(21324);
   });
 
   it('returns null when the device is unreachable', async () => {

@@ -15,7 +15,7 @@ import { detectLanIpv4, generateSessionPin } from './lan.js';
 import { parseBridgeMessage, type BridgeMessage } from './messages.js';
 import { OscMap } from './oscMap.js';
 import { encodeQr } from './qr.js';
-import { detectWled, WledController, type WledTarget } from './wled.js';
+import { detectWled, MAX_WLED_LEDS, WledController, type WledTarget } from './wled.js';
 import { discoverWled, pickWledDevice, type WledDeviceInfo } from './discover.js';
 
 const MIME: Record<string, string> = {
@@ -47,6 +47,10 @@ export const DEFAULT_HOST = '127.0.0.1';
 export const MAX_PAYLOAD_BYTES = 16 * 1024;
 /** Largest control-plane message on `/ws/host` and `/ws/vj` (scene catalog, SVG/shader import). */
 export const MAX_CONTROL_PAYLOAD_BYTES = 512 * 1024;
+/** A client that stops reading is dropped once this much is queued for it. */
+const MAX_BUFFERED_BYTES = 1 << 20;
+/** How often a silent peer is pinged; two missed intervals drop it. */
+const HEARTBEAT_MS = 30_000;
 const LOOPBACK_NAMES = ['localhost', '127.0.0.1', '[::1]'];
 const DEV_PORTS = [5173, 4173];
 const LOG_INTERVAL_MS = 5000;
@@ -85,6 +89,8 @@ export interface BridgeOptions {
   wled?: WledOptions;
   /** Called when the WLED target changes at runtime, so the caller can persist it. */
   onWledChange?: (target: WledTarget | null) => void;
+  /** Dead-peer ping interval; tests shorten it. */
+  heartbeatMs?: number;
 }
 
 export interface Bridge {
@@ -106,10 +112,26 @@ export function isLoopbackHost(host: string): boolean {
   return name === 'localhost' || name === '::1' || /^127(\.\d{1,3}){3}$/.test(name);
 }
 
-function isLoopbackRemote(req: http.IncomingMessage): boolean {
+export function isLoopbackRemote(req: http.IncomingMessage): boolean {
   const remote = req.socket.remoteAddress ?? '';
   const bare = remote.startsWith('::ffff:') ? remote.slice(7) : remote;
   return isLoopbackHost(bare);
+}
+
+/** A DNS name or IPv4 literal: no port, path, credentials or IPv6 brackets. */
+const WLED_HOST = /^(?:[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?\.)*[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?$/;
+
+/** True when `host` is a bare hostname or IPv4 address the bridge may dial. */
+export function validWledHost(host: string): boolean {
+  return (
+    host.length > 0 &&
+    host.length <= 253 &&
+    !host.includes(':') &&
+    !host.includes('/') &&
+    !host.includes('\\') &&
+    !host.includes('@') &&
+    WLED_HOST.test(host)
+  );
 }
 
 function rejectUpgrade(socket: import('node:stream').Duplex, status: number, message: string): void {
@@ -118,8 +140,13 @@ function rejectUpgrade(socket: import('node:stream').Duplex, status: number, mes
 }
 
 /** True when a discovered device is the one a lost target described. */
-function sameWledIdentity(device: WledDeviceInfo, lost: WledTarget): boolean {
-  if (lost.mac) return device.mac?.toLowerCase() === lost.mac.toLowerCase();
+export function sameWledIdentity(device: WledDeviceInfo, lost: WledTarget): boolean {
+  if (lost.mac) {
+    if (device.mac !== undefined) return device.mac.toLowerCase() === lost.mac.toLowerCase();
+    // A device that omits its MAC is matched by name, then by the address it answered on.
+    if (lost.name && device.name) return device.name === lost.name;
+    return device.host === lost.host;
+  }
   if (lost.name) return device.name === lost.name;
   return true;
 }
@@ -225,6 +252,19 @@ export async function startBridge(options: BridgeOptions = {}): Promise<Bridge> 
   const crowd = new CrowdEngine({ sessionFile: options.sessionFile ?? null });
   await crowd.load();
   const log = throttledLog();
+  const heartbeatMs = options.heartbeatMs ?? HEARTBEAT_MS;
+
+  /** Sends unless the peer is gone or has stopped reading; a stalled peer is dropped. */
+  const sendSafe = (client: WebSocket, text: string): void => {
+    if (client.readyState !== WebSocket.OPEN) return;
+    if (client.bufferedAmount > MAX_BUFFERED_BYTES) {
+      client.terminate();
+      return;
+    }
+    client.send(text, (err) => {
+      if (err) log(`bridge: relay failed: ${err.message}`);
+    });
+  };
 
   const udp = new osc.UDPPort({
     // A socket bound to loopback cannot reach another machine.
@@ -278,11 +318,11 @@ export async function startBridge(options: BridgeOptions = {}): Promise<Bridge> 
         log(`bridge: WLED ${lost.host} unreachable; no replacement found`);
         return;
       }
-      const detected = await detectWled(picked.host, 80);
+      const detected = await detectWled(picked.host, lost.httpPort);
       if (!detected) return;
       const target: WledTarget = {
         host: picked.host,
-        httpPort: 80,
+        httpPort: lost.httpPort ?? 80,
         port: detected.udpPort,
         leds: detected.leds,
         ...(detected.mac ? { mac: detected.mac } : {}),
@@ -378,15 +418,45 @@ export async function startBridge(options: BridgeOptions = {}): Promise<Bridge> 
       }
       const host = typeof body.host === 'string' ? body.host.trim() : '';
       if (!host) return json(res, 400, { error: 'host required' });
-      const httpPort = typeof body.httpPort === 'number' && body.httpPort > 0 ? Math.floor(body.httpPort) : 80;
+      if (!validWledHost(host)) return json(res, 400, { error: 'invalid host' });
+      if (
+        body.leds !== undefined &&
+        (typeof body.leds !== 'number' || !Number.isFinite(body.leds) || body.leds < 1 || body.leds > MAX_WLED_LEDS)
+      ) {
+        return json(res, 400, { error: `leds must be 1..${MAX_WLED_LEDS}` });
+      }
+      if (
+        body.httpPort !== undefined &&
+        (typeof body.httpPort !== 'number' ||
+          !Number.isInteger(body.httpPort) ||
+          body.httpPort < 1 ||
+          body.httpPort > 65535)
+      ) {
+        return json(res, 400, { error: 'httpPort must be an integer 1..65535' });
+      }
+      if (
+        body.udpPort !== undefined &&
+        (typeof body.udpPort !== 'number' ||
+          !Number.isInteger(body.udpPort) ||
+          body.udpPort < 1 ||
+          body.udpPort > 65535)
+      ) {
+        return json(res, 400, { error: 'udpPort must be an integer 1..65535' });
+      }
+      if (
+        body.fps !== undefined &&
+        (typeof body.fps !== 'number' || !Number.isInteger(body.fps) || body.fps < 1 || body.fps > 60)
+      ) {
+        return json(res, 400, { error: 'fps must be an integer 1..60' });
+      }
+      const httpPort = typeof body.httpPort === 'number' ? body.httpPort : 80;
       const detected = await detectWled(host, httpPort);
       const leds =
-        typeof body.leds === 'number' && body.leds > 0 ? Math.floor(body.leds) : (detected?.leds ?? 30);
-      const port =
-        typeof body.udpPort === 'number' && body.udpPort > 0
-          ? Math.floor(body.udpPort)
-          : (detected?.udpPort ?? 21324);
-      const fps = typeof body.fps === 'number' && body.fps > 0 ? Math.floor(body.fps) : undefined;
+        typeof body.leds === 'number'
+          ? Math.floor(body.leds)
+          : Math.min(MAX_WLED_LEDS, Math.max(1, detected?.leds ?? 30));
+      const port = typeof body.udpPort === 'number' ? body.udpPort : (detected?.udpPort ?? 21324);
+      const fps = typeof body.fps === 'number' ? body.fps : undefined;
       const target: WledTarget = {
         host,
         httpPort,
@@ -425,6 +495,24 @@ export async function startBridge(options: BridgeOptions = {}): Promise<Bridge> 
     return json(res, 404, { error: 'not found' });
   };
 
+  // A 6-digit PIN is guessable, so a peer that keeps failing is locked out for
+  // a minute. The map is per bridge and pruned once it grows past a page of IPs.
+  const AUTH_WINDOW_MS = 60_000;
+  const AUTH_MAX_FAILURES = 10;
+  const authFailures = new Map<string, { count: number; resetAt: number }>();
+  const authBlocked = (ip: string, now = Date.now()): boolean => {
+    const entry = authFailures.get(ip);
+    return entry !== undefined && now < entry.resetAt && entry.count >= AUTH_MAX_FAILURES;
+  };
+  const noteAuthFailure = (ip: string, now = Date.now()): void => {
+    const entry = authFailures.get(ip);
+    if (!entry || now >= entry.resetAt) authFailures.set(ip, { count: 1, resetAt: now + AUTH_WINDOW_MS });
+    else entry.count += 1;
+    if (authFailures.size > 1024) {
+      for (const [key, value] of authFailures) if (now >= value.resetAt) authFailures.delete(key);
+    }
+  };
+
   const serve = async (req: http.IncomingMessage, res: http.ServerResponse): Promise<void> => {
     for (const [key, value] of Object.entries(CROSS_ORIGIN_HEADERS)) res.setHeader(key, value);
     const origin = req.headers.origin;
@@ -447,7 +535,11 @@ export async function startBridge(options: BridgeOptions = {}): Promise<Bridge> 
       } catch {
         return json(res, 400, { error: 'bad request' });
       }
+      const ip = req.socket.remoteAddress ?? '';
+      if (authBlocked(ip)) return json(res, 429, { error: 'too many attempts' });
       const ok = tokenMatches(vjToken, url.searchParams.get('token'));
+      if (ok) authFailures.delete(ip);
+      else noteAuthFailure(ip);
       return json(res, ok ? 200 : 401, { ok });
     }
     if (pathname === '/api/session' && req.method === 'GET') {
@@ -476,6 +568,7 @@ export async function startBridge(options: BridgeOptions = {}): Promise<Bridge> 
       if (token && !tokenMatches(token, given) && !tokenMatches(vjToken, given)) {
         return json(res, 401, { error: 'unauthorized' });
       }
+      if (!token && !isLoopbackRemote(req)) return json(res, 401, { error: 'unauthorized' });
       return handleWledApi(req, res, url);
     }
     const reply = (status: number, body: string): void => {
@@ -631,11 +724,7 @@ export async function startBridge(options: BridgeOptions = {}): Promise<Bridge> 
 
   const broadcast = (clients: Set<WebSocket>, text: string, exclude?: WebSocket): void => {
     for (const client of clients) {
-      if (client !== exclude && client.readyState === WebSocket.OPEN) {
-        client.send(text, (err) => {
-          if (err) log(`bridge: relay failed: ${err.message}`);
-        });
-      }
+      if (client !== exclude) sendSafe(client, text);
     }
   };
 
@@ -647,6 +736,24 @@ export async function startBridge(options: BridgeOptions = {}): Promise<Bridge> 
   for (const s of [wss, hostWss, vjWss, crowdWss]) {
     s.on('error', (err) => log(`bridge: WebSocket server error: ${err.message}`));
   }
+
+  // A peer that never answers a ping, or that stops reading, is dropped so a
+  // dead tab cannot pin memory or stall the relay.
+  const alive = new WeakSet<WebSocket>();
+  const heartbeat = setInterval(() => {
+    for (const s of [wss, hostWss, vjWss, crowdWss]) {
+      for (const client of s.clients) {
+        if (client.readyState !== WebSocket.OPEN) continue;
+        if (client.bufferedAmount > MAX_BUFFERED_BYTES || !alive.has(client)) {
+          client.terminate();
+          continue;
+        }
+        alive.delete(client);
+        client.ping();
+      }
+    }
+  }, heartbeatMs);
+  heartbeat.unref?.();
 
   server.on('upgrade', (req, socket, head) => {
     let url: URL;
@@ -676,16 +783,23 @@ export async function startBridge(options: BridgeOptions = {}): Promise<Bridge> 
       const hasToken = token ? tokenMatches(token, given) || tokenMatches(vjToken, given) : tokenMatches(vjToken, given);
       const local = isLoopbackRemote(req);
       if (token && !hasToken) return rejectUpgrade(socket, 401, 'Unauthorized');
-      if (!local && !hasToken) return rejectUpgrade(socket, 401, 'Unauthorized');
+      if (!local && !hasToken) {
+        noteAuthFailure(req.socket.remoteAddress ?? '');
+        return rejectUpgrade(socket, 401, 'Unauthorized');
+      }
       if (originHeader && !originOk) return rejectUpgrade(socket, 403, 'Forbidden');
       return hostWss.handleUpgrade(req, socket, head, (ws) => hostWss.emit('connection', ws, req));
     }
 
     if (url.pathname === '/ws/vj') {
+      const ip = req.socket.remoteAddress ?? '';
+      if (authBlocked(ip)) return rejectUpgrade(socket, 429, 'Too Many Requests');
       if (!tokenMatches(vjToken, given)) {
+        noteAuthFailure(ip);
         log(`bridge: rejected /ws/vj without valid PIN from ${req.socket.remoteAddress}`);
         return rejectUpgrade(socket, 401, 'Unauthorized');
       }
+      authFailures.delete(ip);
       if (originHeader && !originOk) {
         log(`bridge: rejected /ws/vj from origin ${JSON.stringify(originHeader)}`);
         return rejectUpgrade(socket, 403, 'Forbidden');
@@ -702,6 +816,8 @@ export async function startBridge(options: BridgeOptions = {}): Promise<Bridge> 
   });
 
   wss.on('connection', (ws) => {
+    alive.add(ws);
+    ws.on('pong', () => alive.add(ws));
     ws.on('error', (err) => log(`bridge: WebSocket error: ${err.message}`));
     ws.on('message', (data, isBinary) => {
       if (isBinary) return;
@@ -746,9 +862,7 @@ export async function startBridge(options: BridgeOptions = {}): Promise<Bridge> 
     for (const client of crowdWss.clients) {
       if (client.readyState !== WebSocket.OPEN) continue;
       const guestId = crowdGuests.get(client) ?? null;
-      client.send(JSON.stringify({ t: 'crowdState', state: crowd.buildGuestState(guestId, count) }), (err) => {
-        if (err) log(`bridge: crowd send failed: ${err.message}`);
-      });
+      sendSafe(client, JSON.stringify({ t: 'crowdState', state: crowd.buildGuestState(guestId, count) }));
     }
   };
 
@@ -769,10 +883,12 @@ export async function startBridge(options: BridgeOptions = {}): Promise<Bridge> 
   };
 
   hostWss.on('connection', (ws) => {
+    alive.add(ws);
+    ws.on('pong', () => alive.add(ws));
     ws.on('error', (err) => log(`bridge: host socket error: ${err.message}`));
     broadcastSession();
-    ws.send(JSON.stringify({ t: 'crowdSync', sync: crowd.buildHostSync() }));
-    if (vjWss.clients.size > 0) ws.send(JSON.stringify({ t: 'vjSync' }));
+    sendSafe(ws, JSON.stringify({ t: 'crowdSync', sync: crowd.buildHostSync() }));
+    if (vjWss.clients.size > 0) sendSafe(ws, JSON.stringify({ t: 'vjSync' }));
     ws.on('message', (data, isBinary) => {
       if (isBinary) return;
       const text = data.toString();
@@ -823,10 +939,12 @@ export async function startBridge(options: BridgeOptions = {}): Promise<Bridge> 
   });
 
   vjWss.on('connection', (ws) => {
+    alive.add(ws);
+    ws.on('pong', () => alive.add(ws));
     ws.on('error', (err) => log(`bridge: VJ socket error: ${err.message}`));
-    ws.send(JSON.stringify({ t: 'session', ...sessionInfo() }));
-    ws.send(JSON.stringify({ t: 'vjCrowd', crowd: crowd.buildVjState(crowdWss.clients.size) }));
-    if (lastHostState) ws.send(lastHostState);
+    sendSafe(ws, JSON.stringify({ t: 'session', ...sessionInfo() }));
+    sendSafe(ws, JSON.stringify({ t: 'vjCrowd', crowd: crowd.buildVjState(crowdWss.clients.size) }));
+    if (lastHostState) sendSafe(ws, lastHostState);
     broadcast(hostWss.clients, JSON.stringify({ t: 'vjSync' }));
     broadcastSession();
     ws.on('message', (data, isBinary) => {
@@ -839,7 +957,7 @@ export async function startBridge(options: BridgeOptions = {}): Promise<Bridge> 
         return;
       }
       if (msg.t === 'ping') {
-        ws.send(JSON.stringify({ t: 'pong', now: Date.now() }));
+        sendSafe(ws, JSON.stringify({ t: 'pong', now: Date.now() }));
         return;
       }
       if (msg.t === 'vjCrowdCmd') {
@@ -869,7 +987,7 @@ export async function startBridge(options: BridgeOptions = {}): Promise<Bridge> 
       }
       if (msg.t === 'vjCmd') {
         if (hostWss.clients.size === 0) {
-          ws.send(JSON.stringify({ t: 'vjError', message: 'Host laptop is not connected' }));
+          sendSafe(ws, JSON.stringify({ t: 'vjError', message: 'Host laptop is not connected' }));
           return;
         }
         broadcast(hostWss.clients, text);
@@ -879,6 +997,8 @@ export async function startBridge(options: BridgeOptions = {}): Promise<Bridge> 
   });
 
   crowdWss.on('connection', (ws, req) => {
+    alive.add(ws);
+    ws.on('pong', () => alive.add(ws));
     ws.on('error', (err) => log(`bridge: crowd socket error: ${err.message}`));
     let initialGuest: string | null = null;
     try {
@@ -887,7 +1007,7 @@ export async function startBridge(options: BridgeOptions = {}): Promise<Bridge> 
       /* ignore */
     }
     crowdGuests.set(ws, initialGuest);
-    ws.send(JSON.stringify({ t: 'crowdState', state: crowd.buildGuestState(initialGuest, crowdWss.clients.size) }));
+    sendSafe(ws, JSON.stringify({ t: 'crowdState', state: crowd.buildGuestState(initialGuest, crowdWss.clients.size) }));
     broadcastSession();
     pushCrowdToVj();
     ws.on('message', (data, isBinary) => {
@@ -898,17 +1018,25 @@ export async function startBridge(options: BridgeOptions = {}): Promise<Bridge> 
       } catch {
         return;
       }
-      const guestId = (typeof msg.guestId === 'string' ? msg.guestId : crowdGuests.get(ws)) ?? null;
-      if (typeof msg.guestId === 'string') crowdGuests.set(ws, msg.guestId);
       const ack = (ok: boolean, message?: string): void => {
         if (ws.readyState === WebSocket.OPEN) {
-          ws.send(JSON.stringify({ t: 'crowdAck', ok, ...(message ? { message } : {}) }));
+          sendSafe(ws, JSON.stringify({ t: 'crowdAck', ok, ...(message ? { message } : {}) }));
         }
       };
+      // A connection keeps the guest it first announced: a second id would let
+      // one socket vote as several guests.
+      const bound = crowdGuests.get(ws) ?? null;
+      const given = typeof msg.guestId === 'string' ? msg.guestId : null;
+      if (given !== null && bound !== null && given !== bound) {
+        ack(false, 'Session changed; reload the page');
+        return;
+      }
+      const guestId = given ?? bound;
+      if (given !== null && bound === null) crowdGuests.set(ws, given);
 
       switch (msg.t) {
         case 'hello':
-          ws.send(JSON.stringify({ t: 'crowdState', state: crowd.buildGuestState(guestId, crowdWss.clients.size) }));
+          sendSafe(ws, JSON.stringify({ t: 'crowdState', state: crowd.buildGuestState(guestId, crowdWss.clients.size) }));
           break;
         case 'voteSting': {
           const res = crowd.voteSting(guestId, msg.stingId);
@@ -983,6 +1111,7 @@ export async function startBridge(options: BridgeOptions = {}): Promise<Bridge> 
     crowdUrl,
     async close() {
       clearInterval(phaseTimer);
+      clearInterval(heartbeat);
       if (crowdPushTimer) clearTimeout(crowdPushTimer);
       await crowd.flushSave();
       oscMap.close();

@@ -12,7 +12,7 @@ const NEBULA = `${COMMON}
 void mainImage(out vec4 outColor, in vec2 fragCoord) {
   vec2 p = centered(fragCoord);
   float scale = mix(0.8, 2.8, uParams[0]);
-  float t = (uSceneTime + 1.5 * uFlow) * mix(0.01, 0.09, uParams[1]);
+  float t = (uSceneTime + 1.5 * uFlow) * mix(0.01, 0.09, uRateParams.y);
   vec2 q = p * scale * (1.0 - 0.05 * uKickPulse) + uCam.xy * 37.0;
   vec2 w = vec2(fbm(q + vec2(0.0, t)), fbm(q + vec2(5.2, 1.3) - t));
   vec2 w2 = vec2(fbm3(q + 2.5 * w + vec2(1.7, 9.2) + 0.7 * t), fbm3(q + 2.5 * w + vec2(8.3, 2.8) - 0.6 * t));

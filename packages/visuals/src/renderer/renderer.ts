@@ -333,6 +333,7 @@ export class Renderer {
   private bloom: Target[] = [];
   private readonly paletteFlat = new Float32Array(12);
   private readonly paramsFlat = new Float32Array(8);
+  private readonly rateParamsFlat = new Float32Array(4);
   private width = 1;
   private height = 1;
   private lastResize: [number, number, number] | null = null;
@@ -1345,6 +1346,14 @@ export class Renderer {
       }
       gl.uniform1fv(u.uParams, flat);
     }
+    if (u.uRateParams) {
+      const flat = this.rateParamsFlat;
+      for (let i = 0; i < 4; i++) {
+        const v = state.rateParams[i];
+        flat[i] = Number.isFinite(v) ? v : 0.5;
+      }
+      gl.uniform4fv(u.uRateParams, flat);
+    }
     gl.uniform3f(u.uCam, state.cam[0], state.cam[1], state.cam[2]);
   }
 
@@ -2330,14 +2339,19 @@ function bindTexture(
 }
 
 function createTarget(gl: WebGL2RenderingContext, w: number, h: number, internalFormat: number): Target {
-  const tex = gl.createTexture()!;
+  const tex = gl.createTexture();
+  const fbo = gl.createFramebuffer();
+  if (!tex || !fbo) {
+    if (tex) gl.deleteTexture(tex);
+    if (fbo) gl.deleteFramebuffer(fbo);
+    throw new Error('WebGL: could not allocate a render target');
+  }
   gl.bindTexture(gl.TEXTURE_2D, tex);
   gl.texStorage2D(gl.TEXTURE_2D, 1, internalFormat, w, h);
   gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
   gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
   gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
   gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
-  const fbo = gl.createFramebuffer()!;
   gl.bindFramebuffer(gl.FRAMEBUFFER, fbo);
   gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, tex, 0);
   gl.bindFramebuffer(gl.FRAMEBUFFER, null);

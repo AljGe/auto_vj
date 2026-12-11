@@ -79,7 +79,12 @@ describe('built-in scenes', () => {
         expect(p.max).toBe(1);
         expect(p.default).toBeGreaterThanOrEqual(0);
         expect(p.default).toBeLessThanOrEqual(1);
-        if (!scene.splat) expect(scene.source).toContain(`uParams[${i}]`);
+        // A rate reads the frozen copy; every other use reads the live slider.
+        if (!scene.splat) {
+          const used =
+            scene.source!.includes(`uParams[${i}]`) || scene.source!.includes(`uRateParams.${'xyzw'[i]}`);
+          expect(used, `${scene.id} param ${i}`).toBe(true);
+        }
       });
       if (scene.splat) {
         expect(scene.splat.url).toMatch(/\.spz$/);
@@ -96,6 +101,15 @@ describe('built-in scenes', () => {
     for (const scene of BUILT_IN_SCENES) {
       if (scene.source === undefined) continue;
       expect(scene.source).not.toMatch(/uSceneTime\s*\*\s*\([^)]*u(Energy|Tension|Kick|Mid|Air|Snare)/);
+    }
+  });
+
+  it('freezes every scene rate in uRateParams', () => {
+    // A rate read from uParams would change mid-scene when the slider moves.
+    const ids = ['nebula', 'corridor', 'deep', 'bloom-3d', 'petal-morph', 'petal-garden', 'bloom-prism'];
+    for (const id of ids) {
+      const scene = BUILT_IN_SCENES.find((s) => s.id === id);
+      expect(scene?.source, id).toContain('uRateParams');
     }
   });
 

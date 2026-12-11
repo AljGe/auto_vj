@@ -25,7 +25,7 @@ float frameLight(float rel) {
 }
 void mainImage(out vec4 outColor, in vec2 fragCoord) {
   vec2 p = centered(fragCoord);
-  float speed = 0.25 * exp2(floor(uParams[0] * 2.99));
+  float speed = 0.25 * exp2(floor(uRateParams.x * 2.99));
   float camZ = uBeatTime * CS * speed;
   float sway = uParams[1];
   float swing = uBarTime * TAU / 8.0 + uCam.x * TAU;
@@ -309,7 +309,7 @@ void mainImage(out vec4 outColor, in vec2 fragCoord) {
 const DEEP = `${COMMON}
 void mainImage(out vec4 outColor, in vec2 fragCoord) {
   vec2 p = centered(fragCoord);
-  float t = uSceneTime * mix(0.015, 0.08, uParams[2]) + 0.04 * uFlow;
+  float t = uSceneTime * mix(0.015, 0.08, uRateParams.z) + 0.04 * uFlow;
   vec3 holy = mix(vec3(1.0, 0.98, 0.95), uPalette[3], 0.25);
   vec3 top = rich(uPalette[1], 0.65) * 0.32;
   vec3 bottom = rich(uPalette[0], 0.65) * 0.045;

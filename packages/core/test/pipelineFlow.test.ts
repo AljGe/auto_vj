@@ -10,6 +10,7 @@ import { DEFAULT_DIRECTOR_CONFIG } from '../src/director/defaults';
 import { ShowDirector } from '../src/director/director';
 import {
   DEFAULT_SHOW_SETTINGS,
+  type BeatFeatures,
   type CueMsg,
   type EnvMsg,
   type GridMsg,
@@ -25,7 +26,7 @@ import { LoudnessMeter } from '../src/features/loudness';
 import { MoodFeatures } from '../src/features/mood';
 import { SpectralFeatures } from '../src/features/spectral';
 import { StructureFeatures } from '../src/features/structure';
-import { HOP, MelFrontend, N_BINS, N_MELS, SAMPLE_RATE } from '../src/mel/frontend';
+import { HOP, MAX_GAP, MelFrontend, N_BINS, N_MELS, SAMPLE_RATE } from '../src/mel/frontend';
 import type { BeatStepper } from '../src/model/runner';
 import { ShiftedCausalLocalMax } from '../src/model/sclm';
 import { PipelineIntake, ShowPipeline } from '../src/pipeline';
@@ -49,6 +50,8 @@ interface Rig {
   mods: { msg: ModMsg; now: number }[];
   midi: { msg: MidiMsg; now: number }[];
   steps: number[];
+  /** Features of every announced beat, in order. */
+  features: BeatFeatures[];
   modelResets: () => number;
   /** Stream-frame peaks: beat logit high at these frames, downbeat at the flagged ones. */
   beats: Map<number, boolean>;
@@ -66,6 +69,7 @@ function makeRig(settings: Partial<ShowSettings> = {}): Rig {
     mods: [],
     midi: [],
     steps: [],
+    features: [],
     beats: new Map<number, boolean>(),
     held: [],
     hold: false,
@@ -85,6 +89,13 @@ function makeRig(settings: Partial<ShowSettings> = {}): Rig {
     },
   };
   rig.clock = new BeatClock();
+  const structure = new StructureFeatures();
+  const structureOnBeat = structure.onBeat.bind(structure);
+  structure.onBeat = (t, period) => {
+    const f = structureOnBeat(t, period);
+    rig.features.push(f);
+    return f;
+  };
   rig.pipeline = new ShowPipeline(
     {
       mel: new MelFrontend(new Float32Array(N_BINS * N_MELS).fill(0.01)),
@@ -100,7 +111,7 @@ function makeRig(settings: Partial<ShowSettings> = {}): Rig {
       }),
       envelopes: new BandEnvelopes(SAMPLE_RATE),
       spectral: new SpectralFeatures(),
-      structure: new StructureFeatures(),
+      structure,
       loudness: new LoudnessMeter(SAMPLE_RATE),
       chroma: new ChromaKey(SAMPLE_RATE, 1024, 50),
       groove: new GrooveFeatures(),
@@ -216,6 +227,37 @@ describe('ShowPipeline stream handling', () => {
     walls.forEach((w, i) => expect(w).toBeCloseTo(base / SAMPLE_RATE + times[i], 6));
   });
 
+  it('drops the level history on a forward hole', async () => {
+    const firstBeatLevel = async (loudPrefix: boolean): Promise<number> => {
+      const rig = makeRig();
+      const loud = new Float32Array(QUANTUM).fill(0.5);
+      const quiet = new Float32Array(QUANTUM).fill(0.001);
+      let pos = 0;
+      if (loudPrefix) {
+        for (let i = 0; i < 200; i++) {
+          rig.now = (pos + QUANTUM) / SAMPLE_RATE;
+          await rig.pipeline.pushQuantum(loud, pos);
+          pos += QUANTUM;
+        }
+        // A hole larger than MAX_GAP restarts the stream.
+        pos += MAX_GAP + QUANTUM;
+      }
+      // Frame indices restart at 0 after a hole, so the beat is stream-relative.
+      rig.beats.set(Math.round(1 / FRAME) - SHIFT, false);
+      const end = pos + 2 * SAMPLE_RATE;
+      for (; pos < end; pos += QUANTUM) {
+        rig.now = (pos + QUANTUM) / SAMPLE_RATE;
+        await rig.pipeline.pushQuantum(quiet, pos);
+      }
+      expect(rig.features.length).toBeGreaterThan(0);
+      return rig.features[0].levelDb;
+    };
+    const quietOnly = await firstBeatLevel(false);
+    const afterHole = await firstBeatLevel(true);
+    // The loud block before the hole must not lift the quiet block's level.
+    expect(Math.abs(afterHole - quietOnly)).toBeLessThan(1);
+  });
+
   it('follows a worklet restart: position back to 0 with a new origin', async () => {
     const rig = makeRig();
     script(rig, 1, 0.5, 4);
@@ -315,6 +357,25 @@ describe('ShowPipeline stream handling', () => {
     await intake.idle();
     // 5 quanta up to the held frame, then at most the 8 newest.
     expect(rig.envs.length).toBeLessThanOrEqual(13);
+  });
+
+  it('drops the quanta queued before a new origin', async () => {
+    const rig = makeRig();
+    const intake = new PipelineIntake(rig.pipeline, 8);
+    rig.hold = true;
+    const block = () => new Float32Array(QUANTUM);
+    // Six quanta: the fifth completes frame 0, which then waits on the model.
+    for (let i = 0; i < 6; i++) intake.quantum(block(), i * QUANTUM, 0);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(rig.held.length).toBe(1);
+    const envsBefore = rig.envs.length;
+    intake.origin(10);
+    intake.quantum(block(), 1_000_000, 0);
+    rig.hold = false;
+    rig.held.shift()!.resolve([-5, -5]);
+    await intake.idle();
+    // Quantum 6 belongs to the old timeline; only the one after the origin ran.
+    expect(rig.envs.length).toBe(envsBefore + 1);
   });
 
   it('fills the slow feel fields on the beat features', async () => {
@@ -605,7 +666,7 @@ describe('ShowPipeline demo and envelopes', () => {
     }
   });
 
-  it('applies visualOffsetMs to mod.dropAt so it aligns with predrop and drop cues', () => {
+  it('leaves mod.dropAt in audio time so ShowState applies the visual offset once', () => {
     const offsetMs = 120;
     const rig = makeRig({ visualOffsetMs: offsetMs });
     rig.now = 3;
@@ -622,8 +683,8 @@ describe('ShowPipeline demo and envelopes', () => {
     expect(predrop).toBeDefined();
     expect(dropCut).toBeDefined();
     expect(forecast).toBeDefined();
-    expect(forecast.msg.dropAt!).toBeCloseTo(dropCut.msg.at, 6);
-    expect(forecast.msg.dropAt!).toBeCloseTo(predrop.msg.at + bar, 6);
+    expect(forecast.msg.dropAt!).toBeCloseTo(dropCut.msg.at - offsetMs / 1000, 6);
+    expect(forecast.msg.dropAt!).toBeCloseTo(predrop.msg.at + bar - offsetMs / 1000, 6);
   });
 
   it('feeds each frame of a multi-frame block its own magnitude spectrum', async () => {

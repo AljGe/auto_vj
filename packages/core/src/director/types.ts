@@ -202,7 +202,6 @@ export interface DirectorBeatInput {
   period: number;
   meter: number;
   barStart: boolean;
-  barIndex: number;
   features: BeatFeatures | null;
   detected: boolean;
   /** Clock beat counter; lets the director see a skipped beat. Optional. */

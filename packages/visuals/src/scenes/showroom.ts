@@ -57,7 +57,7 @@ float srBoxFrame(vec2 q, vec2 halfSize, float px) {
 }
 
 // Returns vec4(rgb, alpha) so dark HUD pill backings stay readable over bright reflections.
-vec4 srTelemetry(vec2 suv, vec2 p, float px, float ramp, float revOn, vec3 cyan, vec3 amber, vec3 white) {
+vec4 srTelemetry(vec2 suv, vec2 p, float px, float ramp, vec3 cyan, vec3 amber, vec3 white) {
   vec3 hud = vec3(0.0);
   float alpha = 0.0;
   float asp = iResolution.x / max(iResolution.y, 1.0);
@@ -99,7 +99,7 @@ vec4 srTelemetry(vec2 suv, vec2 p, float px, float ramp, float revOn, vec3 cyan,
     float height = smoothstep(0.008, 0.004, abs(mp.y));
     float fillLevel = clamp(0.22 + 0.25 * uEnergy + 0.55 * ramp, 0.0, 1.0);
     float lit = step((seg + 0.5) / 16.0, fillLevel);
-    vec3 speedCol = mix(mix(cyan, amber, smoothstep(0.45, 0.9, seg / 15.0)), vec3(0.75, 0.45, 1.0), revOn * 0.75);
+    vec3 speedCol = mix(cyan, amber, smoothstep(0.45, 0.9, seg / 15.0));
     float segMask = inSeg * gap * height;
     float frameMask = srBoxFrame(mp, vec2(barW * 0.52, 0.015), px);
     hud += speedCol * segMask * mix(0.22, 1.25 + 0.6 * ramp, lit) + white * 0.28 * frameMask;
@@ -123,9 +123,7 @@ void mainImage(out vec4 outColor, in vec2 fragCoord) {
   }
 
   float t = uSceneTime * 0.22 + 0.55 * uFlow + 0.25 * uRise;
-  float liveRate = iChannelTime[2];
-  float revOn = step(liveRate, -0.05);
-  float ramp = max(srRamp(), clamp((abs(liveRate) - 0.55) / 5.5, 0.0, 1.0) * step(0.01, abs(liveRate)));
+  float ramp = srRamp();
   float motion = uParams[0];
   float fxAmt = uParams[1];
   float rimAmt = SR_MODE == 0 ? (0.06 * fxAmt + 0.06 * uParams[2]) : (0.22 * uParams[2]);
@@ -142,7 +140,7 @@ void mainImage(out vec4 outColor, in vec2 fragCoord) {
     float tensionPull = 0.035 * uTension + 0.05 * uAnticipation;
     pan = vec2(0.012 * sin(orbit), 0.006 * cos(orbit * 2.0)) * (0.3 + 0.7 * motion);
     zoom = 1.02 + tensionPull + 0.04 * ramp + 0.02 * uKickPulse + 0.015 * uSnare;
-    tilt = 0.009 * sin(orbit) * motion + 0.008 * sin(uBeatTime * PI) * (ramp + 0.5 * revOn);
+    tilt = 0.009 * sin(orbit) * motion + 0.008 * sin(uBeatTime * PI) * ramp;
   } else if (SR_MODE == 1) {
     // Shot 2: Alloy Wheels & Stance — low-angle lateral dolly past paws & chest.
     float track = sin(uBarTime * TAU / 6.0 + uCam.x * TAU);
@@ -174,7 +172,7 @@ void mainImage(out vec4 outColor, in vec2 fragCoord) {
   vec2 texel = 1.0 / max(iChannelResolution[1].xy, vec2(1.0));
 
   // Optical shutter split appears only during high-speed whips; slow-mo stays razor clean.
-  float ca = (0.0045 * pow(max(ramp, 1e-6), 1.4) + 0.002 * revOn) * fxAmt;
+  float ca = 0.0045 * pow(max(ramp, 1e-6), 1.4) * fxAmt;
   vec2 caDir = normalize(c + vec2(1e-4, 0.0)) * ca;
   vec3 col;
   col.r = srSample(uv + caDir).r;
@@ -191,32 +189,14 @@ void mainImage(out vec4 outColor, in vec2 fragCoord) {
     col = mix(col, blurSum * 0.25, clamp(ramp * 0.45 * (0.4 + 0.6 * fxAmt), 0.0, 0.45));
   }
 
-  // Sub-frame interpolation for smooth slow-mo & reverse scrubbing (iChannelTime[3] >= 0).
-  if (SR_MODE == 0 && iChannelResolution[3].x > 1.0) {
-    vec3 echo = texture(iChannel3, clamp(uv, 0.002, 0.998)).rgb;
-    float ringFrac = iChannelTime[3];
-    if (ringFrac >= 0.0) {
-      col = mix(col, echo, clamp(ringFrac, 0.0, 1.0));
-    } else if (fxAmt > 0.2) {
-      float slowBlend = clamp((1.0 - ramp) * 0.14, 0.0, 0.14) * fxAmt;
-      col = mix(col, max(col, echo * vec3(0.92, 0.97, 1.04)), slowBlend);
-    }
-  }
-
   // Natural studio grade without harsh contrast crush.
   col = pow(max(col, vec3(1e-6)), vec3(1.03)) * (0.98 + 0.10 * uEnergy);
 
   // Restraint rim glow on silhouettes so footage fur texture stays natural.
   float edge = srEdge(uv, texel);
   float sideSplit = smoothstep(-0.35, 0.35, c.x);
-  vec3 rimCol = mix(mix(amber, cyan, sideSplit), vec3(0.55, 0.4, 1.0), revOn * 0.55);
-  col += rimCol * edge * rimAmt * (0.25 + 0.35 * uBeat + 0.55 * ramp + 0.35 * revOn);
-
-  // Subtle rewind shimmer when scrubbing in reverse.
-  if (SR_MODE == 0 && revOn > 0.5) {
-    float scan = 0.5 + 0.5 * sin(fragCoord.y * 0.55 + uSceneTime * 28.0);
-    col += vec3(0.14, 0.28, 0.58) * scan * (0.015 + 0.025 * fxAmt);
-  }
+  vec3 rimCol = mix(amber, cyan, sideSplit);
+  col += rimCol * edge * rimAmt * (0.25 + 0.35 * uBeat + 0.55 * ramp);
 
   // Mode-specific garage lighting touches (restrained to let the dog footage lead):
   float floorMask = smoothstep(0.02, -0.35, c.y);
@@ -266,7 +246,7 @@ void mainImage(out vec4 outColor, in vec2 fragCoord) {
 
   // Dealership HUD & telemetry overlay.
   if (hudAmt > 0.01) {
-    vec4 hud = srTelemetry(suv, p, px, ramp, revOn, cyan, amber, white);
+    vec4 hud = srTelemetry(suv, p, px, ramp, cyan, amber, white);
     col = mix(col, hud.rgb * 1.1, clamp(hud.a * hudAmt, 0.0, 1.0));
   }
 

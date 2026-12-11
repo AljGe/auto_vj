@@ -180,6 +180,8 @@ def outside_distance(mask):
 
 
 def main():
+    if len(sys.argv) != 3:
+        sys.exit(__doc__)
     src, out = sys.argv[1], sys.argv[2]
     j, acc = load(src)
     clip = next(a for a in j['animations'] if a['name'] == CLIP)

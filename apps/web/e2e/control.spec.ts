@@ -74,3 +74,94 @@ test('microphone input tracks the synthetic EDM track', async ({ page }) => {
     )
     .toBe(true);
 });
+
+test('a sync click cancels a microphone start still in flight', async ({ page }) => {
+  await page.addInitScript(() => {
+    const ctx = new AudioContext();
+    const stream = ctx.createMediaStreamDestination().stream;
+    const flags = window as unknown as { __micResolved?: boolean };
+    navigator.mediaDevices.getUserMedia = () =>
+      new Promise<MediaStream>((resolve) => {
+        setTimeout(() => {
+          resolve(stream);
+          // After the caller's continuation has run.
+          setTimeout(() => {
+            flags.__micResolved = true;
+          }, 0);
+        }, 500);
+      });
+  });
+  await page.goto('/');
+  await page.getByRole('button', { name: 'Microphone' }).click();
+  await page.evaluate(() => window.autovj!.startSyncClick());
+  await page.waitForFunction(() => (window as unknown as { __micResolved?: boolean }).__micResolved === true);
+  expect(await page.evaluate(() => document.body.dataset.source)).toBe('none');
+  expect(await page.evaluate(() => window.autovj!.store.get().syncClick)).toBe(true);
+});
+
+test('a malformed cross-window message does not break the HUD', async ({ page, context }) => {
+  const errors: string[] = [];
+  page.on('pageerror', (err) => errors.push(err.message));
+  await page.goto('/?demo=1');
+  await expect
+    .poll(() => page.evaluate(() => document.body.dataset.source), { timeout: 90_000, intervals: [500] })
+    .toBe('demo');
+  const popup = context.waitForEvent('page');
+  await page.getByRole('button', { name: 'Open output window' }).click();
+  const output = await popup;
+  await output.waitForLoadState('domcontentloaded');
+  await expect
+    .poll(() => page.evaluate(() => document.body.dataset.output), { timeout: 20_000, intervals: [250] })
+    .toBe('connected');
+  await expect
+    .poll(() => page.evaluate(() => window.autovj!.store.get().output.fps), { timeout: 20_000, intervals: [250] })
+    .toBeGreaterThan(0);
+
+  await page.evaluate(() => {
+    const bc = new BroadcastChannel('autovj');
+    bc.postMessage({ t: 'fps', value: '60' });
+    bc.postMessage({ t: 'ping' });
+    bc.close();
+  });
+  // The string fps is coerced to 0 instead of being stored as-is.
+  await expect
+    .poll(() => page.evaluate(() => window.autovj!.store.get().output.fps), { timeout: 10_000, intervals: [100] })
+    .toBe(0);
+  expect(await page.evaluate(() => document.body.dataset.output)).toBe('connected');
+  expect(errors).toEqual([]);
+});
+
+test('dispose clears the queued-state timer', async ({ page }) => {
+  const errors: string[] = [];
+  page.on('pageerror', (err) => errors.push(err.message));
+  // A paused clock keeps the 100 ms queue timer pending until the test runs it.
+  await page.clock.install();
+  await page.clock.pauseAt(Date.now() + 1000);
+  await page.goto('/');
+  // The worker's analysis message is not queued, so it lands under the paused clock.
+  await expect
+    .poll(() => page.evaluate(() => window.autovj!.store.get().analysis?.backend ?? null), {
+      timeout: 120_000,
+      intervals: [500],
+    })
+    .not.toBeNull();
+  // Let the queued stat land so the demo can start.
+  await page.clock.runFor(500);
+  await expect
+    .poll(() => page.evaluate(() => window.autovj!.store.get().ready), { timeout: 10_000, intervals: [100] })
+    .toBe(true);
+  await page.evaluate(() => window.autovj!.startDemo());
+  // The demo's grid messages arrive on the worker's clock; give it time to queue one.
+  await page.waitForTimeout(1500);
+  await page.evaluate(() => {
+    const flags = window as unknown as { __gridBefore?: unknown };
+    flags.__gridBefore = window.autovj!.store.get().grid;
+    window.autovj!.dispose();
+  });
+  await page.clock.runFor(500);
+  const same = await page.evaluate(
+    () => window.autovj!.store.get().grid === (window as unknown as { __gridBefore?: unknown }).__gridBefore,
+  );
+  expect(same).toBe(true);
+  expect(errors).toEqual([]);
+});

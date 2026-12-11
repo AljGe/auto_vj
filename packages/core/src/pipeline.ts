@@ -135,7 +135,6 @@ export class ShowPipeline {
   private readonly leads: number[] = [];
   private lastStat = 0;
   private lastTickWall = Number.NEGATIVE_INFINITY;
-  private tickInterval = 0;
   private tickCount = 0;
   private midiRunning = false;
   /** Beats since MIDI Start at midiBeatWall; tick 24 * midiBeat is due there. */
@@ -301,12 +300,6 @@ export class ShowPipeline {
     if (this.demoOn) return;
     const t = this.now();
     if (status === 0xf8) {
-      if (this.lastTickWall > Number.NEGATIVE_INFINITY) {
-        const dt = t - this.lastTickWall;
-        if (dt > 0 && dt < 1) {
-          this.tickInterval = this.tickInterval > 0 ? this.tickInterval + 0.25 * (dt - this.tickInterval) : dt;
-        }
-      }
       this.lastTickWall = t;
       // The first tick after Start is a beat, then every 24th.
       const onBeat = this.tickCount % MIDI_PPQN === 0;
@@ -317,7 +310,6 @@ export class ShowPipeline {
     if ((status === 0xfa || status === 0xfb) && t - this.lastTickWall >= 0.4) {
       this.parts.clock.reset();
       this.tickCount = 0;
-      this.tickInterval = 0;
     }
   }
 
@@ -364,6 +356,8 @@ export class ShowPipeline {
     this.parts.groove.reset();
     this.parts.novelty.reset();
     this.parts.mood.reset();
+    this.parts.envelopes.reset();
+    this.parts.structure.reset();
     // A forward hole keeps the position-to-context-time line; a restarted
     // sample count does not, so the wall mapping has to be measured again.
     if (rewound) this.parts.wall.reset();
@@ -372,8 +366,6 @@ export class ShowPipeline {
   private resetAll(): void {
     this.restartStream(true);
     this.stopMidiClock();
-    this.parts.envelopes.reset();
-    this.parts.structure.reset();
     this.parts.clock.reset();
     this.parts.director.reset();
     this.parts.timeline.cancelTag('grid');
@@ -386,7 +378,6 @@ export class ShowPipeline {
     this.parts.mel.gain = 1;
     this.stepTimes.length = 0;
     this.leads.length = 0;
-    this.tickInterval = 0;
     this.tickCount = 0;
     this.lastTickWall = Number.NEGATIVE_INFINITY;
     this.demoOn = false;
@@ -397,10 +388,8 @@ export class ShowPipeline {
   private forward(out: { cues?: CueMsg[]; mod?: ModMsg } | null): void {
     if (!out) return;
     const offset = this.settings.visualOffsetMs / 1000;
-    if (out.mod) {
-      const mod = out.mod.dropAt !== undefined ? { ...out.mod, dropAt: out.mod.dropAt + offset } : out.mod;
-      this.sink.mod(mod);
-    }
+    // `dropAt` stays in audio time: ShowState applies the visual offset once.
+    if (out.mod) this.sink.mod(out.mod);
     if (!out.cues) return;
     for (const cue of out.cues) this.sink.cue({ ...cue, at: cue.at + offset });
   }
@@ -419,7 +408,6 @@ export class ShowPipeline {
           period: clock.period,
           meter: clock.meter,
           barStart: hit.barStart,
-          barIndex: snap.barIndex,
           features: info.features,
           detected: info.detected,
           beatIndex: snap.beatIndex,
@@ -429,6 +417,9 @@ export class ShowPipeline {
         this.leads.push((wallTime - this.now()) * 1000);
         if (this.leads.length > 100) this.leads.shift();
       }
+    } else if (hit.barStart) {
+      // A late detection moved the bar line onto the beat already counted.
+      director.onBarReanchor(clock.meter);
     }
     this.sink.grid(this.gridMsg(wallTime, info.detected, info.downbeat, hit, info.confidence));
   }
@@ -831,6 +822,8 @@ export class PipelineIntake {
   }
 
   origin(contextTime: number): void {
+    // A new origin means the queued audio belongs to the old timeline.
+    this.dropQuanta();
     this.queue.push({ kind: 'origin', contextTime });
     this.kick();
   }

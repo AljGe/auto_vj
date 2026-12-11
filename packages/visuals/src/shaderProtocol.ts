@@ -31,6 +31,7 @@
  * | `uBpm`, `uBar` | tempo, bar index |
  * | `uPalette[4]` | director palette |
  * | `uParams[8]` | scene sliders 0..1 (`uParam0`..`uParam7` are aliases) |
+ * | `uRateParams` | the same sliders frozen when the scene started: use for any rate |
  * | `uCam` | per-cut random seed |
  *
  * Never multiply a clock by a changing rate (`uSceneTime * (1.0 + uEnergy)`
@@ -84,6 +85,7 @@ uniform float uDropConf;
 uniform float uAnticipation;
 uniform vec3 uPalette[4];
 uniform float uParams[8];
+uniform vec4 uRateParams;
 uniform vec3 uCam;
 #define uParam0 uParams[0]
 #define uParam1 uParams[1]
@@ -145,6 +147,7 @@ export const SCENE_UNIFORMS = [
   'uAnticipation',
   'uPalette',
   'uParams',
+  'uRateParams',
   'uCam',
 ] as const;
 

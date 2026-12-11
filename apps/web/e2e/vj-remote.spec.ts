@@ -212,3 +212,44 @@ test('Crowd /play app + VJ Crowd moderation tab flow end-to-end', async ({ brows
     await bridge.close();
   }
 });
+
+test('VJ remote uses the host offset ranges', async ({ browser }) => {
+  const bridge = await spawnBridge('135790');
+  const origin = `http://localhost:${bridge.port}`;
+  const hostContext = await browser.newContext({ permissions: ['microphone'] });
+  const phoneContext = await browser.newContext({ viewport: { width: 390, height: 844 } });
+  type HostEngine = {
+    applySettings(patch: { visualOffsetMs: number }): void;
+    store: { get(): { settings: { visualOffsetMs: number } } };
+  };
+  try {
+    const stagePage = await hostContext.newPage();
+    await stagePage.goto(`${origin}/stage?source=demo`);
+    await expect(stagePage.locator('#s-ready')).toHaveText('ready', { timeout: 60_000 });
+    await stagePage.evaluate(() =>
+      (window as unknown as { __autovj: HostEngine }).__autovj.applySettings({ visualOffsetMs: 300 }),
+    );
+
+    const vjPage = await phoneContext.newPage();
+    await vjPage.goto(`${origin}/vj/?token=135790`);
+    await expect(vjPage.getByRole('button', { name: /Next Scene/ })).toBeVisible({ timeout: 15_000 });
+    await vjPage.getByRole('button', { name: 'Setup', exact: true }).click();
+    const slider = vjPage.locator('input[type=range]').first();
+    await expect(slider).toHaveValue('300', { timeout: 10_000 });
+
+    await vjPage.getByRole('button', { name: '+1 ms' }).click();
+    await expect
+      .poll(
+        () =>
+          stagePage.evaluate(
+            () => (window as unknown as { __autovj: HostEngine }).__autovj.store.get().settings.visualOffsetMs,
+          ),
+        { timeout: 10_000, intervals: [200] },
+      )
+      .toBe(301);
+  } finally {
+    await phoneContext.close();
+    await hostContext.close();
+    await bridge.close();
+  }
+});

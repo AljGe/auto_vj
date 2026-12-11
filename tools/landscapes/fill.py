@@ -132,6 +132,15 @@ def compose(fill: Image.Image, photo: Image.Image, hole: np.ndarray) -> Image.Im
 
     # Where the photo is brighter than the fill outside the hole it is inside too, fading in from the edge.
     shift = np.repeat(np.repeat(bend(blocks(p) - blocks(f), blocks((~hole).astype(np.float64))), 4, 0), 4, 1)[:h, :w]
+    if shift.shape[0] != h or shift.shape[1] != w:
+        # A photo whose sides are not a multiple of 4 loses up to three rows/columns.
+        shift = np.stack(
+            [
+                np.asarray(Image.fromarray(shift[..., c].astype(np.float32)).resize((w, h), Image.BILINEAR))
+                for c in range(3)
+            ],
+            axis=-1,
+        )
     alpha = Image.fromarray((hole * 255).astype(np.uint8)).filter(ImageFilter.GaussianBlur(2))
     return Image.composite(Image.fromarray(np.clip(f + shift, 0, 255).astype(np.uint8)), photo, alpha)
 

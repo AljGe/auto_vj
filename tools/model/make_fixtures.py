@@ -109,10 +109,7 @@ def instrument(name: str, sr: int, amp: float, rng: np.random.Generator, **kw) -
         attack = 0.4
         release = 0.6
         env = np.minimum(t / attack, 1.0)
-        rel_start = max(0.0, dur - release)
         env *= np.clip((dur - t) / release, 0.0, 1.0)
-        if rel_start > 0:
-            env *= (t <= dur).astype(float)
         out = np.zeros(n)
         per_sine = amp / (2.0 * len(notes))
         for note in notes:
@@ -212,7 +209,7 @@ def render_edm(sr: int) -> tuple[np.ndarray, dict]:
     for b in range(8, 16):
         for k in range(meter):
             ev.append(("hat", b * bar + k * beat_sec(bpm), 0.12 * ambient_gain, False, {"decay": 0.012}))
-    # BUILDUP bars 16-24: starts 1 dB above the breakdown, crescendos by 6 dB
+    # BUILDUP bars 16-24: starts 4 dB above the breakdown, crescendos by 6 dB
     base = ambient_gain * 10 ** (4 / 20)
     for rb in range(8):
         b = 16 + rb

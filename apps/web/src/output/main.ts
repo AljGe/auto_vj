@@ -218,6 +218,7 @@ function applyMod(msg: ModMsg): void {
 function applySnapshot(msg: Extract<ChannelMessage, { t: 'snapshot' }>): void {
   controlOrigin(msg.timeOrigin);
   applyOutputSettings(msg.settings);
+  if (!Array.isArray(msg.scenes)) return;
   setScenes(msg.scenes);
   state.onSettings(msg.settings);
   if (msg.grid) {
@@ -237,6 +238,14 @@ function applySnapshot(msg: Extract<ChannelMessage, { t: 'snapshot' }>): void {
 function onBusMessage(msg: ChannelMessage): void {
   switch (msg.t) {
     case 'pong': {
+      if (
+        typeof msg.t1 !== 'number' ||
+        typeof msg.t2 !== 'number' ||
+        !Number.isFinite(msg.t1) ||
+        !Number.isFinite(msg.t2)
+      ) {
+        break;
+      }
       const t3 = performance.now();
       const sample = { rtt: t3 - msg.t1, offset: msg.t2 - (msg.t1 + t3) / 2 };
       controlOrigin(msg.timeOrigin);
@@ -325,7 +334,9 @@ window.setTimeout(hideHint, 6000);
 
 bus.post({ t: 'ready' });
 bus.post({ t: 'hello' });
-window.addEventListener('pagehide', () => {
+window.addEventListener('pagehide', (event) => {
+  // A page going into the back/forward cache comes back as it was.
+  if (event.persisted) return;
   bus.post({ t: 'bye' });
   liveBus.close();
   renderer.dispose(true);

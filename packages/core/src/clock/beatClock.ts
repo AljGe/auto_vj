@@ -243,6 +243,7 @@ export class BeatClock {
       const bound = this.maxSlew * this.periodSec;
       if (Math.abs(err) <= bound) {
         this.lastBeatAt += err;
+        this.prevDetectedWall = this.lastBeatAt;
         this.noteFit(true);
         // The beat was already counted (usually by a synthetic beat that the
         // late detection now corrects), so a downbeat flag may move the bar
@@ -325,6 +326,9 @@ export class BeatClock {
     this.syntheticBeats += 1;
     this.filter?.step(null);
     this.lastBeatAt = wallTime;
+    // A synthetic beat is the new reference for the next detected beat, so a
+    // later detection measures tempo from here rather than across the gap.
+    this.prevDetectedWall = wallTime;
     this.beatIndex += 1;
     const total = this.beatInBar + 1;
     const crossed = Math.floor(total / this.meterBeats);

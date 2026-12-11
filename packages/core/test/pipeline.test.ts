@@ -138,7 +138,7 @@ describe('ShowPipeline', () => {
       const late = forecasts.filter((m) => m.now > 20 * barSec && m.now < dropAt - 0.05);
       expect(late.length).toBeGreaterThan(10);
       for (const m of late) {
-        expect(Math.abs(m.dropAt! - offset - dropAt)).toBeLessThan(0.06);
+        expect(Math.abs(m.dropAt! - dropAt)).toBeLessThan(0.06);
         expect(m.conf).toBeGreaterThanOrEqual(0.5);
       }
       for (const m of forecasts.filter((e) => e.now < 16 * barSec)) expect(m.conf).toBeLessThanOrEqual(0.3);

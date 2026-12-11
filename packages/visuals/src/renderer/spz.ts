@@ -114,6 +114,7 @@ export async function decodeSpz(buffer: ArrayBuffer): Promise<SplatCloud> {
   const count = view.getUint32(8, true);
   const shDegree = raw[12]!;
   const fracBits = raw[13]!;
+  if (fracBits > 30) throw new Error(`Invalid SPZ fractional bits ${fracBits}`);
 
   if (magic !== SPZ_MAGIC) throw new Error(`Invalid SPZ magic: 0x${magic.toString(16)}`);
   if (version !== 2) throw new Error(`Unsupported SPZ version ${version} (expected 2)`);

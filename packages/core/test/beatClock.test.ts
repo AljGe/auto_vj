@@ -232,6 +232,24 @@ describe('BeatClock', () => {
     clock.onBeat({ wallTime: t1 + 2 * BPM128, downbeat: false, downbeatLogit: -2, detected: true });
     expect(clock.meter).toBe(4);
   });
+
+  it('keeps the tempo when a synthetic beat fills a gap', () => {
+    const clock = new BeatClock();
+    for (const t of [1.0, 1.5, 2.0, 2.5, 3.0]) clock.onBeat({ wallTime: t, downbeat: false, detected: true });
+    clock.onBeat({ wallTime: 3.5, downbeat: false, detected: false });
+    clock.onBeat({ wallTime: 4.0, downbeat: false, detected: true });
+    expect(clock.period).toBeCloseTo(0.5, 6);
+  });
+
+  it('keeps the tempo when a late detection corrects a synthetic beat', () => {
+    const clock = new BeatClock();
+    for (const t of [1.0, 1.5, 2.0, 2.5, 3.0]) clock.onBeat({ wallTime: t, downbeat: false, detected: true });
+    clock.onBeat({ wallTime: 3.5, downbeat: false, detected: false });
+    clock.onBeat({ wallTime: 3.52, downbeat: false, detected: true });
+    // The correction is the new reference: the next beat measures 0.48 s, not 1 s.
+    clock.onBeat({ wallTime: 4.0, downbeat: false, detected: true });
+    expect(Math.abs(clock.period - 0.5)).toBeLessThan(0.02);
+  });
 });
 
 describe('Timeline', () => {

@@ -99,6 +99,8 @@ export function initialWledState(): WledState {
 
 /** WLED's DRGB packet carries at most 490 LEDs (1470 colour bytes). */
 export const DRGB_MAX_LEDS = 490;
+/** Hard ceiling on a bar's LED count, so a bad request cannot allocate gigabytes. */
+export const MAX_WLED_LEDS = 4096;
 /** Seconds without a packet before WLED returns to its own effect. */
 export const REALTIME_TIMEOUT_S = 2;
 
@@ -351,8 +353,9 @@ export function renderBar(
   env: WledEnv = state,
   brightness = 1,
 ): Uint8Array {
-  const rgb = new Uint8Array(Math.max(0, leds) * 3);
-  if (leds <= 0 || state.blackout) return rgb;
+  const n = Number.isFinite(leds) ? Math.max(0, Math.min(MAX_WLED_LEDS, Math.floor(leds))) : 0;
+  const rgb = new Uint8Array(n * 3);
+  if (n <= 0 || state.blackout) return rgb;
   const bri = clamp01(brightness);
 
   const palette = paletteAt(state, nowMs).map((c) => {
@@ -383,8 +386,8 @@ export function renderBar(
   const cutT = state.cut ? (nowMs - state.cut.dueMs) / CUT_MS : 2;
   const cutFx = state.cut?.fx ?? '';
 
-  for (let i = 0; i < leds; i++) {
-    const p = leds === 1 ? 0.5 : i / (leds - 1);
+  for (let i = 0; i < n; i++) {
+    const p = n === 1 ? 0.5 : i / (n - 1);
     if (gate !== null) {
       const v = gate * 230 * bri;
       rgb[i * 3] = v;
@@ -473,7 +476,10 @@ export class WledSink {
   private timer: NodeJS.Timeout | undefined = undefined;
 
   constructor(options: WledSinkOptions) {
-    this.leds = Math.max(1, Math.floor(options.leds));
+    this.leds = Math.min(
+      MAX_WLED_LEDS,
+      Math.max(1, Math.floor(Number.isFinite(options.leds) ? options.leds : 1)),
+    );
     this.fps = Math.min(60, Math.max(1, options.fps ?? 40));
     this.send = options.send;
     this.now = options.now ?? (() => performance.now());
@@ -877,7 +883,10 @@ export async function detectWled(host: string, httpPort = 80, timeoutMs = 1500):
     };
     const leds = typeof info.leds?.count === 'number' ? info.leds.count : NaN;
     if (!Number.isFinite(leds) || leds < 1) return null;
-    const udpPort = typeof info.udpport === 'number' && info.udpport > 0 ? info.udpport : 21324;
+    const udpPort =
+      typeof info.udpport === 'number' && Number.isFinite(info.udpport) && info.udpport > 0
+        ? Math.min(65535, Math.floor(info.udpport))
+        : 21324;
     return {
       leds: Math.floor(leds),
       udpPort,

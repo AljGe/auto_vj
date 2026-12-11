@@ -118,6 +118,8 @@ interface Provisional {
   styleId: string;
   styleSince: number;
   worldSet: Record<World, string>;
+  recent: string[];
+  lastCutBeat: number;
 }
 
 /** Short level measurement that starts on a kick onset. */
@@ -315,6 +317,7 @@ export class ShowDirector {
     this.activeSceneId = '';
     this.activeTags = [];
     this.recent = [];
+    this.recentFx = [];
     this.styleSince = 0;
     this.worldSet = { light: '', dark: '' };
     if (this.duality) this.enterWorld(worldFor(this.stateValue, this.worldValue));
@@ -427,7 +430,13 @@ export class ShowDirector {
     }
 
     if (!input.detected) {
-      // A synthetic beat carries no new evidence: only the counters move.
+      // A synthetic beat carries no new evidence: only the counters move. A
+      // provisional drop whose beat has passed is not borne out, so undo it.
+      if (this.provisional && this.beat > this.provisional.beat) {
+        const p = this.provisional;
+        this.provisional = null;
+        this.retract(p);
+      }
       return { cues, mod: this.modMsg() };
     }
 
@@ -534,6 +543,14 @@ export class ShowDirector {
       cues.push({ type: 'cue', at, cue: { kind: 'flash', amp: 0.5, border: true } });
     }
     return { cues, mod: this.modMsg() };
+  }
+
+  /** A late detection moved the clock's bar line onto the beat just counted. */
+  onBarReanchor(meter: number): void {
+    if (meter > 0) this.meter = meter;
+    this.lastBarStartBeat = this.beat;
+    const off = this.mod(this.beat - this.anchor, this.meter);
+    if (off !== 0) this.anchor += off <= this.meter / 2 ? off : off - this.meter;
   }
 
   /**
@@ -968,6 +985,8 @@ export class ShowDirector {
       styleId: this.styleId,
       styleSince: this.styleSince,
       worldSet: { ...this.worldSet },
+      recent: this.recent.slice(),
+      lastCutBeat: this.lastCutBeat,
     };
     this.enterState('DROP', at, cues, a.beat);
     this.updateStrobe(at, cues);
@@ -986,6 +1005,8 @@ export class ShowDirector {
     this.peakCount = p.peakCount;
     this.hue = p.hue;
     this.strobeTop = p.strobeTop;
+    this.recent = p.recent.slice();
+    this.lastCutBeat = p.lastCutBeat;
     let cross: World | undefined;
     if (this.duality && this.worldValue !== p.world) {
       this.worldValue = p.world;

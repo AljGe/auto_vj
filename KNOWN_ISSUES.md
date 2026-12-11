@@ -495,8 +495,8 @@ earlier version that switched its loudness every 100 ms hurt the director far mo
 - Built-in scenes may now have four sliders (the depthscapes); the test cap was raised
   from three.
 - The photos (1.6 MB) are served from `apps/web/public/landscapes/`; the renderer loads them
-  on `prepare`. A thumbnail waits up to about 10 s for its images. A lost WebGL context
-  does not reload them (no context-loss handling anywhere in the renderer).
+  on `prepare`. A thumbnail waits up to about 10 s for its images. A lost WebGL context drops
+  the GL handles and re-prepares; images reload on demand through the renderer's image cache.
 - Hand-cutting to a depthscape while the director is on the light side keeps light-side
   stings on top of it (stings follow the director's side, not the scene's set).
 
