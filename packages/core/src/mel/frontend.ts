@@ -24,7 +24,10 @@ const HALF = N_FFT / 2;
 const PREFIX = HALF + 1;
 
 export class MelFrontend {
-  private readonly fbanks: Float32Array;
+  /** Sparse CSR index over non-zero filterbank entries per mel band (same bin order). */
+  private readonly fbStart = new Uint32Array(N_MELS + 1);
+  private readonly fbBins: Uint16Array;
+  private readonly fbWeights: Float32Array;
   private readonly window = new Float32Array(N_FFT);
   private readonly rev = new Uint32Array(N_FFT);
   private readonly cosT = new Float32Array(HALF);
@@ -48,12 +51,27 @@ export class MelFrontend {
   /** Per-frame magnitude spectra aligned with the frames returned by the latest push(). */
   readonly magnitudes: Float32Array[] = [];
   private readonly magPool: Float32Array[] = [];
-  private readonly mel = new Float32Array(N_MELS);
   constructor(fbanks: Float32Array) {
     if (fbanks.length !== N_BINS * N_MELS) {
       throw new Error(`MelFrontend: expected ${N_BINS * N_MELS} filterbank values, got ${fbanks.length}`);
     }
-    this.fbanks = fbanks;
+    let nnz = 0;
+    for (let i = 0; i < fbanks.length; i++) if (fbanks[i] !== 0) nnz++;
+    this.fbBins = new Uint16Array(nnz);
+    this.fbWeights = new Float32Array(nnz);
+    let cursor = 0;
+    for (let m = 0; m < N_MELS; m++) {
+      this.fbStart[m] = cursor;
+      for (let f = 0; f < N_BINS; f++) {
+        const w = fbanks[f * N_MELS + m];
+        if (w !== 0) {
+          this.fbBins[cursor] = f;
+          this.fbWeights[cursor] = w;
+          cursor++;
+        }
+      }
+    }
+    this.fbStart[N_MELS] = cursor;
     for (let n = 0; n < N_FFT; n++) {
       this.window[n] = 0.5 - 0.5 * Math.cos((2 * Math.PI * n) / N_FFT);
       let r = 0;
@@ -189,17 +207,16 @@ export class MelFrontend {
     for (let f = 0; f < N_BINS; f++) {
       this.magnitude[f] = Math.sqrt(re[f] * re[f] + im[f] * im[f]) * scale;
     }
-    const { magnitude, fbanks, mel } = this;
-    for (let m = 0; m < N_MELS; m++) mel[m] = 0;
-    for (let f = 0; f < N_BINS; f++) {
-      const mag = magnitude[f];
-      if (mag === 0) continue;
-      const base = f * N_MELS;
-      for (let m = 0; m < N_MELS; m++) mel[m] += mag * fbanks[base + m];
-    }
+    const { magnitude, fbStart, fbBins, fbWeights } = this;
     const out = new Float32Array(N_MELS);
     const scaleMel = 1000 * this.gain;
-    for (let m = 0; m < N_MELS; m++) out[m] = Math.log1p(scaleMel * mel[m]);
+    for (let m = 0; m < N_MELS; m++) {
+      let sum = 0;
+      const startIdx = fbStart[m];
+      const endIdx = fbStart[m + 1];
+      for (let p = startIdx; p < endIdx; p++) sum += magnitude[fbBins[p]] * fbWeights[p];
+      out[m] = Math.log1p(scaleMel * sum);
+    }
     return out;
   }
 

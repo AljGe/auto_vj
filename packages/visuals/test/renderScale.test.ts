@@ -161,4 +161,29 @@ describe('RenderScaleController', () => {
     }
     expect(c.scale).toBe(1);
   });
+
+  it('remembers per-scene GPU cost and shrinks immediately when cutting back to a heavy scene', () => {
+    const c = new RenderScaleController();
+    let t = 1000;
+    // Learn heavy scene cost (~40 ms at full scale -> ~0.55 scale).
+    for (let i = 0; i < 90; i++) {
+      const s = c.scale;
+      c.update({ dtMs: VSYNC, gpu: { scaledMs: 40 * s * s, fixedMs: 1.5, scale: s }, busy: false, scene: 'heavy' }, t);
+      t += VSYNC;
+    }
+    const heavyScale = c.scale;
+    expect(heavyScale).toBeLessThanOrEqual(0.6);
+
+    // Cut to a light scene (~4 ms) and let scale recover to 1.0.
+    for (let i = 0; i < 300; i++) {
+      const s = c.scale;
+      c.update({ dtMs: VSYNC, gpu: { scaledMs: 4 * s * s, fixedMs: 1.5, scale: s }, busy: false, scene: 'light' }, t);
+      t += VSYNC;
+    }
+    expect(c.scale).toBe(1);
+
+    // Cut back to 'heavy': scale jumps down on the very first frame before any slow GPU query arrives.
+    const next = c.update({ dtMs: VSYNC, gpu: null, busy: false, scene: 'heavy' }, t);
+    expect(next).toBeLessThanOrEqual(0.6);
+  });
 });

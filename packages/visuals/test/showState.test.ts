@@ -754,4 +754,22 @@ describe('ShowState', () => {
       expect(fwd.rate).toBeGreaterThanOrEqual(0);
     }
   });
+
+  it('keeps inter-frame kick/snare/air peaks on the immediate (zero-offset) envelope path', () => {
+    const r = rig();
+    r.frame(10);
+    // Three 5.8 ms quanta arrive before the next frame with visualOffsetMs = 0 (lead <= 0):
+    // middle quantum carries the transient peak, last quantum has decayed.
+    r.state.onEnv({ type: 'env', wallTime: 9.985, kick: 0.1, snare: 0.05, mid: 0.2, air: 0.1, energy: 0.4 });
+    r.state.onEnv({ type: 'env', wallTime: 9.991, kick: 0.95, snare: 0.85, mid: 0.3, air: 0.9, energy: 0.5 });
+    r.state.onEnv({ type: 'env', wallTime: 9.997, kick: 0.2, snare: 0.1, mid: 0.6, air: 0.15, energy: 0.7 });
+    const f = r.frame(10.016);
+    expect(f.kick).toBeGreaterThan(0.75);
+    expect(f.snare).toBeGreaterThan(0.65);
+    expect(f.air).toBeGreaterThan(0.7);
+    // Subsequent quiet frame decays cleanly once the peak is consumed.
+    r.state.onEnv({ type: 'env', wallTime: 10.02, kick: 0.05, snare: 0.05, mid: 0.2, air: 0.05, energy: 0.3 });
+    const next = r.frame(10.04);
+    expect(next.kick).toBeLessThan(0.25);
+  });
 });

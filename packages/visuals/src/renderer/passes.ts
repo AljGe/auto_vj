@@ -69,7 +69,7 @@ void main() {
   fragColor = vec4(c / 8.0, 1.0);
 }`;
 
-/** 3x3 tent upsample, blended additively onto the next finer level. */
+/** 4-tap bilinear offset tent upsample (exact 3x3 tent kernel via hardware LINEAR filtering), blended additively. */
 export const BLOOM_UP = `#version 300 es
 precision highp float;
 in vec2 vUv;
@@ -78,16 +78,12 @@ uniform sampler2D src;
 uniform vec2 texel;
 uniform float uGain;
 void main() {
-  vec3 c = texture(src, vUv).rgb * 4.0;
-  c += texture(src, vUv + vec2(-texel.x, 0.0)).rgb * 2.0;
-  c += texture(src, vUv + vec2(texel.x, 0.0)).rgb * 2.0;
-  c += texture(src, vUv + vec2(0.0, -texel.y)).rgb * 2.0;
-  c += texture(src, vUv + vec2(0.0, texel.y)).rgb * 2.0;
-  c += texture(src, vUv + vec2(-texel.x, -texel.y)).rgb;
-  c += texture(src, vUv + vec2(texel.x, -texel.y)).rgb;
-  c += texture(src, vUv + vec2(-texel.x, texel.y)).rgb;
-  c += texture(src, vUv + vec2(texel.x, texel.y)).rgb;
-  fragColor = vec4(c * (uGain / 16.0), 1.0);
+  vec2 h = texel * 0.5;
+  vec3 c = texture(src, vUv + vec2(-h.x, -h.y)).rgb;
+  c += texture(src, vUv + vec2(h.x, -h.y)).rgb;
+  c += texture(src, vUv + vec2(-h.x, h.y)).rgb;
+  c += texture(src, vUv + vec2(h.x, h.y)).rgb;
+  fragColor = vec4(c * (uGain * 0.25), 1.0);
 }`;
 
 /**
@@ -127,13 +123,15 @@ vec3 toLinear(vec3 c) {
 }
 
 vec3 sampleScene(sampler2D tex, vec2 uv, vec2 dir) {
+  if (uChroma <= 1e-4) return texture(tex, uv).rgb;
   return vec3(texture(tex, uv + dir).r, texture(tex, uv).g, texture(tex, uv - dir).b);
 }
 
 vec3 paletteAt(float t) {
   float x = clamp(t, 0.0, 1.0) * 3.0;
-  int i = int(floor(x));
-  return mix(uPalette[min(i, 3)], uPalette[min(i + 1, 3)], fract(x));
+  if (x < 1.0) return mix(uPalette[0], uPalette[1], x);
+  if (x < 2.0) return mix(uPalette[1], uPalette[2], x - 1.0);
+  return mix(uPalette[2], uPalette[3], x - 2.0);
 }
 
 // ACES filmic fit (Stephen Hill): RRT + ODT, sRGB primaries in and out.
@@ -154,42 +152,50 @@ vec3 tonemap(vec3 c) {
 }
 
 vec3 toSrgb(vec3 c) {
-  return mix(c * 12.92, 1.055 * pow(max(c, vec3(1e-6)), vec3(1.0 / 2.4)) - 0.055, step(0.0031308, c));
+  vec3 s1 = sqrt(max(c, vec3(0.0)));
+  vec3 s2 = sqrt(s1);
+  vec3 s3 = sqrt(s2);
+  vec3 hi = 0.585122381 * s1 + 0.783140355 * s2 - 0.368262736 * s3;
+  return mix(c * 12.92, hi, step(0.0031308, c));
 }
 
-float hash12(vec2 p) {
-  vec3 p3 = fract(vec3(p.xyx) * 0.1031);
-  p3 += dot(p3, p3.yzx + 33.33);
-  return fract((p3.x + p3.y) * p3.z);
+float ign(vec2 p) {
+  return fract(52.9829189 * fract(dot(p, vec2(0.06711056, 0.00583715))));
 }
 
 void main() {
   vec2 cuv = (vUv - 0.5) / uZoom + 0.5;
   vec2 dir = (cuv - 0.5) * uChroma;
   vec3 col = toLinear(sampleScene(texA, cuv, dir));
-  col += texture(texBloom, vUv).rgb * uBloom;
+  if (uBloom > 1e-4) col += texture(texBloom, vUv).rgb * uBloom;
 
   vec2 v = vUv - 0.5;
   col *= max(1.0 - (0.7 + 1.5 * uAnticipation) * dot(v, v), 0.0);
   col *= uExposure;
   float wo = uWhiteout;
-  col += vec3(1.0, 0.98, 0.94) * (3.0 * wo) * exp(-abs(v.x) * mix(40.0, 0.5, wo * wo)) * (0.5 + 0.5 * wo);
-  col *= 1.0 + 2.0 * wo * wo;
+  if (wo > 1e-4) {
+    col += vec3(1.0, 0.98, 0.94) * (3.0 * wo) * exp(-abs(v.x) * mix(40.0, 0.5, wo * wo)) * (0.5 + 0.5 * wo);
+    col *= 1.0 + 2.0 * wo * wo;
+  }
 
   float luma = dot(col, LUMA);
-  vec3 tint = paletteAt(luma / (0.6 + luma));
-  tint *= tint;
-  tint *= luma * min(1.0 / max(dot(tint, LUMA), 1e-3), 3.0);
-  col = mix(col, tint, uPaletteMix);
+  if (uPaletteMix > 1e-4) {
+    vec3 tint = paletteAt(luma / (0.6 + luma));
+    tint *= tint;
+    tint *= luma * min(1.0 / max(dot(tint, LUMA), 1e-3), 3.0);
+    col = mix(col, tint, uPaletteMix);
+  }
   col = max(mix(vec3(luma), col, uSaturation), 0.0);
-  col = 0.18 * pow(max(col / 0.18, vec3(1e-6)), vec3(uContrast));
+  if (abs(uContrast - 1.0) > 1e-3) {
+    col = 0.18 * pow(max(col / 0.18, vec3(1e-6)), vec3(uContrast));
+  }
 
   col = toSrgb(tonemap(col));
   col *= mix(0.15, 1.0, uStrobe);
   col += uFlash;
   col *= 1.0 - uBlackout;
 
-  float n = hash12(gl_FragCoord.xy + uSeed) + hash12(gl_FragCoord.xy + uSeed + 61.7) - 1.0;
+  float n = ign(gl_FragCoord.xy + uSeed) - 0.5;
   fragColor = vec4(col + n / 255.0, 1.0);
 }`;
 

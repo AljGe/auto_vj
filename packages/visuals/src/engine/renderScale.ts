@@ -20,6 +20,8 @@ export interface ScaleSample {
   gpu?: { scaledMs: number; fixedMs: number; scale: number } | null;
   /** A crossfade is running: do not grow now. */
   busy: boolean;
+  /** Active single-slot scene id, for per-scene GPU cost memory across cuts. */
+  scene?: string;
 }
 
 export interface RenderScaleOptions {
@@ -88,6 +90,8 @@ export class RenderScaleController {
   private fixedMs = 0;
   private overSince = -1;
   private underSince = -1;
+  private readonly sceneCost = new Map<string, number>();
+  private lastScene = '';
   // frame-time path
   private quietSince = 0;
   private settleUntil = 0;
@@ -144,7 +148,23 @@ export class RenderScaleController {
     this.frames.push({ at: now, dt: s.dtMs, slow });
     while (this.frames.length > 0 && this.frames[0].at < now - WINDOW_MS) this.frames.shift();
 
-    if (s.gpu && s.gpu.scale > 0 && s.gpu.scaledMs >= 0) this.timedUpdate(s.gpu, s.busy);
+    if (s.scene && !s.busy && s.scene !== this.lastScene) {
+      this.lastScene = s.scene;
+      const known = this.sceneCost.get(s.scene);
+      if (known !== undefined && this.costPerArea > 0) {
+        this.costPerArea = known;
+        const budget = this.refreshMs() * this.o.target - this.fixedMs;
+        const fit = budget > 0 ? Math.sqrt(budget / known) : this.floor;
+        const ideal = this.clamp(this.quantize(fit));
+        if (ideal < this.current) {
+          this.current = ideal;
+          this.overSince = -1;
+          this.underSince = -1;
+        }
+      }
+    }
+
+    if (s.gpu && s.gpu.scale > 0 && s.gpu.scaledMs >= 0) this.timedUpdate(s.gpu, s.busy, s.scene);
     else if (this.costPerArea <= 0) this.untimedUpdate(s.busy);
     return this.current;
   }
@@ -200,23 +220,28 @@ export class RenderScaleController {
     return Math.min(this.o.floor, this.ceiling);
   }
 
-  private timedUpdate(gpu: { scaledMs: number; fixedMs: number; scale: number }, busy: boolean): void {
-    const k = gpu.scaledMs / (gpu.scale * gpu.scale);
+  private timedUpdate(gpu: { scaledMs: number; fixedMs: number; scale: number }, busy: boolean, scene?: string): void {
+    const k = Math.max(gpu.scaledMs / (gpu.scale * gpu.scale), 1e-6);
     if (this.costPerArea <= 0) {
-      this.costPerArea = Math.max(k, 1e-6);
+      this.costPerArea = k;
       this.fixedMs = gpu.fixedMs;
+    } else if (!busy) {
+      const alpha = k > this.costPerArea * 1.5 ? 0.45 : 0.15;
+      this.costPerArea += (k - this.costPerArea) * alpha;
+      this.fixedMs += (gpu.fixedMs - this.fixedMs) * 0.15;
     } else {
-      this.costPerArea += (Math.max(k, 1e-6) - this.costPerArea) * 0.15;
       this.fixedMs += (gpu.fixedMs - this.fixedMs) * 0.15;
     }
+    if (!busy && scene) this.sceneCost.set(scene, this.costPerArea);
+    const activeCost = busy ? Math.max(this.costPerArea, k) : this.costPerArea;
     const steadySlow = this.steadySlowCadence();
-    const gpuMs = this.costPerArea * gpu.scale * gpu.scale + this.fixedMs;
+    const gpuMs = activeCost * gpu.scale * gpu.scale + this.fixedMs;
     // A 60 Hz display only runs at p10 when the GPU takes more than p10 - 16.7 ms.
     if (steadySlow && gpuMs < (this.p10 - VSYNC_60) * GPU_MARGIN) this.learnedMs = this.p10;
     // Steady slow frames, cause unknown: fit a 60 Hz frame; if they stay slow, it is the display.
     const refresh = steadySlow && this.learnedMs === 0 ? Math.min(this.refreshMs(), VSYNC_60) : this.refreshMs();
     const budget = refresh * this.o.target - this.fixedMs;
-    const fit = budget > 0 && this.costPerArea > 0 ? Math.sqrt(budget / this.costPerArea) : this.floor;
+    const fit = budget > 0 && activeCost > 0 ? Math.sqrt(budget / activeCost) : this.floor;
     const ideal = this.clamp(this.quantize(fit));
     const now = this.now;
     if (ideal < this.current) {

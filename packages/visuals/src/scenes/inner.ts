@@ -816,18 +816,21 @@ vec2 march(vec2 base, int steps, bool plate) {
   float prevZ = z;
   float prevGap = depthOf(uv, plate) - z;
   if (prevGap >= 0.0) return clamp(uv, 0.002, 0.998);
-  for (int i = 0; i < 164; i++) {
+  for (int i = 0; i < 128; i++) {
     if (z <= 0.0) break;
     if (hasHiZ && z > 0.06) {
-      vec2 r0 = hiZRange(uv, 0.0, plate);
-      vec2 r1 = hiZRange(uv + dUv * 4.0, 0.0, plate);
-      float tMax = max(r0.x, r1.x);
-      if (z - 4.0 * dz > tMax + 0.015) {
-        prevZ = z;
-        prevGap = tMax - z;
-        z -= 4.0 * dz;
-        uv += 4.0 * dUv;
-        continue;
+      float zLeap = z - 4.0 * dz - 0.015;
+      float r0Max = hiZMax(uv, 0.0, plate);
+      if (zLeap > r0Max) {
+        float r1Max = hiZMax(uv + dUv * 4.0, 0.0, plate);
+        float tMax = max(r0Max, r1Max);
+        if (zLeap > tMax) {
+          prevZ = z;
+          prevGap = tMax - z;
+          z -= 4.0 * dz;
+          uv += 4.0 * dUv;
+          continue;
+        }
       }
     }
     float gap = depthOf(uv, plate) - z;
@@ -895,10 +898,11 @@ void mainImage(out vec4 outColor, in vec2 fragCoord) {
   gBdx = dFdx(base);
   gBdy = dFdy(base);
 
-  // Parallax raymarch: ~1.1-texel step budget accelerated by Hi-Z 4-step leaps so thin wires stay solid.
+  // Parallax raymarch: step budget matched to rendered resolution (bisection refines sub-step).
   vec2 slide = eye - (base - 0.5) * gDolly;
-  float travel = (abs(slide.x) * iChannelResolution[2].x + abs(slide.y) * iChannelResolution[2].y);
-  int steps = int(clamp(travel * 0.9, 28.0, 160.0));
+  vec2 effRes = min(iChannelResolution[2].xy, iResolution.xy * 1.25);
+  float travel = abs(slide.x) * effRes.x + abs(slide.y) * effRes.y;
+  int steps = int(clamp(travel * 0.85, 24.0, 120.0));
   vec2 uv = march(base, steps, false);
   float near = nearAt(uv);
   vec3 rawCol = textureGrad(iChannel1, uv, gBdx, gBdy).rgb;
@@ -908,12 +912,15 @@ void mainImage(out vec4 outColor, in vec2 fragCoord) {
   // Disocclusion fill from the background plate: Hi-Z min/max range skips flat land tiles completely.
   bool hasHiZ = uDepthHiZRes.x > 1.0;
   vec2 tx = 1.0 / max(iChannelResolution[2].xy, vec2(1.0));
+  vec2 cachedR0 = vec2(1.0, 0.0);
+  bool haveR0 = false;
   if (iChannelResolution[3].x > 1.0 && near > 0.015) {
     bool hasCliff = true;
     if (hasHiZ) {
-      vec2 r0 = hiZRange(uv, 0.0, false);
+      cachedR0 = hiZRange(uv, 0.0, false);
+      haveR0 = true;
       vec2 r1 = hiZRange(uv - slide * 0.035, 0.0, false);
-      hasCliff = (max(r0.x, r1.x) - min(r0.y, r1.y)) > 0.035;
+      hasCliff = (max(cachedR0.x, r1.x) - min(cachedR0.y, r1.y)) > 0.035;
     }
     if (hasCliff) {
       float nL = nearAt(uv - vec2(tx.x, 0.0));
@@ -947,7 +954,7 @@ void mainImage(out vec4 outColor, in vec2 fragCoord) {
   }
   // Photo pixels just beyond a near edge carry some of the object; once a move opens the
   // edge they would trail it as a contour, so they take the registered plate instead.
-  if (iChannelResolution[3].x > 1.0 && gPhotoW > 0.999 && (!hasHiZ || hiZRange(uv, 0.0, false).x - near > 0.05)) {
+  if (iChannelResolution[3].x > 1.0 && gPhotoW > 0.999 && (!hasHiZ || (haveR0 ? cachedR0.x : hiZMax(uv, 0.0, false)) - near > 0.05)) {
     vec2 f = 1.5 * tx;
     float nMax = max(max(nearAt(uv + vec2(f.x, 0.0)), nearAt(uv - vec2(f.x, 0.0))),
                      max(nearAt(uv + vec2(0.0, f.y)), nearAt(uv - vec2(0.0, f.y))));
@@ -1020,7 +1027,13 @@ void mainImage(out vec4 outColor, in vec2 fragCoord) {
       vec2 qb = mix(rayBase0, rayBase1, f);
       float sampleZ = mix(0.42, lightDepth, f);
       vec2 quv = clamp(viewUv(qb, sampleZ), 0.001, 0.999);
-      float occN = hasHiZ ? mix(hiZRange(quv, 0.0, false).y, hiZRange(quv, 0.0, false).x, 0.55) : nearAt(quv);
+      float occN;
+      if (hasHiZ) {
+        vec2 hr = hiZRange(quv, 0.0, false);
+        occN = mix(hr.y, hr.x, 0.55);
+      } else {
+        occN = nearAt(quv);
+      }
       shafts += smoothstep(lightDepth + 0.06, lightDepth - 0.04, occN) * (1.0 - f);
     }
     shafts /= float(TAPS) * 0.5;

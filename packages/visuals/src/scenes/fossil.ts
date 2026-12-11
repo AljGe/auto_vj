@@ -53,6 +53,7 @@ float sauropod(vec2 p, float stride, float bob) {
   return d;
 }
 float palm(vec2 p, vec2 base, float lean, float sway) {
+  if (abs(p.x - base.x) > 0.45 || p.y > base.y + 0.72) return 1.0;
   vec2 a = base;
   vec2 b = base + vec2(0.04 * lean, 0.24);
   vec2 c = base + vec2(0.11 * lean + sway, 0.46);
@@ -102,26 +103,30 @@ void mainImage(out vec4 outColor, in vec2 fragCoord) {
   float band = step(0.5, fract((p.y - sun.y) * 28.0 + 0.5)) + step(sun.y + 0.04, p.y);
   col = mix(col, sunCol * (1.0 + 0.2 * uKickPulse), smoothstep(0.172, 0.168, sd) * min(band, 1.0));
 
-  float count = 4.0 + 6.0 * uParams[1] + 10.0 * max(dropGlow, uTension);
-  for (int i = 0; i < 20; i++) {
-    float fi = float(i);
-    if (fi >= count) break;
-    float h = hash11(fi * 7.31 + floor(uCam.z * 50.0));
-    float cyc = 0.35 + 0.25 * hash11(fi * 3.7);
-    float ph = t * cyc * 0.5 + 0.12 * uFlow + 0.3 * uRise + h * 13.0;
-    float life = fract(ph);
-    float k = floor(ph);
-    vec2 dir = normalize(vec2(-1.0, -0.45 - 0.35 * hash11(k * 1.9 + fi)));
-    vec2 start = vec2(-0.3 + (asp * 0.5 + 0.7) * hash11(k * 3.3 + fi * 1.7), 0.55 + 0.1 * hash11(k + fi));
-    vec2 head = start + dir * life * 1.4;
-    vec2 rel = p - head;
-    float along = -dot(rel, dir);
-    float across = abs(dot(rel, vec2(-dir.y, dir.x)));
-    float len = 0.22;
-    float trail = step(0.0, along) * smoothstep(len, 0.0, along) * exp(-across * across / (0.000015 + 0.00004 * max(along, 0.0) / len));
-    float fade = smoothstep(0.0, 0.1, life) * smoothstep(1.0, 0.75, life) * step(-0.2, head.y);
-    vec3 mc = mix(vec3(1.4, 0.9, 0.5), rich(uPalette[1], 0.7) * 1.5, 0.35);
-    col += mc * (trail * 1.2 + exp(-length(rel) * 140.0) * 3.0) * fade;
+  if (p.y > -0.25) {
+    float count = 4.0 + 6.0 * uParams[1] + 10.0 * max(dropGlow, uTension);
+    float camZSeed = floor(uCam.z * 50.0);
+    for (int i = 0; i < 20; i++) {
+      float fi = float(i);
+      if (fi >= count) break;
+      float h = hash11(fi * 7.31 + camZSeed);
+      float cyc = 0.35 + 0.25 * hash11(fi * 3.7);
+      float ph = t * cyc * 0.5 + 0.12 * uFlow + 0.3 * uRise + h * 13.0;
+      float life = fract(ph);
+      float k = floor(ph);
+      vec2 dir = normalize(vec2(-1.0, -0.45 - 0.35 * hash11(k * 1.9 + fi)));
+      vec2 start = vec2(-0.3 + (asp * 0.5 + 0.7) * hash11(k * 3.3 + fi * 1.7), 0.55 + 0.1 * hash11(k + fi));
+      vec2 head = start + dir * life * 1.4;
+      vec2 rel = p - head;
+      if (abs(rel.x) > 0.28 || abs(rel.y) > 0.28) continue;
+      float along = -dot(rel, dir);
+      float across = abs(dot(rel, vec2(-dir.y, dir.x)));
+      float len = 0.22;
+      float trail = step(0.0, along) * smoothstep(len, 0.0, along) * exp(-across * across / (0.000015 + 0.00004 * max(along, 0.0) / len));
+      float fade = smoothstep(0.0, 0.1, life) * smoothstep(1.0, 0.75, life) * step(-0.2, head.y);
+      vec3 mc = mix(vec3(1.4, 0.9, 0.5), rich(uPalette[1], 0.7) * 1.5, 0.35);
+      col += mc * (trail * 1.2 + exp(-length(rel) * 140.0) * 3.0) * fade;
+    }
   }
 
   vec2 crater = vec2(-0.48 + 0.25 * (uCam.y - 0.5), 0.12);
@@ -129,12 +134,14 @@ void mainImage(out vec4 outColor, in vec2 fragCoord) {
   float vol = crater.y - 0.03 * smoothstep(0.05, 0.0, abs(vdx)) - 0.38 * pow(max(abs(vdx) - 0.045, 1e-6), 0.7) + 0.015 * gnoise(vec2(p.x * 11.0, 1.0));
   vec2 pq = p - crater;
   float rise = t * 0.06 + 0.03 * uFlow;
-  float plume = fbm3(vec2(pq.x * 5.0 - pq.y * 1.5, pq.y * 3.0 - rise * 3.0));
   float width = 0.04 + pq.y * 0.45;
-  float smoke = smoothstep(width, width * 0.3, abs(pq.x - pq.y * pq.y * 0.8)) * smoothstep(0.0, 0.04, pq.y) * smoothstep(0.6, 0.15, pq.y);
-  smoke *= smoothstep(0.35, 0.7, plume);
+  float smokeEnv = smoothstep(width, width * 0.3, abs(pq.x - pq.y * pq.y * 0.8)) * smoothstep(0.0, 0.04, pq.y) * smoothstep(0.6, 0.15, pq.y);
   float lava = mix(0.3, 1.6, uParams[2]);
-  col = mix(col, vec3(0.1, 0.06, 0.08) + vec3(1.0, 0.3, 0.08) * lava * 0.3 * exp(-pq.y * 8.0), smoke * 0.9);
+  if (smokeEnv > 0.001) {
+    float plume = fbm3(vec2(pq.x * 5.0 - pq.y * 1.5, pq.y * 3.0 - rise * 3.0));
+    float smoke = smokeEnv * smoothstep(0.35, 0.7, plume);
+    col = mix(col, vec3(0.1, 0.06, 0.08) + vec3(1.0, 0.3, 0.08) * lava * 0.3 * exp(-pq.y * 8.0), smoke * 0.9);
+  }
   float inVol = smoothstep(vol + aa, vol - aa, p.y);
   float channel = smoothstep(0.62, 0.7, gnoise(vec2(vdx * 26.0, p.y * 3.0 - rise))) * smoothstep(crater.y - 0.25, crater.y, p.y);
   vec3 rock = vec3(0.07, 0.04, 0.07) + vec3(1.6, 0.45, 0.08) * lava * (channel * (0.7 + 0.4 * uKickPulse) + 0.6 * exp(-length(pq) * 30.0));

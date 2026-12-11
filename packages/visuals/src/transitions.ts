@@ -300,19 +300,22 @@ vec3 transition(vec2 uv, float p) {
   const float mid = 0.4;
   bool second = p >= mid;
   float s = second ? 1.0 - smooth01((p - mid) / (1.0 - mid)) : pow(max(p / mid, 1e-6), 2.0);
+  if (s < 1e-4) return second ? getB(uv) : getA(uv);
   float zoom = 1.0 + (second ? 1.5 : 2.5) * s;
   vec2 d = uv - 0.5;
+  float sMin = 1.0 / (zoom * (1.0 + 0.25 * s)) - 0.012 * s;
+  float sMax = 1.0 / zoom + 0.012 * s;
   vec3 acc = vec3(0.0);
-  for (int i = 0; i < 14; i++) {
-    float f = zoom * (1.0 + 0.25 * s * float(i) / 13.0);
-    vec2 su = 0.5 + d / f;
-    vec2 ca = d * 0.012 * s;
-    vec3 c = second
-      ? vec3(getB(mirror(su + ca)).r, getB(mirror(su)).g, getB(mirror(su - ca)).b)
-      : vec3(getA(mirror(su + ca)).r, getA(mirror(su)).g, getA(mirror(su - ca)).b);
-    acc += c;
+  vec3 wsum = vec3(0.0);
+  for (int i = 0; i < 10; i++) {
+    float t = float(i) / 9.0;
+    vec2 su = mirror(0.5 + d * mix(sMin, sMax, t));
+    vec3 c = second ? getB(su) : getA(su);
+    vec3 w = vec3(0.55 + 0.9 * t, 1.0 - 0.35 * abs(t - 0.5), 1.45 - 0.9 * t);
+    acc += c * w;
+    wsum += w;
   }
-  return acc / 14.0 * (1.0 + 0.6 * s * s);
+  return (acc / wsum) * (1.0 + 0.6 * s * s);
 }`,
 
   // Staggered slices push A out and B in, alternating sides.
@@ -576,43 +579,58 @@ vec3 transition(vec2 uv, float p) {
   // A cracks from an impact point into triangles that tumble and shrink away.
   shatter: `
 vec3 transition(vec2 uv, float p) {
+  if (p <= 0.0) return getA(uv);
+  if (p >= 1.0) return getB(uv);
   vec2 q = toQ(uv);
   const float N = 9.0;
   vec2 impact = toQ(0.3 + 0.4 * uSeed.xy);
-  vec3 col = getB(uv) * mix(0.35, 1.0, smooth01(p * 1.4 - 0.2));
   float bestT = -1.0;
+  bool hit = false;
+  vec2 bestLp = vec2(0.0);
+  float bestEdge = 0.0;
+  float bestAng = 0.0;
+  float bestCrack = 0.0;
   vec2 base = floor(q * N);
   for (int j = -2; j <= 2; j++) {
     for (int i = -2; i <= 2; i++) {
       vec2 cell = base + vec2(float(i), float(j));
       float h = hash21(cell + uSeed.z * 31.0);
-      bool flipped = h > 0.5;
       float delay = clamp(length((cell + 0.5) / N - impact) * 0.4, 0.0, 0.4) + hash11(h * 91.0) * 0.1;
       float t = clamp((p - delay) / 0.45, 0.0, 1.0);
+      float sc = (1.0 - t) * (1.0 + 0.6 * t);
+      if (sc <= 0.01 || t <= bestT) continue;
+      bool flipped = h > 0.5;
       float crack = smoothstep(delay - 0.1, delay, p) * smoothstep(0.0, 0.05, p);
+      float maxR2 = sc * sc * (0.095 * 0.095);
       for (int k = 0; k < 2; k++) {
         vec2 cl = flipped ? (k == 0 ? vec2(2.0, 1.0) : vec2(1.0, 2.0)) / 3.0 : (k == 0 ? vec2(1.0) : vec2(2.0)) / 3.0;
         vec2 pc = (cell + cl) / N;
         float hk = hash21(cell * 1.7 + float(k) + 3.1);
-        float sc = (1.0 - t) * (1.0 + 0.6 * t);
-        if (sc <= 0.01 || t <= bestT) continue;
         vec2 dir = normalize(pc - impact + 1e-4);
         vec2 move = dir * t * (0.1 + 0.08 * hk) + vec2(0.0, -0.08 * t * t);
+        vec2 dv = q - pc - move;
+        if (dot(dv, dv) > maxR2) continue;
         float ang = (hk - 0.5) * 6.0 * t;
-        vec2 lp = rot(-ang) * (q - pc - move) / sc + pc;
+        vec2 lp = rot(-ang) * dv / sc + pc;
         vec2 l = lp * N - cell;
         if (any(lessThan(l, vec2(0.0))) || any(greaterThan(l, vec2(1.0)))) continue;
         bool first = flipped ? l.x > l.y : l.x + l.y < 1.0;
         if (first != (k == 0)) continue;
         bestT = t;
+        hit = true;
+        bestLp = lp;
+        bestAng = ang;
+        bestCrack = crack;
         float diag = flipped ? abs(l.x - l.y) : abs(l.x + l.y - 1.0);
-        float edge = min(min(min(l.x, l.y), min(1.0 - l.x, 1.0 - l.y)), diag * 0.7071) / sc;
-        col = getA(toUv(lp)) * (1.0 + 0.4 * sin(ang * 1.3) * t);
-        col += accent() * exp(-edge * 60.0) * crack * (1.5 - t);
+        bestEdge = min(min(min(l.x, l.y), min(1.0 - l.x, 1.0 - l.y)), diag * 0.7071) / sc;
       }
     }
   }
-  return col;
+  if (hit) {
+    vec3 col = getA(toUv(bestLp)) * (1.0 + 0.4 * sin(bestAng * 1.3) * bestT);
+    return col + accent() * exp(-bestEdge * 60.0) * bestCrack * (1.5 - bestT);
+  }
+  return getB(uv) * mix(0.35, 1.0, smooth01(p * 1.4 - 0.2));
 }`,
 
   // Slats turn over one after another, A on one side and B on the other.
@@ -1614,26 +1632,33 @@ float chHole(vec2 q, vec2 c, float r) {
 }
 // Spider cracks in A's glass round an impact at c; age in beats since it.
 float chCrack(vec2 q, vec2 c, float seed, float age, float px) {
+  float grow = smoothstep(0.0, 0.12, age);
+  if (grow <= 0.001) return 0.0;
   vec2 v = q - c;
-  float r = length(v);
+  float r2 = dot(v, v);
+  float maxR = max(0.66 * grow, 0.40);
+  if (r2 > maxR * maxR) return 0.0;
+  float r = sqrt(r2);
   vec2 dir = v / max(r, 1e-4);
   float a = atan(v.y, v.x);
-  float grow = smoothstep(0.0, 0.12, age);
+  float sr = r * 9.0, s0 = floor(sr), sf = sr - s0;
+  float jagScale = 0.5 / (1.0 + sr);
   float lines = 0.0;
   for (int i = 0; i < 10; i++) {
     float fi = float(i);
-    float sr = r * 9.0, s0 = floor(sr);
-    float jag = mix(hash11(s0 + fi * 17.0 + seed * 3.1), hash11(s0 + 1.0 + fi * 17.0 + seed * 3.1), sr - s0) - 0.5;
-    float da = a + jag * 0.5 / (1.0 + r * 9.0) - 2.0 * PI * (fi + 0.7 * hash11(fi * 3.7 + seed * 11.0)) / 10.0;
+    float jag = mix(hash11(s0 + fi * 17.0 + seed * 3.1), hash11(s0 + 1.0 + fi * 17.0 + seed * 3.1), sf) - 0.5;
+    float da = a + jag * jagScale - 2.0 * PI * (fi + 0.7 * hash11(fi * 3.7 + seed * 11.0)) / 10.0;
     float len = (0.25 + 0.4 * hash11(fi + seed * 5.3)) * grow;
     float on = step(0.0, cos(da)) * (1.0 - smoothstep(len * 0.6, len, r));
     lines = max(lines, on * (1.0 - smoothstep(0.8 * px, 2.0 * px, r * abs(sin(da)))));
   }
-  for (int k = 0; k < 2; k++) {
-    float fk = float(k);
-    float R = (0.24 + 0.1 * fk) * (1.0 + 0.2 * (vnoise(dir * 2.0 + seed + fk * 5.0) - 0.5));
-    float seg = step(0.4, vnoise(dir * 4.0 + seed * 3.0 + fk * 9.0));
-    lines = max(lines, seg * grow * (1.0 - smoothstep(0.5 * px, 1.4 * px, abs(r - R))));
+  if (r < 0.40) {
+    for (int k = 0; k < 2; k++) {
+      float fk = float(k);
+      float R = (0.24 + 0.1 * fk) * (1.0 + 0.2 * (vnoise(dir * 2.0 + seed + fk * 5.0) - 0.5));
+      float seg = step(0.4, vnoise(dir * 4.0 + seed * 3.0 + fk * 9.0));
+      lines = max(lines, seg * grow * (1.0 - smoothstep(0.5 * px, 1.4 * px, abs(r - R))));
+    }
   }
   return lines;
 }
@@ -1641,18 +1666,23 @@ float chCrack(vec2 q, vec2 c, float seed, float age, float px) {
 vec4 chShards(vec2 q, vec2 c, float seed, float age, float px) {
   vec4 acc = vec4(0.0);
   if (age < 0.0 || age > 1.3) return acc;
+  float grow = 1.0 + 1.8 * age;
+  float fade = 1.0 - smoothstep(0.85, 1.3, age);
   for (int j = 0; j < 9; j++) {
     float fj = float(j);
     vec2 h = hash22(vec2(fj * 7.1 + seed * 13.0, seed));
     float th = 2.0 * PI * (fj + 0.6 * h.x) / 9.0;
     vec2 d = vec2(cos(th), sin(th));
     vec2 o = c + d * 0.12 * (0.4 + 0.6 * h.y);
-    float grow = 1.0 + 1.8 * age;
     vec2 pos = o + d * (0.35 + 0.5 * h.y) * age * grow * 0.6 + vec2(0.0, -1.1 * age * age);
     float size = (0.022 + 0.03 * h.x) * grow;
-    vec2 lp = rot(-(h.x * 6.0 + (h.y - 0.5) * 9.0 * age)) * (q - pos) / size;
+    vec2 dv = q - pos;
+    float maxR = size * 1.25;
+    if (dot(dv, dv) > maxR * maxR) continue;
+    vec2 lp = rot(-(h.x * 6.0 + (h.y - 0.5) * 9.0 * age)) * dv / size;
     float tri = max(max(dot(lp, vec2(0.0, 1.0)), dot(lp, vec2(0.87, -0.5))), dot(lp, vec2(-0.87, -0.5 + 0.4 * h.y))) - 0.5;
-    float cov = (1.0 - smoothstep(-px / size, px / size, tri)) * (1.0 - smoothstep(0.85, 1.3, age));
+    float cov = (1.0 - smoothstep(-px / size, px / size, tri)) * fade;
+    if (cov <= 0.001) continue;
     vec3 g = getA(clamp(toUv(o), 0.0, 1.0)) * 0.9 + vec3(0.8, 0.9, 1.0) * (0.25 + 1.2 * exp(-abs(tri) * 12.0));
     acc = mix(acc, vec4(g, 1.0), cov);
   }
@@ -1696,18 +1726,20 @@ vec3 transition(vec2 uv, float p) {
     hole = min(hole, chHole(qa, chBiteAt(fi, n), 0.17 + 0.05 * hash11(fi + uSeed.y * 9.0)));
   }
   float px = 1.0 / uResolution.y;
-  float crack = 0.0;
-  float frost = 0.0;
-  for (int i = 0; i < 4; i++) {
-    float fi = float(i);
-    if (fi > k) break;
-    vec2 ci = chBiteAt(fi, n);
-    float age = b - (first + fi * gap);
-    crack = max(crack, chCrack(qa, ci, fi + floor(uSeed.x * 50.0), age, px));
-    frost += exp(-dot(qa - ci, qa - ci) * 30.0) * exp(-age * 1.5) * 0.35;
-  }
   vec2 ua = toUv(qa);
   float inA = inside(ua) * smoothstep(-0.002, 0.002, hole);
+  float crack = 0.0;
+  float frost = 0.0;
+  if (inA > 0.001) {
+    for (int i = 0; i < 4; i++) {
+      float fi = float(i);
+      if (fi > k) break;
+      vec2 ci = chBiteAt(fi, n);
+      float age = b - (first + fi * gap);
+      crack = max(crack, chCrack(qa, ci, fi + floor(uSeed.x * 50.0), age, px));
+      frost += exp(-dot(qa - ci, qa - ci) * 30.0) * exp(-age * 1.5) * 0.35;
+    }
+  }
   vec3 col = getB(uv);
   float shade = inside(toUv(rot(ang) * (q - yank - vec2(0.03, -0.03)))) * smoothstep(0.0, 0.02, hole) * step(0.001, e);
   col *= 1.0 - 0.6 * shade * (1.0 - inA);
@@ -2093,6 +2125,8 @@ vec3 transition(vec2 uv, float p) {
   // single white beam cuts through while B fades up out of the dark.
   'glass-drain': `
 vec3 transition(vec2 uv, float p) {
+  if (p <= 0.0) return getA(uv);
+  if (p >= 1.0) return getB(uv);
   vec2 q = toQ(uv);
   const float N = 6.0;
   // The shard grid is tilted so the cracks do not run along the screen's axes.
@@ -2108,27 +2142,31 @@ vec3 transition(vec2 uv, float p) {
   // Water drains: thin streaks of A sliding down in the gaps, gone by the end.
   float streak = smoothstep(0.62, 0.9, vnoise(vec2(q.x * 46.0, 3.0 + uSeed.z)));
   float wet = streak * smoothstep(0.08, 0.2, p) * (1.0 - smoothstep(0.45, 0.85, p));
-  col = mix(col, getA(vec2(uv.x, uv.y + 0.7 * p * p)) * vec3(0.75, 0.95, 1.1), wet * 0.7);
+  if (wet > 0.001) col = mix(col, getA(vec2(uv.x, uv.y + 0.7 * p * p)) * vec3(0.75, 0.95, 1.1), wet * 0.7);
   float bestT = -1.0;
   vec2 base = floor(g * N);
   for (int j = -1; j <= 3; j++) {
     for (int i = -2; i <= 2; i++) {
       vec2 cell = base + vec2(float(i), float(j));
       float h = hash21(cell + uSeed.z * 31.0);
-      bool flipped = h > 0.5;
       vec2 c0 = (cell + 0.5) / N;
       float delay = 0.05 + clamp(length(c0 - impact) * 0.22, 0.0, 0.3) + hash11(h * 91.0) * 0.08;
       float t = clamp((p - delay) / 0.55, 0.0, 1.0);
+      if (t >= 1.0 || t <= bestT) continue;
+      bool flipped = h > 0.5;
       float crack = smoothstep(0.0, 0.05, p) * smoothstep(delay - 0.12, delay, p);
+      float sc = 1.0 - 0.6 * t * t;
+      float maxR2 = sc * sc * (0.14 * 0.14);
+      vec2 fall = down * 0.62 * t * t;
       for (int k = 0; k < 2; k++) {
         vec2 cl = flipped ? (k == 0 ? vec2(2.0, 1.0) : vec2(1.0, 2.0)) / 3.0 : (k == 0 ? vec2(1.0) : vec2(2.0)) / 3.0;
         vec2 pc = (cell + cl) / N;
         float hk = hash21(cell * 1.7 + float(k) + 3.1);
-        float sc = 1.0 - 0.6 * t * t;
-        if (t >= 1.0 || t <= bestT) continue;
-        vec2 move = side * (hk - 0.5) * 0.06 * t + down * 0.62 * t * t;
+        vec2 move = side * (hk - 0.5) * 0.06 * t + fall;
+        vec2 dv = g - pc - move;
+        if (dot(dv, dv) > maxR2) continue;
         float ang = (hk - 0.5) * 1.4 * t;
-        vec2 lp = rot(-ang) * (g - pc - move) / sc + pc;
+        vec2 lp = rot(-ang) * dv / sc + pc;
         vec2 l = lp * N - cell;
         if (any(lessThan(l, vec2(0.0))) || any(greaterThan(l, vec2(1.0)))) continue;
         bool first = flipped ? l.x > l.y : l.x + l.y < 1.0;

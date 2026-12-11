@@ -15,11 +15,15 @@ export interface OrtTensorLike {
 export interface DeviceRings {
   /** A zeroed float32 tensor of `dims` on the device. */
   create(dims: number[]): unknown;
+  /** Optional: start batching multiple `writeRows` copies into one command buffer. */
+  beginBatch?(): void;
   /**
    * Copy `rows` ([groups, rowFloats] contiguous) into slot `slot` of `ring`
    * ([groups, frames, rowFloats]), ordered after the run that produced them.
    */
   writeRows(ring: unknown, rows: unknown, slot: number, groups: number, frames: number, rowFloats: number): void;
+  /** Optional: submit the batched copies opened by `beginBatch()`. */
+  endBatch?(): void;
 }
 
 export interface OrtBackend {
@@ -158,16 +162,23 @@ export class BeatModelStep implements BeatStepper {
       return result;
     }
     const device = this.backend.device;
-    for (const name of KV_INPUTS) {
-      const rows = out[`new_${name}`];
-      if (!rows) throw new Error(`BeatModelStep: model returned no "new_${name}"`);
-      const ring = used.rings.get(name)!;
-      if (device) {
-        device.writeRows(ring.tensor, rows, slot, ring.groups, this.frames, ring.rowFloats);
-        this.release(rows);
-      } else {
-        writeRows(ring.data!, rows.data, slot, ring.groups, this.frames, ring.rowFloats);
+    const toRelease: unknown[] = [];
+    device?.beginBatch?.();
+    try {
+      for (const name of KV_INPUTS) {
+        const rows = out[`new_${name}`];
+        if (!rows) throw new Error(`BeatModelStep: model returned no "new_${name}"`);
+        const ring = used.rings.get(name)!;
+        if (device) {
+          device.writeRows(ring.tensor, rows, slot, ring.groups, this.frames, ring.rowFloats);
+          toRelease.push(rows);
+        } else {
+          writeRows(ring.data!, rows.data, slot, ring.groups, this.frames, ring.rowFloats);
+        }
       }
+    } finally {
+      device?.endBatch?.();
+      for (const t of toRelease) this.release(t);
     }
     for (const name of CONV_INPUTS) {
       const t = out[`cache_${name}`];

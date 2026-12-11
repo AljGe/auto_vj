@@ -26,6 +26,8 @@ struct DinoPose {
 };
 DinoPose dnPose;
 float dnMat;
+mat3 dnInvRot;
+vec2 dnJawCS;
 
 float dnSq(float x) { return x * x; }
 vec3 dnRotY(vec3 v, float a) {
@@ -37,7 +39,15 @@ vec3 dnRotX(vec3 v, float a) {
   return vec3(v.x, c * v.y - s * v.z, s * v.y + c * v.z);
 }
 vec3 dnToWorld(vec3 l) { return dnRotY(dnRotX(l, dnPose.pitch), dnPose.yaw); }
-vec3 dnToLocal(vec3 w) { return dnRotX(dnRotY(w - dnPose.pos, -dnPose.yaw), -dnPose.pitch); }
+vec3 dnToLocal(vec3 w) { return dnInvRot * (w - dnPose.pos); }
+vec3 dnRotJaw(vec3 v) { return vec3(v.x, dnJawCS.x * v.y - dnJawCS.y * v.z, dnJawCS.y * v.y + dnJawCS.x * v.z); }
+void dnPreparePose() {
+  vec3 ex = dnRotX(dnRotY(vec3(1.0, 0.0, 0.0), -dnPose.yaw), -dnPose.pitch);
+  vec3 ey = dnRotX(dnRotY(vec3(0.0, 1.0, 0.0), -dnPose.yaw), -dnPose.pitch);
+  vec3 ez = dnRotX(dnRotY(vec3(0.0, 0.0, 1.0), -dnPose.yaw), -dnPose.pitch);
+  dnInvRot = mat3(ex, ey, ez);
+  dnJawCS = vec2(cos(dnPose.jaw), sin(dnPose.jaw));
+}
 float dnSmin(float a, float b, float k) {
   float h = clamp(0.5 + 0.5 * (b - a) / k, 0.0, 1.0);
   return mix(b, a, h) - k * h * (1.0 - h);
@@ -81,25 +91,36 @@ vec3 dnSample;
 // Materials: 0 skin, 1 lower jaw, 2 teeth, 3 eye, 4 inside of the mouth, 5 pressed on the glass.
 float dnHead(vec3 w) {
   vec3 p = dnToLocal(w);
-  vec3 j = dnRotX(p - DN_HINGE, dnPose.jaw) + DN_HINGE;
+  vec3 j = dnRotJaw(p - DN_HINGE) + DN_HINGE;
   float neck = dnCap(p, DN_NECK0, DN_NECK1, 0.4, 0.62);
-  float bound = min(min(dnBox(p), dnBox(j)), neck);
+  float boxP = dnBox(p);
+  float boxJ = dnBox(j);
+  float bound = min(min(boxP, boxJ), neck);
   if (bound > 0.15) {
     dnMat = 0.0;
     return bound - 0.1;
   }
-  vec3 up = dnVol(p);
-  float du = max(up.x, dnBox(p));
-  if (p.z < DN_HINGE.z) du = max(du, dnLips(p.z) - p.y);
-  du = dnSmin(du, neck, 0.12);
-  vec3 lo = dnVol(j);
-  float dl = max(max(lo.x, dnBox(j)), j.z < DN_HINGE.z ? j.y - dnLips(j.z) : 1.0);
-  vec3 pm = vec3(abs(p.x), p.yz);
-  float eye = length(pm - DN_EYE) - 0.055;
+  vec3 up = vec3(1.0, 0.0, 0.0);
+  float du = neck;
+  float lipCut = p.z < DN_HINGE.z ? dnLips(p.z) - p.y : -1e3;
+  if (boxP < neck + 0.12 && lipCut < neck + 0.12) {
+    up = dnVol(p);
+    float dUp = max(max(up.x, boxP), lipCut);
+    du = dnSmin(dUp, neck, 0.12);
+  }
   float r = du;
   dnSample = up;
   dnMat = 0.0;
-  if (dl < r) { r = dl; dnSample = lo; dnMat = 1.0; }
+  if (j.z < DN_HINGE.z && boxJ < r) {
+    float jawCut = j.y - dnLips(j.z);
+    if (jawCut < r) {
+      vec3 lo = dnVol(j);
+      float dl = max(max(lo.x, boxJ), jawCut);
+      if (dl < r) { r = dl; dnSample = lo; dnMat = 1.0; }
+    }
+  }
+  vec3 pm = vec3(abs(p.x), p.yz);
+  float eye = length(pm - DN_EYE) - 0.055;
   if (eye < r) { r = eye; dnMat = 3.0; }
   if (dnMat < 2.0 && dnSample.y > 0.5) dnMat = 2.0;
   else if (dnMat < 2.0 && dnSample.z > 0.5) dnMat = 4.0;
@@ -124,6 +145,7 @@ vec4 dnRender(vec3 ro, vec3 rd, float px, vec3 rim, vec3 fill, float jank) {
   if (!(DN_READY)) return vec4(0.0);
   float h = b * b - dot(oc, oc) + 11.0;
   if (h < 0.0) return vec4(0.0);
+  dnPreparePose();
   float t = max(-b - sqrt(h), 0.0);
   float tmax = -b + sqrt(h);
   float best = 1e9;
@@ -142,7 +164,7 @@ vec4 dnRender(vec3 ro, vec3 rd, float px, vec3 rim, vec3 fill, float jank) {
   vec3 ns = normalize(mix(n, normalize(floor(n * 2.5 + 0.5)), jank * 0.8));
   vec3 l = dnToLocal(w);
   vec3 lm = vec3(abs(l.x), l.yz);
-  vec3 nl = dnRotX(dnRotY(n, -dnPose.yaw), -dnPose.pitch);
+  vec3 nl = dnInvRot * n;
   float spec = 0.45, shin = 18.0, emit = 0.0;
   vec3 alb;
   if (mat == 2.0) {

@@ -86,6 +86,17 @@ interface SceneProgram {
   wantedAt: number;
 }
 
+interface PendingTransition {
+  id: string;
+  program: WebGLProgram;
+  shader: WebGLShader;
+}
+
+interface PendingFrameFence {
+  sync: WebGLSync;
+  at: number;
+}
+
 interface Target {
   fbo: WebGLFramebuffer;
   tex: WebGLTexture;
@@ -236,6 +247,9 @@ const EXPOSURE_BIAS = 1.46;
 /** Side of each of the four blocks the colour sample reads, px. */
 const COLOR_BLOCK = 16;
 
+/** Core transitions warmed ahead of `warm === true`; rarer transitions compile on demand to avoid mid-show compile spikes. */
+const CORE_TRANSITIONS: readonly string[] = ['dissolve', 'luma', 'wipe', 'iris', 'cube', 'burn', 'ripple', 'swirl'];
+
 export class Renderer {
   private readonly gl: WebGL2RenderingContext | null;
   ok = false;
@@ -245,6 +259,8 @@ export class Renderer {
   paletteTint = 0.2;
   /** Compile transition programs ahead of use; off for renderers that never cut. */
   warmTransitions = true;
+  /** Integrated-GPU hints: freeze outgoing slot during crossfades. */
+  lowPower = false;
   private readonly canvas: HTMLCanvasElement;
   private maxImageBytes: number;
   private maxImageDim: number;
@@ -273,7 +289,12 @@ export class Renderer {
   private mixTarget: Target | null = null;
   /** Transition programs by id; null after a failed compile (the dissolve stands in). */
   private readonly transitions = new Map<string, Program | null>();
-  private transitionQueue: string[] = [...TRANSITION_IDS];
+  private transitionQueue: string[] = [...CORE_TRANSITIONS];
+  private compilingTransition: PendingTransition | null = null;
+  private glRendererName = '';
+  private prioritySceneIds = new Set<string>();
+  private hiZFbo: WebGLFramebuffer | null = null;
+  private readonly frameFences: PendingFrameFence[] = [];
   private floatTargets = false;
   private bloomFormat = 0;
   private readonly programs = new Map<string, SceneProgram>();
@@ -374,11 +395,20 @@ export class Renderer {
     return this.timer?.available ?? false;
   }
 
+  /** Unmasked WebGL2 GPU renderer string when available, else GL_RENDERER. */
+  get rendererName(): string {
+    return this.glRendererName;
+  }
+
   private initGl(): void {
     const gl = this.gl;
     if (!gl) return;
     this.floatTargets = gl.getExtension('EXT_color_buffer_float') !== null;
     this.parallel = gl.getExtension('KHR_parallel_shader_compile') as ParallelCompile | null;
+    const dbg = gl.getExtension('WEBGL_debug_renderer_info');
+    this.glRendererName = String(
+      (dbg ? gl.getParameter(dbg.UNMASKED_RENDERER_WEBGL) : gl.getParameter(gl.RENDERER)) ?? '',
+    );
     this.bloomFormat = this.floatTargets ? probeBloomFormat(gl) : gl.RGBA8;
     this.vao = gl.createVertexArray();
     gl.bindVertexArray(this.vao);
@@ -459,9 +489,12 @@ export class Renderer {
     this.timer = null;
     this.colorBuffer = null;
     this.colorFence = null;
+    this.hiZFbo = null;
+    this.frameFences.length = 0;
+    this.compilingTransition = null;
     this.compiling = 0;
     this.compileQueue = [];
-    this.transitionQueue = [...TRANSITION_IDS];
+    this.transitionQueue = [...CORE_TRANSITIONS];
     this.sceneW = 0;
     this.sceneH = 0;
   }
@@ -543,6 +576,24 @@ export class Renderer {
     this.compileQueue = this.eager
       ? scenes.filter((s) => s.enabled && s.source !== undefined && !this.programs.has(s.id))
       : [];
+    this.reorderCompileQueue();
+  }
+
+  /** Move these scene ids to the front of the compile queue so the active style warms first. */
+  prioritizeScenes(ids: Iterable<string>): void {
+    this.prioritySceneIds = new Set(ids);
+    this.reorderCompileQueue();
+  }
+
+  private reorderCompileQueue(): void {
+    if (this.compileQueue.length <= 1 || this.prioritySceneIds.size === 0) return;
+    const front: SceneSpec[] = [];
+    const rest: SceneSpec[] = [];
+    for (const spec of this.compileQueue) {
+      if (this.prioritySceneIds.has(spec.id)) front.push(spec);
+      else rest.push(spec);
+    }
+    this.compileQueue = front.concat(rest);
   }
 
   /**
@@ -1151,40 +1202,47 @@ export class Renderer {
 
     gl.disable(gl.BLEND);
     gl.bindVertexArray(this.vao);
-    let prev = createTarget(gl, bw, bh, gl.RGBA8);
-    gl.bindFramebuffer(gl.FRAMEBUFFER, prev.fbo);
+    if (!this.hiZFbo) this.hiZFbo = gl.createFramebuffer();
+    const fbo = this.hiZFbo;
+    if (!fbo) {
+      gl.deleteTexture(hiZTex);
+      return null;
+    }
+    gl.bindFramebuffer(gl.FRAMEBUFFER, fbo);
+    gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, hiZTex, 0);
     gl.viewport(0, 0, bw, bh);
     gl.useProgram(baseProg.program);
     bindTexture(gl, baseProg, 'src', 0, srcTex);
     const baseSizeLoc = location(gl, baseProg, 'srcSize');
     if (baseSizeLoc) gl.uniform2i(baseSizeLoc, srcW, srcH);
     gl.drawArrays(gl.TRIANGLES, 0, 3);
-    gl.bindTexture(gl.TEXTURE_2D, hiZTex);
-    gl.copyTexSubImage2D(gl.TEXTURE_2D, 0, 0, 0, 0, 0, bw, bh);
 
     let lw = bw;
     let lh = bh;
     let totalBytes = bw * bh * 4;
-    for (let lvl = 1; lvl < levels; lvl++) {
-      const nw = Math.max(1, lw >> 1);
-      const nh = Math.max(1, lh >> 1);
-      const next = createTarget(gl, nw, nh, gl.RGBA8);
-      gl.bindFramebuffer(gl.FRAMEBUFFER, next.fbo);
-      gl.viewport(0, 0, nw, nh);
+    if (levels > 1) {
       gl.useProgram(downProg.program);
-      bindTexture(gl, downProg, 'src', 0, prev.tex);
       const downSizeLoc = location(gl, downProg, 'srcSize');
-      if (downSizeLoc) gl.uniform2i(downSizeLoc, lw, lh);
-      gl.drawArrays(gl.TRIANGLES, 0, 3);
+      bindTexture(gl, downProg, 'src', 0, hiZTex);
+      for (let lvl = 1; lvl < levels; lvl++) {
+        const nw = Math.max(1, lw >> 1);
+        const nh = Math.max(1, lh >> 1);
+        // Restrict sampling to mip lvl - 1 (texelFetch lod 0 maps to BASE_LEVEL) so attaching mip lvl has no feedback loop.
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_BASE_LEVEL, lvl - 1);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAX_LEVEL, lvl - 1);
+        gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, hiZTex, lvl);
+        gl.viewport(0, 0, nw, nh);
+        if (downSizeLoc) gl.uniform2i(downSizeLoc, lw, lh);
+        gl.drawArrays(gl.TRIANGLES, 0, 3);
+        lw = nw;
+        lh = nh;
+        totalBytes += lw * lh * 4;
+      }
       gl.bindTexture(gl.TEXTURE_2D, hiZTex);
-      gl.copyTexSubImage2D(gl.TEXTURE_2D, lvl, 0, 0, 0, 0, nw, nh);
-      deleteTarget(gl, prev);
-      prev = next;
-      lw = nw;
-      lh = nh;
-      totalBytes += lw * lh * 4;
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_BASE_LEVEL, 0);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAX_LEVEL, levels - 1);
     }
-    deleteTarget(gl, prev);
+    gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, null, 0);
     gl.bindFramebuffer(gl.FRAMEBUFFER, null);
     return { tex: hiZTex, w: bw, h: bh, bytes: totalBytes };
   }
@@ -1282,9 +1340,49 @@ export class Renderer {
     return true;
   }
 
-  /** True once every enabled scene has been compiled (or has failed). */
+  /** True once every enabled scene (and warmed transition) has been compiled or failed. */
   get warm(): boolean {
-    return this.compileQueue.length === 0 && this.compiling === 0;
+    const transitionsDone = !this.warmTransitions || (this.transitionQueue.length === 0 && this.compilingTransition === null);
+    return this.compileQueue.length === 0 && this.compiling === 0 && transitionsDone;
+  }
+
+  /**
+   * Number of submitted frames still running on the GPU, after reaping any
+   * fences that have already signaled. Never blocks.
+   */
+  gpuInFlight(nowMs = performance.now()): number {
+    const gl = this.gl;
+    if (!gl || this.disposed || this.contextLost) return 0;
+    while (this.frameFences.length > 0) {
+      const head = this.frameFences[0];
+      const status = gl.clientWaitSync(head.sync, 0, 0);
+      if (
+        status === gl.ALREADY_SIGNALED ||
+        status === gl.CONDITION_SATISFIED ||
+        status === gl.WAIT_FAILED ||
+        nowMs - head.at > 500
+      ) {
+        gl.deleteSync(head.sync);
+        this.frameFences.shift();
+      } else {
+        break;
+      }
+    }
+    return this.frameFences.length;
+  }
+
+  /** Push a fence for the frame just rendered and flush commands immediately for low latency. */
+  flushFrame(nowMs = performance.now()): void {
+    const gl = this.gl;
+    if (!gl || !this.ok || this.disposed || this.contextLost) return;
+    const sync = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0);
+    if (sync) {
+      this.frameFences.push({ sync, at: nowMs });
+      if (this.frameFences.length > 8) {
+        gl.deleteSync(this.frameFences.shift()!.sync);
+      }
+    }
+    gl.flush();
   }
 
   /** Where a scene's program stands: not started, compiling, ready or failed. */
@@ -1317,15 +1415,16 @@ export class Renderer {
 
     const timer = this.timer!;
     timer.begin(this.sceneScale);
-    const a = this.renderSlot(gl, f, f.slotA, true, f.slotB ? f.slotB.serial : -1, null);
+    const frozenA = this.lowPower && f.slotB ? (this.slots.find((s) => s.serial === f.slotA.serial && s.targets) ?? null) : null;
+    const a = frozenA ?? this.renderSlot(gl, f, f.slotA, true, f.slotB ? f.slotB.serial : -1, null);
     const b = f.slotB ? this.renderSlot(gl, f, f.slotB, false, f.slotA.serial, a) : null;
     this.shownA = a;
-    this.pumpCompiles(gl);
-    if (this.preloadList.length > 0) this.pumpPreload();
 
     const targetA = a?.targets?.[a.last];
     if (!targetA) {
       timer.end(false);
+      this.pumpCompiles(gl);
+      if (this.preloadList.length > 0) this.pumpPreload();
       return;
     }
     const targetB = b?.targets?.[b.last] ?? null;
@@ -1334,7 +1433,8 @@ export class Renderer {
     // A forecast drop pulls the frame in: closer, tighter, a little drained of colour.
     const ant = f.anticipation;
     const zoom = (f.zoom > 0.01 ? f.zoom : 1) * (1 + 0.05 * ant);
-    this.renderBloom(gl, scene, zoom);
+    const hasBloom = f.bloom > 0.001;
+    if (hasBloom) this.renderBloom(gl, scene, zoom);
     timer.split();
 
     gl.bindFramebuffer(gl.FRAMEBUFFER, null);
@@ -1343,12 +1443,12 @@ export class Renderer {
     const p = this.composite!;
     gl.useProgram(p.program);
     bindTexture(gl, p, 'texA', 0, scene.tex);
-    bindTexture(gl, p, 'texBloom', 2, this.bloom[0]?.tex ?? this.blackTex);
+    bindTexture(gl, p, 'texBloom', 2, hasBloom ? (this.bloom[0]?.tex ?? this.blackTex) : this.blackTex);
     setUniform1f(gl, p, 'uZoom', zoom);
     setUniform1f(gl, p, 'uChroma', 0.004 * f.kick + 0.006 * ant);
     setUniform1f(gl, p, 'uAnticipation', ant);
     setUniform1f(gl, p, 'uWhiteout', f.whiteout);
-    setUniform1f(gl, p, 'uBloom', f.bloom);
+    setUniform1f(gl, p, 'uBloom', hasBloom ? f.bloom : 0);
     setUniform1f(gl, p, 'uExposure', this.exposure * EXPOSURE_BIAS);
     setUniform1f(gl, p, 'uSaturation', f.saturation * (1 - 0.3 * ant));
     setUniform1f(gl, p, 'uContrast', f.contrast);
@@ -1372,6 +1472,10 @@ export class Renderer {
       gl.disable(gl.BLEND);
     }
     timer.end();
+    // Run background shader compilation and image preloading outside the GPU timer
+    // and never during an active crossfade, so cuts stay smooth and timings stay clean.
+    if (!f.slotB) this.pumpCompiles(gl);
+    if (this.preloadList.length > 0) this.pumpPreload();
   }
 
   private markActive(state: SlotState): void {
@@ -1468,6 +1572,7 @@ export class Renderer {
   /** A transition's program, compiled on first use if the warm-up has not reached it. */
   private transitionProgram(gl: WebGL2RenderingContext, id: string): Program | null {
     const key = TRANSITION_IDS.includes(id) ? id : 'dissolve';
+    if (this.compilingTransition?.id === key) this.finishTransitionCompile(gl, true);
     let p = this.transitions.get(key);
     if (p === undefined) {
       p = this.makeProgram(transitionSource(key));
@@ -1521,10 +1626,13 @@ export class Renderer {
       slot.serial = state.serial;
       slot.write = 0;
       slot.last = 0;
-      gl.clearColor(0, 0, 0, 0);
-      for (const t of slot.targets) {
-        gl.bindFramebuffer(gl.FRAMEBUFFER, t.fbo);
-        gl.clear(gl.COLOR_BUFFER_BIT);
+      // Non-feedback scenes overwrite their whole write target and never read the other one.
+      if (!spec || spec.feedback) {
+        gl.clearColor(0, 0, 0, 0);
+        for (const t of slot.targets) {
+          gl.bindFramebuffer(gl.FRAMEBUFFER, t.fbo);
+          gl.clear(gl.COLOR_BUFFER_BIT);
+        }
       }
     }
     if (!spec || !program || !program.program || !program.locations || !slot.targets) return slot;
@@ -1780,21 +1888,86 @@ export class Renderer {
     }
   }
 
-  /** Advance ahead-of-time compilation by a bounded amount of work. */
+  /** Start compiling a transition asynchronously via KHR_parallel_shader_compile. */
+  private startTransitionCompile(gl: WebGL2RenderingContext, id: string): void {
+    const key = TRANSITION_IDS.includes(id) ? id : 'dissolve';
+    if (this.transitions.has(key) || !this.vertexShader) return;
+    const shader = gl.createShader(gl.FRAGMENT_SHADER);
+    const program = gl.createProgram();
+    if (!shader || !program) {
+      if (shader) gl.deleteShader(shader);
+      if (program) gl.deleteProgram(program);
+      this.transitions.set(key, null);
+      return;
+    }
+    gl.shaderSource(shader, transitionSource(key));
+    gl.compileShader(shader);
+    gl.attachShader(program, this.vertexShader);
+    gl.attachShader(program, shader);
+    gl.linkProgram(program);
+    this.compilingTransition = { id: key, program, shader };
+  }
+
+  /** Finish an async transition compile if ready (or force it), and warm its pipeline into warmTarget. */
+  private finishTransitionCompile(gl: WebGL2RenderingContext, force: boolean): boolean {
+    const pending = this.compilingTransition;
+    if (!pending) return false;
+    if (!force && this.parallel && !gl.getProgramParameter(pending.program, this.parallel.COMPLETION_STATUS_KHR)) {
+      return false;
+    }
+    this.compilingTransition = null;
+    if (!gl.getProgramParameter(pending.program, gl.LINK_STATUS)) {
+      console.error(`autovj: transition "${pending.id}" failed to compile`, gl.getShaderInfoLog(pending.shader) || gl.getProgramInfoLog(pending.program));
+      gl.deleteShader(pending.shader);
+      gl.deleteProgram(pending.program);
+      this.transitions.set(pending.id, null);
+      return true;
+    }
+    gl.deleteShader(pending.shader);
+    const p: Program = { program: pending.program, uniforms: new Map() };
+    this.transitions.set(pending.id, p);
+    for (const image of transitionImages(pending.id)) if (!this.images.has(sceneImageUrl(image))) this.loadImage(image);
+    if (this.warmTarget) {
+      gl.bindFramebuffer(gl.FRAMEBUFFER, this.warmTarget.fbo);
+      gl.viewport(0, 0, 1, 1);
+      gl.useProgram(p.program);
+      gl.drawArrays(gl.TRIANGLES, 0, 3);
+      gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+    }
+    return true;
+  }
+
+  /** Advance ahead-of-time compilation by a bounded amount of work (at most one warm draw per frame). */
   private pumpCompiles(gl: WebGL2RenderingContext): void {
+    let finishedOne = false;
     if (this.compiling > 0) {
       for (const [id, entry] of this.programs) {
-        if (entry.status === 'compiling') this.finishCompile(gl, id, entry, !this.parallel);
+        if (entry.status !== 'compiling') continue;
+        this.finishCompile(gl, id, entry, !this.parallel);
+        if ((entry.status as SceneProgram['status']) !== 'compiling') {
+          finishedOne = true;
+          break;
+        }
       }
     }
-    // Transitions are small; one a frame once the scenes are done.
-    if (this.compileQueue.length === 0 && this.compiling === 0 && this.warmTransitions && this.transitionQueue.length > 0) {
-      const p = this.transitionProgram(gl, this.transitionQueue.shift()!);
-      if (p && this.warmTarget) {
-        gl.bindFramebuffer(gl.FRAMEBUFFER, this.warmTarget.fbo);
-        gl.viewport(0, 0, 1, 1);
-        gl.useProgram(p.program);
-        gl.drawArrays(gl.TRIANGLES, 0, 3);
+    if (!finishedOne && this.compilingTransition) {
+      finishedOne = this.finishTransitionCompile(gl, !this.parallel);
+    }
+    // Warm core transitions asynchronously once the scenes are done; rarer
+    // transitions compile on demand so background linking never stalls live frames.
+    if (
+      !finishedOne &&
+      this.compileQueue.length === 0 &&
+      this.compiling === 0 &&
+      this.warmTransitions &&
+      !this.compilingTransition &&
+      this.transitionQueue.length > 0
+    ) {
+      while (this.transitionQueue.length > 0 && !this.compilingTransition) {
+        const nextId = this.transitionQueue.shift()!;
+        if (this.transitions.has(nextId)) continue;
+        this.startTransitionCompile(gl, nextId);
+        if (!this.parallel && this.compilingTransition) this.finishTransitionCompile(gl, true);
       }
     }
     const limit = this.parallel ? PARALLEL_COMPILES : 1;
@@ -1918,6 +2091,15 @@ export class Renderer {
     this.timer = null;
     if (this.colorFence) gl.deleteSync(this.colorFence);
     this.colorFence = null;
+    for (const f of this.frameFences) gl.deleteSync(f.sync);
+    this.frameFences.length = 0;
+    if (this.hiZFbo) gl.deleteFramebuffer(this.hiZFbo);
+    this.hiZFbo = null;
+    if (this.compilingTransition) {
+      gl.deleteShader(this.compilingTransition.shader);
+      gl.deleteProgram(this.compilingTransition.program);
+      this.compilingTransition = null;
+    }
     if (this.colorBuffer) gl.deleteBuffer(this.colorBuffer);
     this.colorBuffer = null;
     for (const t of this.bloom) deleteTarget(gl, t);

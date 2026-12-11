@@ -290,6 +290,9 @@ export class ShowState {
   private grid: GridMsg | null = null;
   private envQueue: EnvMsg[] = [];
   private envTarget = { kick: 0, snare: 0, mid: 0, air: 0, energy: 0 };
+  /** Peak transients seen on the immediate (lead <= 0) path since the previous frame. */
+  private envImmediatePeak = { kick: 0, snare: 0, air: 0 };
+  private envImmediateDirty = false;
   private env = { kick: 0, snare: 0, mid: 0, air: 0, energy: 0 };
   private kickPulse = 0;
   private modTarget = { state: 1, tension: 0, zoom: 1, contrast: 1, saturation: 1, bloom: 0.7 };
@@ -400,6 +403,10 @@ export class ShowState {
     if (!Number.isFinite(lead) || lead <= 0 || lead > ENV_MAX_LEAD) {
       this.envQueue.length = 0;
       this.setEnvTarget(m);
+      if (m.kick > this.envImmediatePeak.kick) this.envImmediatePeak.kick = m.kick;
+      if (m.snare > this.envImmediatePeak.snare) this.envImmediatePeak.snare = m.snare;
+      if (m.air > this.envImmediatePeak.air) this.envImmediatePeak.air = m.air;
+      this.envImmediateDirty = true;
       return;
     }
     if (this.envQueue.length >= ENV_QUEUE_MAX) this.envQueue.shift();
@@ -716,6 +723,15 @@ export class ShowState {
   }
 
   private applyEnvelopes(now: number): void {
+    if (this.envImmediateDirty) {
+      if (this.envImmediatePeak.kick > this.envTarget.kick) this.envTarget.kick = this.envImmediatePeak.kick;
+      if (this.envImmediatePeak.snare > this.envTarget.snare) this.envTarget.snare = this.envImmediatePeak.snare;
+      if (this.envImmediatePeak.air > this.envTarget.air) this.envTarget.air = this.envImmediatePeak.air;
+      this.envImmediatePeak.kick = 0;
+      this.envImmediatePeak.snare = 0;
+      this.envImmediatePeak.air = 0;
+      this.envImmediateDirty = false;
+    }
     const queue = this.envQueue;
     if (queue.length === 0) return;
     const horizon = now - this.settings.visualOffsetMs / 1000;

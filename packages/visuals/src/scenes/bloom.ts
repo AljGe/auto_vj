@@ -119,21 +119,25 @@ void mainImage(out vec4 outColor, in vec2 fragCoord) {
  * S-curve and film grain. Params: size, optics, edges, glow.
  */
 const SUPERBLOOM = `${COMMON}
+float sbCamZ;
+vec2 sbDrift;
 vec3 blossom(vec2 p, vec2 c, float r, float petals, float spin, float open, float wob) {
   vec2 d = p - c;
+  float d2 = dot(d, d);
+  float ld = sqrt(d2);
   float ang = fastAtan(d.y, d.x);
-  float a = ang + spin + 0.12 * sin(length(d) * 14.0 - wob);
+  float a = ang + spin + 0.12 * sin(ld * 14.0 - wob);
   float shape = 0.45 + 0.55 * pow(max(abs(cos(a * petals * 0.5)), 1e-6), mix(1.6, 0.5, open));
-  float f = length(d) / (r * shape);
+  float f = ld / (r * shape);
   float body = 1.0 - smoothstep(0.94, 1.0, f);
   float rim = exp(-(f - 0.96) * (f - 0.96) * 200.0);
-  float core = exp(-dot(d, d) / (r * r * 0.05));
+  float core = exp(-d2 / (r * r * 0.05));
   return vec3(body + rim * 0.9 + core * 0.8, f, ang);
 }
 vec4 flower(int i, float t, float size) {
   float fi = float(i);
-  vec2 h = hash22(vec2(fi * 7.3, floor(uCam.z * 53.0)));
-  vec2 h2 = hash22(vec2(fi * 3.7 + 11.0, floor(uCam.z * 53.0) + 5.0));
+  vec2 h = hash22(vec2(fi * 7.3, sbCamZ));
+  vec2 h2 = hash22(vec2(fi * 3.7 + 11.0, sbCamZ + 5.0));
   vec2 cell = vec2(mod(fi, 4.0), floor(fi / 4.0));
   vec2 c = (cell + 0.15 + 0.7 * h) / vec2(4.0, 3.0) - 0.5;
   c.x *= 1.9;
@@ -141,7 +145,7 @@ vec4 flower(int i, float t, float size) {
   float ph = fi * 2.39996 + h.x * TAU;
   c += vec2(0.13 * sin(t * 1.1 + ph), 0.09 * cos(t * 0.9 + ph * 1.4));
   c += 0.04 * vec2(sin(t * 2.3 + fi * 3.1), cos(t * 1.9 + fi * 1.7));
-  c += 0.10 * vec2(sin(t * 0.27 + uCam.x * TAU), cos(t * 0.23));
+  c += sbDrift;
   float r = (0.05 + 0.09 * h2.y) * size * (1.0 + 0.10 * uKickPulse + 0.10 * sin(t * 1.3 + fi * 1.9));
   return vec4(c, r, h2.x);
 }
@@ -179,6 +183,8 @@ vec3 auraField(vec2 p, float t, float size) {
 void mainImage(out vec4 outColor, in vec2 fragCoord) {
   vec2 p = centered(fragCoord);
   float t = uSceneTime * 0.22 + 0.5 * uFlow + 0.3 * uRise + uCam.x * 10.0;
+  sbCamZ = floor(uCam.z * 53.0);
+  sbDrift = 0.10 * vec2(sin(t * 0.27 + uCam.x * TAU), cos(t * 0.23));
 
   float optics = mix(-0.35, 0.55, uParams[1]);
   vec2 q = p * (1.0 + optics * dot(p, p));
@@ -197,8 +203,8 @@ void mainImage(out vec4 outColor, in vec2 fragCoord) {
     fbx = bloomField(q * (1.0 - ca), t, size).x;
   }
 
-  vec3 aura = auraField(q * 0.9, t, size * 1.2);
-  aura *= mix(0.18, 0.55, uParams[3]) * (1.0 - smoothstep(0.06, 0.5, fg.x));
+  float auraWeight = mix(0.18, 0.55, uParams[3]) * (1.0 - smoothstep(0.06, 0.5, fg.x));
+  vec3 aura = auraWeight > 0.001 ? auraField(q * 0.9, t, size * 1.2) * auraWeight : vec3(0.0);
 
   float bgN = fbm3(q * 1.1 + vec2(t * 0.6, -t * 0.4));
   vec3 bg = rich(pal(bgN * 0.6 + uBarTime * 0.02 + 0.55), 1.3);
@@ -338,21 +344,31 @@ float sdMorphFlower(vec3 q, float petals, float R, float bloom, vec4 w) {
 }
 
 vec3 flowerPos[3];
-float flowerSpin[3];
-float flowerTilt[3];
-float flowerYaw[3];
+mat3 flowerMat0;
+mat3 flowerMat1;
+mat3 flowerMat2;
 float flowerR[3];
 float flowerPetals[3];
 float flowerHue[3];
 float flowerBloom[3];
 vec4 flowerSp[3];
 
+mat3 buildFlowerMat(float spin, float tilt, float yaw) {
+  mat2 rS = rot(spin), rT = rot(tilt), rY = rot(yaw);
+  vec3 ex = vec3(1.0, 0.0, 0.0);
+  vec3 ey = vec3(0.0, 1.0, 0.0);
+  vec3 ez = vec3(0.0, 0.0, 1.0);
+  ex.xy = rS * ex.xy; ex.yz = rT * ex.yz; ex.xz = rY * ex.xz;
+  ey.xy = rS * ey.xy; ey.yz = rT * ey.yz; ey.xz = rY * ey.xz;
+  ez.xy = rS * ez.xy; ez.yz = rT * ez.yz; ez.xz = rY * ez.xz;
+  return mat3(ex, ey, ez);
+}
+
 vec3 flowerLocal(int i, vec3 p) {
-  vec3 q = p - flowerPos[i];
-  q.xy = rot(flowerSpin[i]) * q.xy;
-  q.yz = rot(flowerTilt[i]) * q.yz;
-  q.xz = rot(flowerYaw[i]) * q.xz;
-  return q;
+  vec3 d = p - flowerPos[i];
+  if (i == 0) return flowerMat0 * d;
+  if (i == 1) return flowerMat1 * d;
+  return flowerMat2 * d;
 }
 float map(vec3 p) {
   float d = 1e3;
@@ -408,9 +424,13 @@ void mainImage(out vec4 outColor, in vec2 fragCoord) {
         flowerR[i] = 0.42 * size * (0.88 + 0.22 * bloom);
       }
     }
-    flowerSpin[i] = loop * (1.0 + 0.5 * fi) + ph + 0.25 * bloom;
-    flowerTilt[i] = 0.65 * sin(loop * 2.0 + ph) + 0.20 * bloom;
-    flowerYaw[i] = 0.58 * cos(loop + ph * 1.7) + 0.18 * bloom;
+    float fSpin = loop * (1.0 + 0.5 * fi) + ph + 0.25 * bloom;
+    float fTilt = 0.65 * sin(loop * 2.0 + ph) + 0.20 * bloom;
+    float fYaw = 0.58 * cos(loop + ph * 1.7) + 0.18 * bloom;
+    mat3 fm = buildFlowerMat(fSpin, fTilt, fYaw);
+    if (i == 0) flowerMat0 = fm;
+    else if (i == 1) flowerMat1 = fm;
+    else flowerMat2 = fm;
     flowerPetals[i] = basePetals + mod(fi + floor(uCam.z * 3.0), 3.0);
     flowerHue[i] = fi * 0.24 + uCam.y * 0.3;
     flowerBloom[i] = bloom;
@@ -571,24 +591,32 @@ float pmEval(int idx, vec3 q, float petals, float open, float twist) {
   return pmBraidedBloom(q, petals, open, twist);
 }
 
-float pmPhase;
 float pmPetals;
 float pmOpen;
 float pmTwist;
-float pmSpin;
-float pmTilt;
+mat3 pmRot;
+int pmI0;
+int pmI1;
+float pmF;
+
+mat3 buildPmRot(float spin, float tilt) {
+  mat2 rS = rot(spin), rT = rot(tilt);
+  vec3 ex = vec3(1.0, 0.0, 0.0);
+  vec3 ey = vec3(0.0, 1.0, 0.0);
+  vec3 ez = vec3(0.0, 0.0, 1.0);
+  ex.xz *= rS; ex.yz *= rT;
+  ey.xz *= rS; ey.yz *= rT;
+  ez.xz *= rS; ez.yz *= rT;
+  return mat3(ex, ey, ez);
+}
 
 float pmMap(vec3 p) {
   float bound = length(p) - 2.15;
   if (bound > 0.25) return bound;
-  vec3 q = p;
-  q.xz *= rot(pmSpin);
-  q.yz *= rot(pmTilt);
-  float m = mod(pmPhase, 4.0);
-  int i0 = int(floor(m));
-  int i1 = (i0 + 1) & 3;
-  float f = smoothstep(0.14, 0.86, fract(m));
-  return mix(pmEval(i0, q, pmPetals, pmOpen, pmTwist), pmEval(i1, q, pmPetals, pmOpen, pmTwist), f);
+  vec3 q = pmRot * p;
+  if (pmF <= 0.001) return pmEval(pmI0, q, pmPetals, pmOpen, pmTwist);
+  if (pmF >= 0.999) return pmEval(pmI1, q, pmPetals, pmOpen, pmTwist);
+  return mix(pmEval(pmI0, q, pmPetals, pmOpen, pmTwist), pmEval(pmI1, q, pmPetals, pmOpen, pmTwist), pmF);
 }
 
 void mainImage(out vec4 outColor, in vec2 fragCoord) {
@@ -600,10 +628,15 @@ void mainImage(out vec4 outColor, in vec2 fragCoord) {
   float glow = mix(0.55, 1.55, uParams[3]);
 
   float loop = uBarTime * TAU / 8.0;
-  pmPhase = uCam.x * 4.0 + uBarTime * (0.125 + 0.25 * morphAmt) + 0.15 * dropBurst;
+  float pmPhase = uCam.x * 4.0 + uBarTime * (0.125 + 0.25 * morphAmt) + 0.15 * dropBurst;
+  float mPhase = mod(pmPhase, 4.0);
+  pmI0 = int(floor(mPhase));
+  pmI1 = (pmI0 + 1) & 3;
+  pmF = smoothstep(0.14, 0.86, fract(mPhase));
   pmOpen = clamp(0.45 + 0.25 * sin(loop * 2.0 + uCam.y * TAU) + 0.22 * uKickPulse + 0.50 * dropBurst - 0.30 * uTension, 0.05, 1.2);
-  pmSpin = uSceneTime * 0.22 + uFlow * 0.42 + uRise * 0.45 + uCam.y * TAU;
-  pmTilt = 0.48 * sin(loop + uCam.z * TAU) + 0.18 * cos(loop * 2.0);
+  float pmSpin = uSceneTime * 0.22 + uFlow * 0.42 + uRise * 0.45 + uCam.y * TAU;
+  float pmTilt = 0.48 * sin(loop + uCam.z * TAU) + 0.18 * cos(loop * 2.0);
+  pmRot = buildPmRot(pmSpin, pmTilt);
 
   vec3 ro = vec3(0.0, 0.0, -3.55 + 0.32 * dropBurst - 0.16 * uTension);
   vec3 rd = normalize(vec3(p, 1.38));
@@ -626,9 +659,7 @@ void mainImage(out vec4 outColor, in vec2 fragCoord) {
     const vec2 E = vec2(0.0035, -0.0035);
     vec3 n = normalize(E.xyy * pmMap(pos + E.xyy) + E.yyx * pmMap(pos + E.yyx) + E.yxy * pmMap(pos + E.yxy) + E.xxx * pmMap(pos + E.xxx));
 
-    vec3 q = pos;
-    q.xz *= rot(pmSpin);
-    q.yz *= rot(pmTilt);
+    vec3 q = pmRot * pos;
     // Symmetric local coordinates around the sculpture's heart & axis.
     float r = length(q.xy);
     float zAbs = abs(q.z);
@@ -672,56 +703,108 @@ vec3 pgHash3(vec3 id) {
 float pgCell;
 float pgVariety;
 float pgBeat;
+float pgSpinBase;
+float pgCamSeed1;
+float pgCamSeed2;
 vec3 pgCamPos;
 
-// Returns vec4(dist, hueSeed, rNorm, symmetricBandCoord).
-vec4 pgField(vec3 p) {
-  vec3 id = floor(p / pgCell);
-  vec3 lp = p - (id + 0.5) * pgCell;
-  vec3 h = pgHash3(id + floor(uCam.z * 37.0));
-  vec3 h2 = pgHash3(id + 29.1 + floor(uCam.x * 19.0));
+// Per-cell cache: reused across all march steps (and normal/AO taps) inside the same cell.
+vec3 pgLastId;
+vec3 pgH;
+vec3 pgH2;
+vec3 pgJit;
+bool pgSkipCell;
+float pgBloom;
+float pgR;
+float pgPetals;
+float pgPillKind;
+float pgA;
+float pgExp;
+float pgCupMul;
+float pgTubeR;
+mat3 pgRot;
 
+void pgLoadCell(vec3 id) {
+  pgLastId = id;
+  vec3 h = pgHash3(id + pgCamSeed1);
+  vec3 h2 = pgHash3(id + 29.1 + pgCamSeed2);
+  pgH = h;
+  pgH2 = h2;
   vec3 jit = (h - 0.5) * pgCell * 0.30;
+  pgJit = jit;
   vec3 cellWorld = (id + 0.5) * pgCell + jit;
-  float nearCam = length(cellWorld - pgCamPos);
-  vec3 edge = pgCell * 0.5 - abs(lp);
-  float cellBound = min(min(edge.x, edge.y), edge.z) + 0.08;
-  if (nearCam < pgCell * 0.84) return vec4(cellBound, h.x, 0.0, 0.0);
-  vec3 q = lp - jit;
-
+  pgSkipCell = length(cellWorld - pgCamPos) < pgCell * 0.84;
+  if (pgSkipCell) return;
   float wave = 0.5 + 0.5 * sin(id.z * 0.85 - pgBeat * PI * 0.5 + id.x * 0.45 + h.x * 2.0);
   float bloom = clamp(0.28 + 0.58 * wave + 0.24 * uKickPulse, 0.0, 1.0);
-
-  float spin = (uSceneTime * 0.25 + uFlow * 0.42) * mix(0.4, 1.4, h2.x) * (h.x > 0.5 ? 1.0 : -1.0) + h.y * TAU;
+  pgBloom = bloom;
+  float spin = pgSpinBase * mix(0.4, 1.4, h2.x) * (h.x > 0.5 ? 1.0 : -1.0) + h.y * TAU;
   float tilt = (h2.y - 0.5) * mix(0.35, 1.25, pgVariety) + 0.22 * sin(pgBeat * 0.5 + h.z * TAU);
-  q.xy = rot(spin) * q.xy;
-  q.yz = rot(tilt) * q.yz;
+  mat2 rS = rot(spin), rT = rot(tilt);
+  vec3 ex = vec3(1.0, 0.0, 0.0);
+  vec3 ey = vec3(0.0, 1.0, 0.0);
+  vec3 ez = vec3(0.0, 0.0, 1.0);
+  ex.xy = rS * ex.xy; ex.yz = rT * ex.yz;
+  ey.xy = rS * ey.xy; ey.yz = rT * ey.yz;
+  ez.xy = rS * ez.xy; ez.yz = rT * ez.yz;
+  pgRot = mat3(ex, ey, ez);
+  pgR = pgCell * mix(0.17, 0.25, h.z) * (0.86 + 0.20 * bloom);
+  pgPetals = 4.0 + floor(mix(1.0, 4.0 * h2.z + 0.5, pgVariety));
+  pgPillKind = smoothstep(0.45, 0.72, h2.x) * pgVariety;
+  pgA = mix(0.14, 0.34, bloom);
+  pgExp = mix(0.85, 0.45, bloom);
+  pgCupMul = -mix(0.0, 0.22, h2.y * pgVariety) * pgR;
+  pgTubeR = pgR * mix(0.33, 0.27, h2.y * pgVariety);
+}
 
-  float R = pgCell * mix(0.17, 0.25, h.z) * (0.86 + 0.20 * bloom);
-  float petals = 4.0 + floor(mix(1.0, 4.0 * h2.z + 0.5, pgVariety));
+// Fast distance-only evaluation for march, normals and AO.
+float pgDist(vec3 p) {
+  vec3 id = floor(p / pgCell);
+  vec3 lp = p - (id + 0.5) * pgCell;
+  if (any(notEqual(id, pgLastId))) pgLoadCell(id);
+  vec3 edge = pgCell * 0.5 - abs(lp);
+  float cellBound = min(min(edge.x, edge.y), edge.z) + 0.08;
+  if (pgSkipCell) return cellBound;
+  vec3 q0 = lp - pgJit;
+  float qLen = length(q0);
+  float R = pgR;
+  // Safe conservative bounding sphere outside max possible toroid/pill extent (1.41 * R).
+  float spBound = qLen - R * 1.46;
+  if (spBound > 0.06) return min(spBound, cellBound);
+
+  vec3 q = pgRot * q0;
   float a = fastAtan(q.y, q.x);
   float r = length(q.xy);
   float rn = r / max(R, 1e-4);
-  float zn = abs(q.z) / max(R, 1e-4);
-
-  float pillKind = smoothstep(0.45, 0.72, h2.x) * pgVariety;
-  float A = mix(0.14, 0.34, bloom);
-  float lobe = R * (1.0 - A + A * pow(max(abs(cos(a * petals * 0.5)), 1e-6), mix(0.85, 0.45, bloom)));
-  float zCup = -mix(0.0, 0.22, h2.y * pgVariety) * R * clamp(rn * rn, 0.0, 1.4);
-  float toroidFlower = length(vec2(r - lobe, q.z - zCup)) - R * mix(0.33, 0.27, h2.y * pgVariety);
-  float core = length(q) - R * 0.50;
+  float lobe = R * (1.0 - pgA + pgA * pow(max(abs(cos(a * pgPetals * 0.5)), 1e-6), pgExp));
+  float zCup = pgCupMul * clamp(rn * rn, 0.0, 1.4);
+  float toroidFlower = length(vec2(r - lobe, q.z - zCup)) - pgTubeR;
+  float core = qLen - R * 0.50;
   float dTor = blSmin(toroidFlower, core, 0.24 * R);
 
   float d = dTor;
-  if (pillKind > 0.02) {
-    float sec = TAU / petals;
+  if (pgPillKind > 0.02) {
+    float sec = TAU / pgPetals;
     float ai = floor(a / sec + 0.5) * sec;
     vec2 dd = vec2(cos(ai), sin(ai));
-    float dPill = blSmin(blCapsule(q, vec3(dd * R * 0.22, 0.0), vec3(dd * R * (0.95 + 0.16 * bloom), -0.18 * R), R * 0.28), core, 0.20 * R);
-    d = mix(dTor, dPill, pillKind);
+    float dPill = blSmin(blCapsule(q, vec3(dd * R * 0.22, 0.0), vec3(dd * R * (0.95 + 0.16 * pgBloom), -0.18 * R), R * 0.28), core, 0.20 * R);
+    d = mix(dTor, dPill, pgPillKind);
   }
-  float symBand = rn * 0.92 - zn * 0.50 + 0.10 * cos(a * petals) + h.y;
-  return vec4(min(d, cellBound), h.x * 0.65 + id.z * 0.07, rn, symBand);
+  return min(d, cellBound);
+}
+
+// Compute shading coordinates once on the hit point.
+vec3 pgShadeInfo(vec3 p) {
+  vec3 id = floor(p / pgCell);
+  vec3 lp = p - (id + 0.5) * pgCell;
+  if (any(notEqual(id, pgLastId))) pgLoadCell(id);
+  vec3 q = pgRot * (lp - pgJit);
+  float R = max(pgR, 1e-4);
+  float rn = length(q.xy) / R;
+  float zn = abs(q.z) / R;
+  float a = fastAtan(q.y, q.x);
+  float symBand = rn * 0.92 - zn * 0.50 + 0.10 * cos(a * pgPetals) + pgH.y;
+  return vec3(pgH.x * 0.65 + id.z * 0.07, rn, symBand);
 }
 
 void mainImage(out vec4 outColor, in vec2 fragCoord) {
@@ -731,6 +814,10 @@ void mainImage(out vec4 outColor, in vec2 fragCoord) {
   float drift = mix(0.25, 1.25, uParams[2]);
   float glow = mix(0.55, 1.55, uParams[3]);
   pgBeat = uBeatTime;
+  pgSpinBase = uSceneTime * 0.25 + uFlow * 0.42;
+  pgCamSeed1 = floor(uCam.z * 37.0);
+  pgCamSeed2 = floor(uCam.x * 19.0);
+  pgLastId = vec3(1e9);
 
   float travel = (uSceneTime * 0.42 + uFlow * 0.85 + uRise * 0.6) * drift;
   vec3 ro = vec3(
@@ -744,15 +831,13 @@ void mainImage(out vec4 outColor, in vec2 fragCoord) {
 
   float tt = 0.35;
   float hit = 0.0;
-  vec4 info = vec4(0.0);
   for (int i = 0; i < 56; i++) {
-    vec4 res = pgField(ro + rd * tt);
-    if (res.x < 0.004 * (1.0 + tt * 0.12)) {
+    float d = pgDist(ro + rd * tt);
+    if (d < 0.004 * (1.0 + tt * 0.12)) {
       hit = 1.0;
-      info = res;
       break;
     }
-    tt += max(res.x * 0.78, 0.02);
+    tt += max(d * 0.78, 0.02);
     if (tt > 14.5) break;
   }
 
@@ -762,17 +847,18 @@ void mainImage(out vec4 outColor, in vec2 fragCoord) {
 
   if (hit > 0.5) {
     vec3 pos = ro + rd * tt;
+    vec3 info = pgShadeInfo(pos);
     const vec2 E = vec2(0.006, -0.006);
     vec3 n = normalize(
-      E.xyy * pgField(pos + E.xyy).x +
-      E.yyx * pgField(pos + E.yyx).x +
-      E.yxy * pgField(pos + E.yxy).x +
-      E.xxx * pgField(pos + E.xxx).x);
+      E.xyy * pgDist(pos + E.xyy) +
+      E.yyx * pgDist(pos + E.yyx) +
+      E.yxy * pgDist(pos + E.yxy) +
+      E.xxx * pgDist(pos + E.xxx));
     float flow = uSceneTime * 0.12 + uBeatTime * 0.09 + uFlow * 0.16;
-    float hue = info.y + info.z * 0.44 - flow;
-    float band = info.w - flow * 0.95;
-    float ao = clamp(pgField(pos + n * 0.14).x / 0.14, 0.0, 1.0);
-    float form = mix(0.24, 1.0, ao) * (0.68 + 0.32 * smoothstep(0.0, 1.1, info.z));
+    float hue = info.x + info.y * 0.44 - flow;
+    float band = info.z - flow * 0.95;
+    float ao = clamp(pgDist(pos + n * 0.14) / 0.14, 0.0, 1.0);
+    float form = mix(0.24, 1.0, ao) * (0.68 + 0.32 * smoothstep(0.0, 1.1, info.y));
     vec3 surf = blGrad(hue, band, form, glow, uEnergy);
     col = mix(fogCol, surf, exp(-tt * 0.13));
   }
@@ -894,10 +980,11 @@ void mainImage(out vec4 outColor, in vec2 fragCoord) {
  */
 const BLOOM_PRISM = `${COMMON}${BLOOM_3D_LIB}
 float bpPlump;
-float bpMorph;
 float bpSpin;
-float bpTilt;
 float bpOpen;
+mat3 bpRot;
+int bpStage;
+float bpF;
 
 float bpPillBlossom(vec3 q) {
   float a = fastAtan(q.y, q.x);
@@ -935,16 +1022,32 @@ float bpPearlCrown(vec3 q) {
   return blSmin(blSmin(ring, core, 0.20), orbs, 0.14);
 }
 
+mat3 buildBpRot(float spin, float tilt) {
+  mat2 rS = rot(spin), rT = rot(tilt);
+  vec3 ex = vec3(1.0, 0.0, 0.0);
+  vec3 ey = vec3(0.0, 1.0, 0.0);
+  vec3 ez = vec3(0.0, 0.0, 1.0);
+  ex.xz *= rS; ex.yz *= rT;
+  ey.xz *= rS; ey.yz *= rT;
+  ez.xz *= rS; ez.yz *= rT;
+  return mat3(ex, ey, ez);
+}
+
+float bpEval(int idx, vec3 q) {
+  if (idx == 0) return bpPillBlossom(q);
+  if (idx == 1) return bpBraidedToroids(q);
+  return bpPearlCrown(q);
+}
+
 float bpMap(vec3 p) {
   float bound = length(p) - 2.25;
   if (bound > 0.25) return bound;
-  vec3 q = p;
-  q.xz *= rot(bpSpin);
-  q.yz *= rot(bpTilt);
-  float m = mod(bpMorph, 3.0);
-  if (m < 1.0) return mix(bpPillBlossom(q), bpBraidedToroids(q), smoothstep(0.15, 0.85, m));
-  if (m < 2.0) return mix(bpBraidedToroids(q), bpPearlCrown(q), smoothstep(0.15, 0.85, m - 1.0));
-  return mix(bpPearlCrown(q), bpPillBlossom(q), smoothstep(0.15, 0.85, m - 2.0));
+  vec3 q = bpRot * p;
+  int i0 = bpStage;
+  int i1 = i0 == 2 ? 0 : i0 + 1;
+  if (bpF <= 0.001) return bpEval(i0, q);
+  if (bpF >= 0.999) return bpEval(i1, q);
+  return mix(bpEval(i0, q), bpEval(i1, q), bpF);
 }
 
 void mainImage(out vec4 outColor, in vec2 fragCoord) {
@@ -955,9 +1058,13 @@ void mainImage(out vec4 outColor, in vec2 fragCoord) {
   float glow = mix(0.55, 1.55, uParams[3]);
 
   float loop = uBarTime * TAU / 8.0;
-  bpMorph = uCam.x * 3.0 + uBarTime * (0.12 + 0.22 * morphSpeed);
+  float bpMorph = uCam.x * 3.0 + uBarTime * (0.12 + 0.22 * morphSpeed);
+  float bm = mod(bpMorph, 3.0);
+  bpStage = bm < 1.0 ? 0 : (bm < 2.0 ? 1 : 2);
+  bpF = smoothstep(0.15, 0.85, fract(bm));
   bpSpin = 0.45 * sin(uSceneTime * 0.30 + uFlow * 0.34 + uCam.y * TAU);
-  bpTilt = 0.36 * sin(loop + uCam.z * TAU) + 0.14 * cos(loop * 2.0);
+  float bpTilt = 0.36 * sin(loop + uCam.z * TAU) + 0.14 * cos(loop * 2.0);
+  bpRot = buildBpRot(bpSpin, bpTilt);
   bpOpen = 0.5 + 0.32 * sin(loop * 2.0) + 0.22 * uKickPulse;
 
   vec3 ro = vec3(0.0, 0.0, -3.65);
@@ -982,9 +1089,7 @@ void mainImage(out vec4 outColor, in vec2 fragCoord) {
     const vec2 E = vec2(0.0035, -0.0035);
     vec3 n = normalize(E.xyy * bpMap(pos + E.xyy) + E.yyx * bpMap(pos + E.yyx) + E.yxy * bpMap(pos + E.yxy) + E.xxx * bpMap(pos + E.xxx));
 
-    vec3 q = pos;
-    q.xz *= rot(bpSpin);
-    q.yz *= rot(bpTilt);
+    vec3 q = bpRot * pos;
     // Symmetric local coordinates + prismatic RGB band split; zero surface lighting.
     float r = length(q.xy);
     float zAbs = abs(q.z);
@@ -1025,10 +1130,12 @@ const BLOOM_CHAIN = `${COMMON}
 const int MAX_LINKS = 7;
 vec3 linkC[MAX_LINKS];
 vec3 linkT[MAX_LINKS];
-vec3 linkN[MAX_LINKS];
+vec3 linkV[MAX_LINKS];
+vec3 linkW[MAX_LINKS];
 float linkA;
 float linkR;
 float linkTube;
+float linkBoundR;
 int chainN;
 float chainHalf;
 float chainPitch;
@@ -1046,6 +1153,7 @@ void fillChain(int n, float halfW, float yBase, float sag, float t) {
   linkA = a;
   linkR = R;
   linkTube = tube;
+  linkBoundR = a + R + tube;
   chainLo = vec3(1e3);
   chainHi = vec3(-1e3);
   for (int i = 0; i < MAX_LINKS; i++) {
@@ -1062,15 +1170,19 @@ void fillChain(int n, float halfW, float yBase, float sag, float t) {
     vec3 B = normalize(cross(T, vec3(0.0, 1.0, 0.0)));
     vec3 N = cross(B, T);
     float roll = 0.04 * sin(fi * 2.7 + 1.3);
+    vec3 nk = N * cos(roll) + B * sin(roll);
+    vec3 wk = cross(T, nk);
+    bool odd = (i & 1) == 1;
     linkC[i] = vec3(x, y, z);
     linkT[i] = T;
-    linkN[i] = N * cos(roll) + B * sin(roll);
+    linkV[i] = odd ? wk : nk;
+    linkW[i] = odd ? nk : wk;
     chainLo = min(chainLo, linkC[i]);
     chainHi = max(chainHi, linkC[i]);
   }
   // Every link lies within a + R + tube of its centre.
-  chainLo -= a + R + tube + 0.01;
-  chainHi += a + R + tube + 0.01;
+  chainLo -= linkBoundR + 0.01;
+  chainHi += linkBoundR + 0.01;
 }
 
 float sdOvalLink(vec3 q, float a, float R, float tube) {
@@ -1083,17 +1195,16 @@ float map(vec3 p) {
   float d = 1e3;
   int n = chainN;
   int i = int(clamp(floor((p.x + chainHalf) / chainPitch), 0.0, float(n - 1)));
-  for (int j = -2; j <= 2; j++) {
-    int k = clamp(i + j, 0, n - 1);
+  int kLo = max(0, i - 2);
+  int kHi = min(n - 1, i + 2);
+  for (int k = 0; k < MAX_LINKS; k++) {
+    if (k < kLo || k > kHi) continue;
     vec3 q = p - linkC[k];
-    vec3 tk = linkT[k];
-    vec3 nk = linkN[k];
-    float u = dot(q, tk);
-    float v = dot(q, nk);
-    float w = dot(q, cross(tk, nk));
-    float odd = float(k & 1);
-    float vv = mix(v, w, odd);
-    float ww = mix(w, v, odd);
+    float lim = linkBoundR + d;
+    if (dot(q, q) > lim * lim) continue;
+    float u = dot(q, linkT[k]);
+    float vv = dot(q, linkV[k]);
+    float ww = dot(q, linkW[k]);
     d = min(d, sdOvalLink(vec3(u, vv, ww), linkA, linkR, linkTube));
   }
   return d;
@@ -1146,31 +1257,23 @@ void mainImage(out vec4 outColor, in vec2 fragCoord) {
   if (hit > 0.5) {
     vec3 pos = ro + rd * tt;
     int i = int(clamp(floor((pos.x + chainHalf) / chainPitch), 0.0, float(chainN - 1)));
-    int best = 0;
+    int kLo = max(0, i - 2);
+    int kHi = min(chainN - 1, i + 2);
+    int best = kLo;
     float bestD = 1e3;
-    for (int j = -2; j <= 2; j++) {
-      int k = clamp(i + j, 0, chainN - 1);
+    for (int k = 0; k < MAX_LINKS; k++) {
+      if (k < kLo || k > kHi) continue;
       vec3 q = pos - linkC[k];
-      vec3 tk = linkT[k];
-      vec3 nk = linkN[k];
-      float u = dot(q, tk);
-      float v = dot(q, nk);
-      float w = dot(q, cross(tk, nk));
-      float odd = float(k & 1);
-      float vv = mix(v, w, odd);
-      float ww = mix(w, v, odd);
+      float u = dot(q, linkT[k]);
+      float vv = dot(q, linkV[k]);
+      float ww = dot(q, linkW[k]);
       float dk = sdOvalLink(vec3(u, vv, ww), linkA, linkR, linkTube);
       if (dk < bestD) { bestD = dk; best = k; }
     }
     vec3 q = pos - linkC[best];
-    vec3 tb = linkT[best];
-    vec3 nb = linkN[best];
-    float u = dot(q, tb);
-    float v = dot(q, nb);
-    float w = dot(q, cross(tb, nb));
-    float odd = float(best & 1);
-    float vv = mix(v, w, odd);
-    float ww = mix(w, v, odd);
+    float u = dot(q, linkT[best]);
+    float vv = dot(q, linkV[best]);
+    float ww = dot(q, linkW[best]);
     float a = linkA;
     float R = linkR;
     float tube = linkTube;
