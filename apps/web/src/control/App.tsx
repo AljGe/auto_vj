@@ -11,6 +11,7 @@ import type { AppState } from './store';
 import { GpuCard } from './GpuCard';
 import { NextUp } from './NextUp';
 import { ScenesCard } from './ScenesCard';
+import { SyncCard } from './SyncCard';
 import { TransitionsCard } from './TransitionsCard';
 import { WledCard } from './WledCard';
 import { Row, Slider, Toggle } from './widgets';
@@ -590,61 +591,11 @@ export function App({ engine }: { engine: ControlEngine }) {
             <p className="hint">Click the output window for fullscreen. Closing it is noticed here.</p>
           </section>
 
-          <section className="card">
-            <h2>Sync</h2>
-            <Slider
-              label="Visual offset"
-              min={-150}
-              max={400}
-              step={1}
-              value={settings.visualOffsetMs}
-              onChange={(v) => engine.applySettings({ visualOffsetMs: v })}
-              format={(v) => `${v} ms`}
-            />
-            <Slider
-              label="WLED offset"
-              min={-500}
-              max={500}
-              step={1}
-              value={settings.wledOffsetMs}
-              onChange={(v) => engine.applySettings({ wledOffsetMs: v })}
-              format={(v) => `${v} ms`}
-            />
-            <Slider
-              label="WLED dimmer"
-              min={0}
-              max={1}
-              step={0.01}
-              value={settings.wledBrightness}
-              onChange={(v) => engine.applySettings({ wledBrightness: v })}
-              format={(v) => `${Math.round(v * 100)}%`}
-            />
-            <p className="hint">
-              Positive delays the bar; negative advances it. Independent of the visual offset. The WLED card's
-              Device brightness is the master; this dimmer scales the show on top of it.
-            </p>
-            <Row label="Beat source">
-              <span>Audio analysis</span>
-            </Row>
-            <Row label="Step p95">
-              <span data-testid="step">{state.stat ? state.stat.stepMsP95.toFixed(1) : '--'} ms</span>
-            </Row>
-            <Row label="Lead p50">
-              <span>{state.stat ? state.stat.leadMsP50.toFixed(1) : '--'} ms</span>
-            </Row>
-            <Row label="Backlog">
-              <span>{state.stat ? state.stat.backlog : 0}</span>
-            </Row>
-            <Toggle
-              label="Beat border flash"
-              checked={settings.calibrationFlash}
-              onChange={(v) => engine.applySettings({ calibrationFlash: v })}
-            />
-          </section>
+          <SyncCard engine={engine} state={state} />
 
           <StingsCard engine={engine} stings={state.stings} selected={state.selectedSting} />
 
-          <GpuCard engine={engine} settings={settings} analysis={state.analysis} />
+          <GpuCard engine={engine} settings={settings} analysis={state.analysis} outputGpuTier={state.output.gpuTier} />
 
           <section className="card">
             <h2>MIDI</h2>

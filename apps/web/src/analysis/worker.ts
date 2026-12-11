@@ -31,8 +31,20 @@ import type { ControlToWorker, WorkerToControl } from './protocol';
 
 const MAX_BACKLOG = 86;
 const scope = self as unknown as { postMessage(msg: unknown): void; onmessage: ((e: MessageEvent) => void) | null };
+/** Direct low-latency channel to the output window: bypasses the control main thread. */
+const liveChannel = typeof BroadcastChannel !== 'undefined' ? new BroadcastChannel('autovj-live') : null;
+/** Syncs beat-level smoothed energy to the dedicated fast-path envelope worker. */
+const envSyncChannel = typeof BroadcastChannel !== 'undefined' ? new BroadcastChannel('autovj-env-sync') : null;
+let fastEnv = false;
+let demoActive = false;
+let lastSyncEnergy = -1;
 
 function post(msg: WorkerToControl): void {
+  scope.postMessage(msg);
+}
+
+function postLive(msg: WorkerToControl): void {
+  liveChannel?.postMessage({ ...msg, t: msg.type });
   scope.postMessage(msg);
 }
 
@@ -181,10 +193,20 @@ async function fetchModel(msg: Init): Promise<{ manifest: ModelManifest; model: 
 function makePipeline(backend: OrtBackend, manifest: ModelManifest, fbanks: Float32Array): ShowPipeline {
   const director = new ShowDirector(undefined, null, Date.now() & 0xffff);
   const sink: PipelineSink = {
-    grid: (m) => post(m),
-    env: (m) => post(m),
-    mod: (m) => post(m),
-    cue: (m) => post(m),
+    grid: (m) => postLive(m),
+    env: (m) => {
+      if (fastEnv && !demoActive) {
+        post(m);
+        if (Math.abs(m.energy - lastSyncEnergy) > 0.005) {
+          lastSyncEnergy = m.energy;
+          envSyncChannel?.postMessage({ type: 'energy', value: m.energy });
+        }
+        return;
+      }
+      postLive(m);
+    },
+    mod: (m) => postLive(m),
+    cue: (m) => postLive(m),
     midi: (m) => post(m),
     stat: (m) => post(m),
   };
@@ -227,6 +249,10 @@ async function init(msg: Init): Promise<void> {
   initialized = true;
   if (typeof msg.timeOrigin === 'number') clockSkewMs = performance.timeOrigin - msg.timeOrigin;
   audioPort = msg.port;
+  if (msg.envPort) {
+    fastEnv = true;
+    audioPort.postMessage({ type: 'envPort', port: msg.envPort }, [msg.envPort]);
+  }
   audioPort.onmessage = (event: MessageEvent) => {
     const data = event.data as { type: string; samples?: Float32Array; pos?: number; contextTime?: number };
     if (data.type === 'origin' && typeof data.contextTime === 'number') {
@@ -322,6 +348,7 @@ scope.onmessage = (event: MessageEvent) => {
       if (typeof msg.fx === 'string' && Number.isFinite(msg.beats)) pipeline?.transitionNow(msg.fx, msg.beats);
       break;
     case 'demo':
+      demoActive = msg.on;
       if (msg.on) pipeline?.startDemo();
       else pipeline?.stopDemo();
       break;

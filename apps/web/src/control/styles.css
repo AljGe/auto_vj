@@ -935,3 +935,109 @@ button.chip {
 .wled-devices button.active {
   border-color: var(--accent);
 }
+
+.sync-wizard {
+  border-top: 1px solid var(--line);
+  border-bottom: 1px solid var(--line);
+  padding: 10px 0;
+  margin: 8px 0 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.sync-steps {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.sync-pane {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.sync-pane .row .buttons {
+  flex-wrap: nowrap;
+  gap: 4px;
+}
+
+.sync-pane .row .chip {
+  padding: 2px 7px;
+  font-size: 11px;
+  white-space: nowrap;
+}
+
+.sync-readout {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  padding: 6px 0;
+}
+
+.sync-readout span {
+  color: var(--muted);
+}
+
+.sync-readout strong {
+  font-size: 20px;
+  font-variant-numeric: tabular-nums;
+  color: var(--fg);
+  margin-right: auto;
+}
+
+.sync-warn {
+  color: var(--warn);
+}
+
+.sync-preset-save {
+  display: flex;
+  gap: 6px;
+  padding-top: 6px;
+  border-top: 1px solid var(--line);
+}
+
+.sync-preset-save input {
+  flex: 1;
+  min-width: 0;
+}
+
+.sync-presets {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-bottom: 10px;
+}
+
+.sync-preset {
+  display: inline-flex;
+  align-items: center;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  padding: 1px 4px 1px 8px;
+  gap: 4px;
+}
+
+.sync-preset.active {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+.sync-preset-apply,
+.sync-preset-del {
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  padding: 1px 4px;
+  cursor: pointer;
+}
+
+.sync-preset-del {
+  color: var(--muted);
+}
+
+.sync-preset-del:hover {
+  color: var(--fg);
+}

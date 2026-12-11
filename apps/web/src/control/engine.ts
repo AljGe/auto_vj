@@ -17,15 +17,19 @@ import { DEFAULT_STING, STING_LIMITS, normalizeSting } from '../stings/types';
 import type { StingDef } from '../stings/types';
 import { ChannelBus, LocalBus } from './bus';
 import type { ChannelMessage, OutputSettings } from './bus';
+import { useDedicatedVisuals } from '../output/gpuProfile';
+import type { GpuTier } from '../output/gpuProfile';
 import { MidiPorts } from './midi';
 import { PerfWatch } from './perfWatch';
 import { previewBudget } from './previewBudget';
 import { ScenePreviews } from './scenePreviews';
 import { loadShowroomVideos } from './showroomVideos';
+import { SoundcheckClick } from './soundcheck';
 import { loadPersisted, loadStings, paramKey, savePersisted, storedStings, withSavedParams } from './settings';
 import type { SceneParamValues } from './settings';
 import { EngineStore, MODEL_FILES } from './store';
 import type { AppSettings, AppState } from './store';
+import { removeSyncPreset, upsertSyncPreset } from './syncCalibration';
 
 /** The output window counts as gone when it has been silent this long (it reports every second). */
 const OUTPUT_SILENCE_MS = 4000;
@@ -69,7 +73,11 @@ export class ControlEngine {
   private readonly preview = new ShowState(() => performance.now() / 1000);
   private readonly midi = new MidiPorts();
   private readonly perf = new PerfWatch();
+  private readonly soundcheck = new SoundcheckClick();
+  private syncClickWithWled = true;
+  private syncClickSavedFlash: boolean | null = null;
   private worker: Worker | null = null;
+  private envWorker: Worker | null = null;
   private previewRenderer: Renderer | null = null;
   private previewCanvas: HTMLCanvasElement | null = null;
   private previewTimer: number | null = null;
@@ -118,6 +126,7 @@ export class ControlEngine {
       sceneEnabled: persisted.sceneEnabled,
       stings,
       selectedSting: stings[0]?.id ?? null,
+      syncPresets: persisted.syncPresets ?? [],
       monitorAudio: persisted.monitorAudio,
       bridge: { url: persisted.bridgeUrl, connected: false },
       midi: {
@@ -148,8 +157,10 @@ export class ControlEngine {
     if (this.started) return;
     this.started = true;
     let port: MessagePort;
+    let captureOk = false;
     try {
       port = (await this.capture.create()).port;
+      captureOk = true;
     } catch (err) {
       // Without audio capture the demo source still works: give the worker a
       // port that never delivers.
@@ -163,6 +174,17 @@ export class ControlEngine {
       this.store.set({ error: `could not start the analysis worker: ${String(err)}` });
       return;
     }
+    let envPort: MessagePort | undefined;
+    if (captureOk) {
+      try {
+        const ch = new MessageChannel();
+        this.envWorker = new Worker(new URL('../analysis/envWorker.ts', import.meta.url), { type: 'module' });
+        this.envWorker.postMessage({ type: 'init', port: ch.port2, timeOrigin: performance.timeOrigin }, [ch.port2]);
+        envPort = ch.port1;
+      } catch {
+        this.envWorker = null;
+      }
+    }
     this.worker.onmessage = (event: MessageEvent<WorkerToControl>) => this.onWorkerMessage(event.data);
     this.worker.onerror = (event) => this.store.set({ error: event.message || 'worker error' });
     // Model and backend are chosen once per page load.
@@ -171,10 +193,12 @@ export class ControlEngine {
       analysis: { requestedModel: MODEL_FILES[settings.beatModel], requestedGpu: settings.gpuMode === 'dedicated' },
     });
     const base = import.meta.env.BASE_URL;
+    const transfer: Transferable[] = envPort ? [port, envPort] : [port];
     this.worker.postMessage(
       {
         type: 'init',
         port,
+        ...(envPort ? { envPort } : {}),
         modelUrl: `${base}models/${MODEL_FILES[settings.beatModel]}.onnx`,
         manifestUrl: `${base}models/${MODEL_FILES[settings.beatModel]}.json`,
         fallbackModelUrl: `${base}models/${MODEL_FILES.zero}.onnx`,
@@ -184,7 +208,7 @@ export class ControlEngine {
         // Worker times then are control-wall times (its own clock starts later).
         timeOrigin: performance.timeOrigin,
       },
-      [port],
+      transfer,
     );
     // An output window that outlived a reload of this page picks up from here.
     this.channel.post(this.snapshot());
@@ -275,10 +299,12 @@ export class ControlEngine {
 
   startDemo(): void {
     if (!this.store.get().ready) return;
+    this.stopSyncClick();
     this.sourceEpoch++;
     // Release the microphone / stop the file; the worker also ignores live
     // audio while the demo runs.
     this.capture.stop();
+    this.envWorker?.postMessage({ type: 'demo', on: true });
     this.worker?.postMessage({ type: 'demo', on: true });
     this.store.set({ source: 'demo', sourceBusy: false, fileName: null, error: null });
   }
@@ -295,14 +321,19 @@ export class ControlEngine {
    * still in flight are dropped).
    */
   private leaveSource(): void {
-    if (this.store.get().source === 'demo') this.worker?.postMessage({ type: 'demo', on: false });
+    if (this.store.get().source === 'demo') {
+      this.envWorker?.postMessage({ type: 'demo', on: false });
+      this.worker?.postMessage({ type: 'demo', on: false });
+    }
     this.capture.stop();
+    this.envWorker?.postMessage({ type: 'reset' });
     this.worker?.postMessage({ type: 'reset' });
     if (this.store.get().predictedDropAt !== null) this.store.set({ predictedDropAt: null });
   }
 
   private async startCapture(kind: 'mic' | 'system' | 'file', fileName: string | null, begin: () => Promise<void>): Promise<void> {
     if (!this.store.get().ready) return;
+    this.stopSyncClick();
     const epoch = ++this.sourceEpoch;
     this.leaveSource();
     this.store.set({ source: 'none', sourceBusy: true, fileName: null, error: null });
@@ -316,6 +347,7 @@ export class ControlEngine {
     }
     if (epoch !== this.sourceEpoch) return;
     // Anything the worklet posted while the source was being set up is stale.
+    this.envWorker?.postMessage({ type: 'reset' });
     this.worker?.postMessage({ type: 'reset' });
     this.store.set({ source: kind, sourceBusy: false, fileName, error: null });
   }
@@ -325,6 +357,7 @@ export class ControlEngine {
     const source = this.store.get().source;
     if (source === 'none' || source === 'demo') return;
     this.sourceEpoch++;
+    this.envWorker?.postMessage({ type: 'reset' });
     this.worker?.postMessage({ type: 'reset' });
     this.store.set({ source: 'none', sourceBusy: false, fileName: null });
   }
@@ -828,7 +861,109 @@ export class ControlEngine {
     }
   }
 
+  /** Save current visual + WLED offsets as a named venue preset. */
+  saveSyncPreset(name: string): void {
+    const { settings, syncPresets } = this.store.get();
+    const next = upsertSyncPreset(syncPresets, name, settings.visualOffsetMs, settings.wledOffsetMs);
+    this.store.set({ syncPresets: next });
+    this.persist();
+  }
+
+  /** Apply a saved venue sync preset. */
+  applySyncPreset(id: string): void {
+    const preset = this.store.get().syncPresets.find((p) => p.id === id);
+    if (!preset) return;
+    this.applySettings({ visualOffsetMs: preset.visualOffsetMs, wledOffsetMs: preset.wledOffsetMs });
+  }
+
+  /** Remove a saved venue sync preset. */
+  deleteSyncPreset(id: string): void {
+    const next = removeSyncPreset(this.store.get().syncPresets, id);
+    this.store.set({ syncPresets: next });
+    this.persist();
+  }
+
+  /**
+   * Start a 120 BPM Web Audio soundcheck click that fires synchronized border
+   * flashes on the output window (and white pulses on WLED when `withWled` is true).
+   */
+  async startSyncClick(withWled = true): Promise<void> {
+    this.syncClickWithWled = withWled;
+    if (this.soundcheck.active) return;
+    if (this.store.get().source !== 'none') {
+      this.sourceEpoch++;
+      this.leaveSource();
+      this.store.set({ source: 'none', sourceBusy: false, fileName: null });
+    }
+    const prevFlash = this.store.get().settings.calibrationFlash;
+    this.syncClickSavedFlash = prevFlash;
+    if (!prevFlash) this.applySettings({ calibrationFlash: true });
+    try {
+      await this.soundcheck.start((beat) => {
+        const settings = this.store.get().settings;
+        const gridMsg: GridMsg = {
+          type: 'grid',
+          beat: true,
+          detected: true,
+          downbeat: beat.downbeat,
+          beatWall: beat.wallSec,
+          period: beat.periodSec,
+          meter: 4,
+          barAnchorWall: beat.wallSec - (beat.beatIndex % 4) * beat.periodSec,
+          beatIndex: beat.beatIndex,
+          barIndex: Math.floor(beat.beatIndex / 4),
+          bpm: 120,
+          locked: true,
+          freeRunning: false,
+          confidence: 1,
+        };
+        const cueMsg: CueMsg = {
+          type: 'cue',
+          at: beat.wallSec + settings.visualOffsetMs / 1000,
+          cue: { kind: 'flash', amp: beat.downbeat ? 1 : 0.75, border: true },
+        };
+        this.lastGrid = gridMsg;
+        this.local.post({ ...gridMsg, t: 'grid' });
+        this.channel.post({ ...gridMsg, t: 'grid' });
+        this.local.post({ ...cueMsg, t: 'cue' });
+        this.channel.post({ ...cueMsg, t: 'cue' });
+        if (this.syncClickWithWled) {
+          const leadMs = Math.max(0, Math.round((beat.wallSec - performance.now() / 1000) * 1000));
+          this.sendBridge({ t: 'beat', leadMs, bpm: 120, downbeat: beat.downbeat });
+          this.sendBridge({ t: 'cue', name: 'flash', detail: (beat.downbeat ? 1 : 0.75).toFixed(2), leadMs });
+        }
+      });
+      this.store.set({ syncClick: true });
+    } catch (err) {
+      this.restoreSyncFlash();
+      this.store.set({ syncClick: false, error: `Could not start sync click: ${err instanceof Error ? err.message : String(err)}` });
+    }
+  }
+
+  /** Update whether the active soundcheck click also flashes the WLED bar. */
+  setSyncClickWled(withWled: boolean): void {
+    this.syncClickWithWled = withWled;
+  }
+
+  /** Stop the soundcheck click and restore the previous Beat border flash setting. */
+  stopSyncClick(): void {
+    const wasActive = this.soundcheck.active || this.store.get().syncClick;
+    this.soundcheck.stop();
+    this.restoreSyncFlash();
+    if (wasActive) this.store.set({ syncClick: false });
+  }
+
+  private restoreSyncFlash(): void {
+    if (this.syncClickSavedFlash === null) return;
+    const prev = this.syncClickSavedFlash;
+    this.syncClickSavedFlash = null;
+    if (this.store.get().settings.calibrationFlash !== prev) {
+      this.applySettings({ calibrationFlash: prev });
+    }
+  }
+
   dispose(): void {
+    this.stopSyncClick();
     if (this.settingsPushTimer !== null) window.clearTimeout(this.settingsPushTimer);
     if (this.previewSyncTimer !== null) window.clearTimeout(this.previewSyncTimer);
     if (this.wledBrightnessTimer !== null) window.clearTimeout(this.wledBrightnessTimer);
@@ -842,6 +977,7 @@ export class ControlEngine {
     this.scenePreviews?.dispose();
     this.scenePreviews = null;
     void this.capture.destroy();
+    this.envWorker?.terminate();
     this.worker?.terminate();
     this.channel.close();
     this.local.close();
@@ -853,7 +989,6 @@ export class ControlEngine {
     switch (msg.type) {
       case 'grid':
         this.lastGrid = msg;
-        this.channel.post({ ...msg, t: 'grid' });
         this.local.post({ ...msg, t: 'grid' });
         this.queueState({ grid: msg });
         this.sendBridge({
@@ -868,7 +1003,6 @@ export class ControlEngine {
         break;
       case 'env':
         this.lastEnv = msg;
-        this.channel.post({ ...msg, t: 'env' });
         this.local.post({ ...msg, t: 'env' });
         this.queueState({ env: msg });
         if (performance.now() - this.lastBridgeEnv >= 20) {
@@ -878,7 +1012,6 @@ export class ControlEngine {
         break;
       case 'mod':
         this.lastMod = msg;
-        this.channel.post({ ...msg, t: 'mod' });
         this.local.post({ ...msg, t: 'mod' });
         this.queueState({ mod: msg });
         if (msg.dropAt !== undefined && (msg.dropConf ?? 0) >= DROP_HUD_CONF && msg.state !== 'DROP') {
@@ -910,7 +1043,6 @@ export class ControlEngine {
           // One bar ahead of the predicted drop.
           this.store.set({ predictedDropAt: msg.at + msg.cue.period * msg.cue.meter });
         }
-        this.channel.post({ ...msg, t: 'cue' });
         this.local.post({ ...msg, t: 'cue' });
         this.sendBridge(this.cueForBridge(msg));
         break;
@@ -995,6 +1127,7 @@ export class ControlEngine {
         break;
       case 'ready':
         this.outputSeenAt = performance.now();
+        this.scenePreviews?.holdStills(true);
         this.store.set({ output: { ...this.store.get().output, open: true, connected: true } });
         this.channel.post(this.snapshot());
         break;
@@ -1011,6 +1144,7 @@ export class ControlEngine {
         const scale = typeof msg.scale === 'number' && Number.isFinite(msg.scale) ? msg.scale : null;
         const gpuTimed = msg.gpuTimed === true;
         const refreshHz = typeof msg.refreshHz === 'number' && Number.isFinite(msg.refreshHz) ? msg.refreshHz : null;
+        const gpuTier: GpuTier | undefined = msg.gpuTier ?? output.gpuTier;
         if (
           !output.open ||
           !output.connected ||
@@ -1018,15 +1152,16 @@ export class ControlEngine {
           output.webgl !== webgl ||
           output.scale !== scale ||
           output.gpuTimed !== gpuTimed ||
-          output.refreshHz !== refreshHz
+          output.refreshHz !== refreshHz ||
+          output.gpuTier !== gpuTier
         ) {
-          this.store.set({ output: { open: true, connected: true, fps: msg.value, webgl, scale, gpuTimed, refreshHz } });
+          this.store.set({ output: { open: true, connected: true, fps: msg.value, webgl, scale, gpuTimed, refreshHz, gpuTier } });
         }
         this.checkPerf();
         this.outputFailed = Array.isArray(msg.failed) ? msg.failed.filter((id) => typeof id === 'string') : [];
         this.publishFailed();
-        // Thumbnails compete with the output's shader warm-up for the GPU: they wait for it.
-        this.scenePreviews?.holdStills(msg.warm === false);
+        // Background thumbnail compiles stall the shared GPU process; keep them paused while output is live.
+        this.scenePreviews?.holdStills(true);
         break;
       }
       case 'bye':
@@ -1106,7 +1241,8 @@ export class ControlEngine {
       const frame = this.preview.frame();
       this.previewLayer?.update(frame);
       const { output, settings } = this.store.get();
-      const budget = previewBudget(output, settings.renderScale, settings.fpsCap);
+      const dedicatedVisuals = useDedicatedVisuals(output.gpuTier ?? 'unknown', settings.gpuMode === 'dedicated');
+      const budget = previewBudget(output, settings.renderScale, settings.fpsCap, !dedicatedVisuals);
       if (this.previewTicks % budget.every === 0) {
         this.previewRenderer.setSceneScale(budget.scale);
         this.previewRenderer.render(frame, this.store.get().scenes);
@@ -1237,6 +1373,7 @@ export class ControlEngine {
       sceneEnabled: state.sceneEnabled,
       sceneParams: this.sceneParams,
       stings: storedStings(state.stings),
+      syncPresets: state.syncPresets,
     });
     if (!saved) {
       this.store.set({

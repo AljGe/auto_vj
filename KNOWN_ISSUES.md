@@ -698,12 +698,17 @@ earlier version that switched its loudness every 100 ms hurt the director far mo
 
 ## Dedicated GPU mode and the larger models
 
-- Never run on a real GPU. On the test machine WebGPU is SwiftShader (software): about
-  690 ms a step, far from real time. `e2e/gpu-parity.spec.ts` shows the GPU path with
-  device-resident KV rings matches the reference logits within 5e-3 over 48 frames (the
-  ring only wraps after 256; a separate test checks the GPU row copy across a wrap); speed, `powerPreference` adapter choice and the 1.5x/2x render scales are
-  unmeasured. The first run of `e2e/gpu.spec.ts` after a build failed once (cause not
-  captured); three runs since passed.
+- Real hardware WebGPU measured on native Windows Chromium 158 (RTX 3080 Laptop GPU,
+  Dawn D3D12) vs WASM CPU on the same machine (`edm128_48000.wav` fake mic, 20 ms step
+  budget):
+  - `Zero`: WASM **5.0 / 6.8 ms** (p50 / p95, backlog 0) vs WebGPU **16.1 / 20.9 ms**
+    (backlog 7).
+  - `Live`: WASM **7.0 / 9.5 ms** (backlog 0) vs WebGPU **16.5 / 25.9 ms** (backlog 1).
+  With ~650 small kernels a step and no `enableGraphCapture`, per-step WebGPU dispatch
+  and logits readback create a ~16 ms fixed floor, making WASM 2.4-3.2x faster than
+  WebGPU for `Zero` and `Live` on a real RTX 3080. `e2e/gpu-parity.spec.ts` checks WebGPU
+  device-resident KV-ring parity within 5e-3 over 48 frames (on SwiftShader); `Large` on
+  real WebGPU and the 1.5x/2x supersampled render scales remain unmeasured.
 - Live and Large through the whole pipeline on the fixtures (Node, ONNX Runtime CPU,
   one thread): beat F 0.905/0.827/0.944 (Live) and 0.981/0.938/0.944 (Large) against
   0.982/0.967/0.914 (Zero) for edm128/dnb174/waltz90; downbeat F on edm128 0.806 (Live),
@@ -776,13 +781,66 @@ GPU. Budget 20 ms a step.
   over the 20 ms step budget or a backlog; beats reported more than 20 ms late). The
   thresholds are guesses and were checked by unit test only, not against real slow
   hardware.
-- e2e on software WebGL (lavapipe), December 2026: `output.spec` (scale 1 with adaptive
-  off: after ~12 s the output takes over 2 s a frame, falls silent and the HUD keeps the
-  old scale), `scenes.spec` (29-31 of 34 thumbnails in 30 s), `stings.spec` (4.8 s between
-  sting starts against < 3.4 s) and `nextup.spec` (the poll misses DROP, sees GROOVE or
-  PEAK) fail. `output.spec` fails identically with the output loop and scale controller
-  from before the slow-display work, so it predates it; the other three were not
-  bisected. All four look like frame cost on software rendering.
+- e2e on software WebGL (lavapipe): all 56 Playwright tests across the 14 specs now pass
+  (including the four previously failing `output.spec`, `scenes.spec`, `stings.spec` and
+  `nextup.spec`).
+- End-to-end audio-input-to-drawn-frame latency and real-GPU pass timing (measured on
+  Chromium via Mesa 26.3.1 D3D12 ANGLE GL-EGL at 1920x1080, `edm128_48000.wav` fake mic,
+  `visualOffsetMs = 0`, 10 s steady window after warmup; covers `AudioContext.baseLatency`
+  + 5.8 ms quantum + worklet-to-output delivery + output-to-rAF + rAF CPU + GPU fence
+  signaled; does **not** include OS audio driver capture latency, compositor flip or
+  display scan-out):
+
+  | GPU & previews | Baseline p50 / p95 | Optimized p50 / p95 | Steady frames (10 s) |
+  |---|---|---|---|
+  | RTX 3080 Laptop (WSL2 Mesa), previews ON | 73.3 / 286.9 ms | 41.2 / 55.1 ms | 402 -> 605 (60.0 fps) |
+  | RTX 3080 Laptop (WSL2 Mesa), previews OFF | 44.4 / 115.9 ms | 40.8 / 52.7 ms | 556 -> 604 (60.0 fps) |
+  | Intel UHD (WSL2 Mesa), previews ON | 86.6 / 2,652.3 ms | 59.9 / 95.1 ms | 89 -> 549 (6.2x) |
+  | Intel UHD (WSL2 Mesa), previews OFF | 87.4 / 137.6 ms | 59.9 / 78.9 ms | 365 -> 574 (57.4 fps) |
+  | RTX 3080 Laptop (Win native D3D11), previews ON | — | 41.0 / 54.6 ms | 579-599 (60 fps) |
+  | RTX 3080 Laptop (Win native D3D11), previews OFF | — | 41.6 / 50.8 ms | 585-599 (60 fps) |
+
+  Heavy scenes and crossfades at 1920x1080 scale=1 (`EXT_disjoint_timer_query_webgl2`
+  median `scaledMs`, zero GL errors):
+  Intel UHD (WSL2 Mesa, iGPU mode): `petal-garden` 89.8 -> 35.6 ms, `bloom-chain`
+  40.9 -> 14.2 ms, `meteor-season` 33.4 -> 14.6 ms, `ashen-grove` 41.6 -> 24.1 ms,
+  `suburb-portal` 37.1 -> 22.9 ms, `bloom-3d` 30.2 -> 26.2 ms, `glass-rex` 41.2 -> 33.5 ms,
+  `bloom-prism` 19.0 -> 15.0 ms, `forest-moon` 37.9 -> 30.9 ms, composite 2.09 -> 1.50 ms,
+  `xfade(shatter)` 135.3 -> 62.9 ms, `xfade(glass-drain)` 56.8 ms, `xfade(chomp)` 74.0 ms,
+  `xfade(zoom)` 37.7 ms (with outgoing Slot A frozen on iGPU).
+  RTX 3080 Laptop (native Windows D3D11/FXC): composite **0.05 ms**, `bloom-chain` 0.63 ms,
+  `meteor-season` 0.60 ms, `petal-garden` 3.87 ms, `superbloom` 3.97 ms, `bloom-3d` 4.41 ms,
+  `glass-rex` 4.46 ms, `ashen-grove` 4.45 ms, `xfade(dissolve)` 5.52 ms,
+  `xfade(shatter)` 6.86 ms. Cold Windows FXC warm-up dropped from ~58 s to ~33.6 s (WSL2
+  RTX 3080: 20.6 -> 11.0 s) by warming the active style's scenes first and only the 8 core
+  transitions eagerly (compiling rarer transitions on demand).
+  What was changed: dedicated low-latency `envWorker.ts` receiving raw AudioWorklet quanta
+  over a second `MessagePort` and posting `env` directly to `BroadcastChannel('autovj-live')`
+  without blocking on ONNX inference (`worklet->output` p50 down to 3.1-3.7 ms; Intel UHD
+  `outEnvDelay` p95 down to 10.8-13.5 ms even under load); direct worker-to-output
+  `autovj-live` for `grid`/`mod`/`cue`; automatic WebGL2 GPU-tier detection (`gpuProfile.ts`)
+  so discrete GPUs get full visuals quality (HiDPI, live dual-slot crossfades, 768 MiB
+  full-res image cache, normal preview cadence) while keeping the beat model on faster WASM
+  CPU, and integrated/software GPUs automatically get low-power protections (frozen Slot A
+  crossfades, `dpr <= 1`, 256 MiB / 2048 px cache, stricter `previewBudget`); pausing
+  background thumbnail generation while output is connected; non-blocking `gl.fenceSync`
+  queue cap (`MAX_GPU_IN_FLIGHT = 2`); moving async shader/transition warm-up outside
+  `GpuTimer`, prioritizing active-style scenes and warming only the 8 core transitions
+  eagerly; direct mip-level FBO Hi-Z pyramid; 4-tap bilinear bloom upsample and leaner
+  composite; skipping bloom when `bloom <= 0.001` and target clears for non-feedback scenes;
+  per-scene cost memory and fast overload drop in `RenderScaleController`; zero-offset
+  transient peak latching in `ShowState`; batched WebGPU KV ring copies; sparse CSR mel
+  filterbank; and optimizations in the heaviest scene and transition (`shatter`,
+  `glass-drain`, `chomp`, `zoom`) shaders.
+- Still unverified: real audio capture devices, real MIDI hardware, Intel UHD on native
+  Windows D3D11 (this laptop's Windows DXGI/Optimus routes `chrome.exe` to the RTX 3080
+  even with `--force_low_power_gpu`; testing Intel UHD on Windows requires assigning a
+  browser binary to Power Saving in Windows Graphics Settings), macOS Metal, and
+  Linux-native GPU drivers. Compositor presentation and display scan-out delay sit
+  outside browser JS timing and remain compensated by `visualOffsetMs` (with the guided
+  3-step Sync wizard in `SyncCard.tsx` + 120 BPM `SoundcheckClick` + venue presets; the
+  wizard's audio click and dual projector/WLED flash were verified in Playwright, not yet
+  on a physical projector + WLED rig).
 - Live and Large report beats about 26 ms after they sound even with no compute cost
   (`labelShift` 1 against Zero's 3; measured -26 ms against Zero's +14-15 ms on edm128 and
   dnb174 with ONNX Runtime CPU in Node). In the browser the step time and any backlog
@@ -795,11 +853,13 @@ GPU. Budget 20 ms a step.
 - The composite now always runs at native resolution, so a render scale below 1 no
   longer shrinks it; on a 4K or HiDPI screen with a weak GPU that fixed cost is
   unmeasured.
-- Both slots still render at full scene scale during a crossfade (the cost doubles at
-  cuts and drops); the controller shrinks if that overloads and grows back only after
-  the transition. Every slot keeps two RGBA16F targets even without feedback.
-- `env` goes to the output window at ~172 Hz against ~60 fps; the mel filterbank
-  multiplies a dense 513x128 matrix and the FFT is complex-input (both < 1 % of budget).
+- Both slots render at full scene scale during a crossfade in Dedicated GPU mode; in
+  integrated mode (`gpuMode !== 'dedicated'`), outgoing Slot A is frozen on its last frame
+  during crossfades to cut transition GPU cost nearly in half. Every slot keeps two RGBA16F
+  targets even without feedback.
+- `env` goes directly from the analysis worker to the output window over `autovj-live`
+  at ~172 Hz against ~60 fps; the mel filterbank is now sparse (CSR), while the FFT is
+  still complex-input (< 1 % of budget).
 
 ## Feel features (December 2026)
 
@@ -875,4 +935,5 @@ The correctness items from the audit are fixed; what is left is listed below.
 
 - `snapshot()` clones up to 1.5 MB of sting SVGs (built-ins stripped, imports whole) on
   every `hello`/`ready` and on start.
-- `fitText` forces write-then-read synchronous layout inside `rAF` when a text sting starts.
+- `fitText` still forces one write-then-read layout check per text line on text sting start
+  (the inner per-word `getComputedStyle` loop was removed).

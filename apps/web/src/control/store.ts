@@ -1,7 +1,9 @@
 import { DEFAULT_SHOW_SETTINGS } from '@autovj/core';
 import type { EnvMsg, GridMsg, ModMsg, ShowSettings, StatMsg } from '@autovj/core';
 import type { SceneSpec } from '@autovj/visuals';
+import type { GpuTier } from '../output/gpuProfile';
 import type { PerfWarning } from './perfWatch';
+import type { SyncPreset } from './syncCalibration';
 import type { StingDef } from '../stings/types';
 
 export type SourceKind = 'none' | 'mic' | 'system' | 'file' | 'demo';
@@ -78,6 +80,10 @@ export interface AppState {
   stings: StingDef[];
   /** The sting the `S` hotkey fires. */
   selectedSting: string | null;
+  /** Saved venue sync presets (visual + WLED offsets). */
+  syncPresets: SyncPreset[];
+  /** True while the guided sync soundcheck click is running. */
+  syncClick: boolean;
   bridge: { url: string; connected: boolean };
   /** WLED target and discovery, from the bridge's HTTP API. */
   wled: {
@@ -100,6 +106,8 @@ export interface AppState {
     gpuTimed: boolean;
     /** Display refresh the output window measured. */
     refreshHz: number | null;
+    /** Auto-detected GPU tier reported by the output window. */
+    gpuTier?: GpuTier;
   };
   midi: {
     enabled: boolean;
@@ -164,6 +172,8 @@ export const INITIAL_STATE: AppState = {
   liveFx: '',
   stings: [],
   selectedSting: null,
+  syncPresets: [],
+  syncClick: false,
   bridge: { url: 'ws://127.0.0.1:8787/ws', connected: false },
   wled: { target: null, deviceBrightness: null, reachable: null, devices: [], scanning: false, error: null },
   output: { open: false, connected: false, fps: 0, webgl: true, scale: null, gpuTimed: false, refreshHz: null },

@@ -21,6 +21,7 @@
 import { ChannelBus } from '../control/bus';
 import type { ChannelMessage, OutputSettings } from '../control/bus';
 import { loadShowroomVideos } from '../control/showroomVideos';
+import { classifyGpuRenderer, useDedicatedVisuals } from './gpuProfile';
 import { imageLimits, preloadScenes } from './imageCache';
 import { paletteDelta, RenderScaleController, Renderer, ShowState } from '@autovj/visuals';
 import type { SceneSpec } from '@autovj/visuals';
@@ -45,6 +46,10 @@ const SAMPLE_MS = 500;
 const SAMPLE_EPSILON = 0.02;
 
 const bus = new ChannelBus();
+/** Direct worker -> output channel for low-latency audio envelopes, beats and cues. */
+const liveBus = new ChannelBus('autovj-live');
+/** Maximum frames allowed in flight on the GPU; caps command-queue latency without blocking rAF. */
+const MAX_GPU_IN_FLIGHT = 2;
 /** Control-page performance.now() minus this page's, in ms. */
 let offsetMs = 0;
 let originOffsetMs: number | null = null;
@@ -83,6 +88,8 @@ let preloadStyle: string | undefined | null = null;
 
 const state = new ShowState(() => (performance.now() + offsetMs + presentLeadMs) / 1000);
 const renderer = new Renderer(canvas);
+const detectedGpuTier = classifyGpuRenderer(renderer.rendererName);
+document.body.dataset.gpuTier = detectedGpuTier;
 void loadShowroomVideos(renderer);
 const scaler = new RenderScaleController();
 const stings = new StingLayer(overlay);
@@ -110,7 +117,12 @@ function controlOrigin(timeOrigin: unknown): void {
 function setScenes(next: SceneSpec[]): void {
   scenes = next;
   state.onScenes(next);
-  if (preloadStyle !== null) renderer.setPreload(preloadScenes(next, preloadStyle));
+  if (preloadStyle !== null) {
+    renderer.setPreload(preloadScenes(next, preloadStyle));
+    renderer.prioritizeScenes(
+      preloadStyle ? next.filter((s) => s.enabled && (s.styles ?? []).includes(preloadStyle!)).map((s) => s.id) : [],
+    );
+  }
   // Start compiling now so the first cut to each scene does not wait.
   renderer.prepare(next);
 }
@@ -130,9 +142,11 @@ function applyOutputSettings(s: OutputSettings): void {
   renderScale = s.renderScale;
   renderAuto = s.renderAuto !== false;
   fpsCap = typeof s.fpsCap === 'number' && s.fpsCap > 0 && Number.isFinite(s.fpsCap) ? s.fpsCap : 0;
-  const dedicated = s.dedicatedGpu === true;
+  const dedicated = useDedicatedVisuals(detectedGpuTier, s.dedicatedGpu === true);
   if (dedicated !== dedicatedGpu) {
     dedicatedGpu = dedicated;
+    viewDpr = 0;
+    renderer.lowPower = !dedicated;
     const limits = imageLimits(dedicated);
     renderer.setImageLimits(limits.maxBytes, limits.maxDim);
   }
@@ -144,6 +158,9 @@ function applyMod(msg: ModMsg): void {
   if (style === preloadStyle) return;
   preloadStyle = style;
   renderer.setPreload(preloadScenes(scenes, style));
+  renderer.prioritizeScenes(
+    style ? scenes.filter((s) => s.enabled && (s.styles ?? []).includes(style)).map((s) => s.id) : [],
+  );
 }
 
 function applySnapshot(msg: Extract<ChannelMessage, { t: 'snapshot' }>): void {
@@ -163,7 +180,7 @@ function applySnapshot(msg: Extract<ChannelMessage, { t: 'snapshot' }>): void {
   snapshotSeen = true;
 }
 
-bus.onMessage((msg) => {
+function onBusMessage(msg: ChannelMessage): void {
   switch (msg.t) {
     case 'pong': {
       const t3 = performance.now();
@@ -226,7 +243,10 @@ bus.onMessage((msg) => {
     default:
       break;
   }
-});
+}
+
+bus.onMessage(onBusMessage);
+liveBus.onMessage(onBusMessage);
 
 let hintGone = false;
 function hideHint(): void {
@@ -240,6 +260,7 @@ bus.post({ t: 'ready' });
 bus.post({ t: 'hello' });
 window.addEventListener('pagehide', () => {
   bus.post({ t: 'bye' });
+  liveBus.close();
   renderer.dispose(true);
 });
 
@@ -283,11 +304,19 @@ function loop(): void {
     requestAnimationFrame(loop);
     return;
   }
+  // Never queue more than MAX_GPU_IN_FLIGHT frames ahead on the GPU: prevents
+  // 50-150 ms of command-buffer lag on integrated GPUs while keeping 60 fps on dedicated GPUs.
+  if (renderer.gpuInFlight(now) >= MAX_GPU_IN_FLIGHT) {
+    requestAnimationFrame(loop);
+    return;
+  }
   const dt = lastFrameAt > 0 ? now - lastFrameAt : 0;
   lastFrameAt = now;
   const w = window.innerWidth;
   const h = window.innerHeight;
-  const dpr = window.devicePixelRatio || 1;
+  const rawDpr = window.devicePixelRatio || 1;
+  // Cap HiDPI supersampling on integrated GPUs so the native-res composite stays cheap on 4K/Retina displays.
+  const dpr = dedicatedGpu ? rawDpr : Math.min(rawDpr, 1);
   if (w !== viewW || h !== viewH || dpr !== viewDpr) {
     viewW = w;
     viewH = h;
@@ -297,7 +326,12 @@ function loop(): void {
   presentLeadMs = displayMs;
   const frame = state.frame();
   scaler.configure(renderScale, renderAuto, fpsCap > 0 ? 1000 / fpsCap : 0);
-  renderer.setSceneScale(scaler.update({ dtMs: dt, gpu: renderer.takeGpuTiming(), busy: frame.slotB !== null }, now));
+  renderer.setSceneScale(
+    scaler.update(
+      { dtMs: dt, gpu: renderer.takeGpuTiming(), busy: frame.slotB !== null, scene: frame.slotB ? undefined : frame.slotA.id },
+      now,
+    ),
+  );
   stings.update(frame);
   if (stings.activeCount > 0) hideHint();
   renderer.render(frame, scenes);
@@ -312,6 +346,7 @@ function loop(): void {
     lastSampleAt = now;
     renderer.requestColors();
   }
+  renderer.flushFrame(now);
   if (renderer.ok) idle.classList.toggle('visible', now - lastGridAt > 5000);
   fpsFrames++;
   if (now - fpsSince >= 1000) {
@@ -324,6 +359,7 @@ function loop(): void {
       gpuTimed: renderer.gpuTimed,
       refreshHz: Math.round(1000 / displayMs),
       warm: renderer.warm,
+      gpuTier: detectedGpuTier,
     });
     fpsFrames = 0;
     fpsSince = now;

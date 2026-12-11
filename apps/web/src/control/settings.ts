@@ -6,6 +6,8 @@ import { STING_LIMITS, normalizeSting } from '../stings/types';
 import type { StingDef } from '../stings/types';
 import { DEFAULT_SETTINGS, FPS_CAPS, MODEL_FILES } from './store';
 import type { AppSettings } from './store';
+import { normalizeSyncPresets } from './syncCalibration';
+import type { SyncPreset } from './syncCalibration';
 
 /**
  * Persisted settings. v2 adds scene slider values and stings; v1 (settings,
@@ -30,6 +32,8 @@ export interface Persisted {
   sceneParams: SceneParamValues;
   /** Built-in stings are stored without their SVG; it comes from the build. */
   stings: StingDef[];
+  /** Saved venue sync presets (visual + WLED offsets). */
+  syncPresets?: SyncPreset[];
 }
 
 export const DEFAULT_PERSISTED: Persisted = {
@@ -43,6 +47,7 @@ export const DEFAULT_PERSISTED: Persisted = {
   sceneEnabled: {},
   sceneParams: {},
   stings: [],
+  syncPresets: [],
 };
 
 /**
@@ -210,6 +215,7 @@ export function loadPersisted(): Persisted {
       // v1 never stored slider values or stings.
       sceneParams: loadSceneParams(parsed.sceneParams),
       stings: Array.isArray(parsed.stings) ? (parsed.stings as StingDef[]) : [],
+      syncPresets: normalizeSyncPresets(parsed.syncPresets),
     };
   } catch {
     return DEFAULT_PERSISTED;

@@ -15,6 +15,8 @@ export type ControlToWorker =
   | {
       type: 'init';
       port: MessagePort;
+      /** Optional second port forwarded to the capture worklet for the low-latency envelope worker. */
+      envPort?: MessagePort;
       modelUrl: string;
       manifestUrl: string;
       melUrl: string;

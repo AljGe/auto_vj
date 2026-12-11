@@ -69,4 +69,7 @@ test('the control preview yields to a live output, more when the output is short
   expect(previewBudget({ ...output, fps: 45 }, 1)).toEqual({ every: 3, scale: 0.5 });
   // At its ceiling and on target (a 30 fps cap) the output is healthy.
   expect(previewBudget({ ...output, fps: 30, scale: 0.8 }, 0.8, 30)).toEqual({ every: 2, scale: 0.75 });
+  // Integrated GPUs throttle the control preview further while output is connected.
+  expect(previewBudget(output, 1, 0, true)).toEqual({ every: 4, scale: 0.5 });
+  expect(previewBudget({ ...output, scale: 0.7 }, 1, 0, true)).toEqual({ every: 6, scale: 0.4 });
 });

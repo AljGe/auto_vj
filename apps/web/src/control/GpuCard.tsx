@@ -24,10 +24,12 @@ export function GpuCard({
   engine,
   settings,
   analysis,
+  outputGpuTier,
 }: {
   engine: ControlEngine;
   settings: AppSettings;
   analysis: AppState['analysis'];
+  outputGpuTier?: AppState['output']['gpuTier'];
 }) {
   const dedicated = settings.gpuMode === 'dedicated';
   return (
@@ -62,9 +64,21 @@ export function GpuCard({
           {analysis?.backend ? `${analysis.model} on ${analysis.backend}` : 'loading'}
         </span>
       </Row>
+      {outputGpuTier && outputGpuTier !== 'unknown' ? (
+        <Row label="Visuals GPU">
+          <span>
+            {outputGpuTier === 'dedicated'
+              ? 'dedicated (full quality)'
+              : `${outputGpuTier} (low-power crossfades)`}
+          </span>
+        </Row>
+      ) : null}
       {analysis?.note ? <p className="hint">{analysis.note}</p> : null}
-      {!dedicated && settings.beatModel !== 'zero' ? (
-        <p className="hint">Without dedicated GPU mode the larger models run on the CPU and may fall behind (watch Backlog).</p>
+      {!dedicated && settings.beatModel === 'large' ? (
+        <p className="hint">Without dedicated GPU mode the Large model runs on the CPU and may fall behind (watch Backlog).</p>
+      ) : null}
+      {!dedicated && settings.beatModel !== 'large' ? (
+        <p className="hint">Zero and Live run fastest on CPU (wasm); visuals auto-detect your GPU. Turn on Dedicated GPU mode for WebGPU or 1.5x/2x scale.</p>
       ) : null}
       {needsReload(settings, analysis) ? (
         <button type="button" className="chip" onClick={() => window.location.reload()}>

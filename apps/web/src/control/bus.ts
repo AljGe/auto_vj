@@ -1,5 +1,6 @@
 import type { CueMsg, EnvMsg, GridMsg, ModMsg, Palette } from '@autovj/core';
 import type { SceneSpec, VisualRestore } from '@autovj/visuals';
+import type { GpuTier } from '../output/gpuProfile';
 import type { StingCounts } from '../stings/timing';
 import type { StingDef } from '../stings/types';
 
@@ -71,6 +72,8 @@ export type ChannelMessage =
       refreshHz?: number;
       /** Every enabled scene has compiled; missing from older output pages. */
       warm?: boolean;
+      /** Auto-detected output GPU tier from the WebGL2 renderer string. */
+      gpuTier?: GpuTier;
     }
   /** The output window is closing. */
   | { t: 'bye' }

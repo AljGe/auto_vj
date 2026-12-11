@@ -142,8 +142,8 @@ function fitText(slot: HTMLElement, root: HTMLElement, parts: TextParts, spacing
   if (spacing !== null) root.style.letterSpacing = '';
   const cx = root.clientWidth / 2;
   const cy = root.clientHeight / 2;
+  const px = parseFloat(getComputedStyle(root).fontSize) || 1;
   return parts.words.map((word, i) => {
-    const px = parseFloat(getComputedStyle(word).fontSize) || 1;
     const w = Math.max(1, word.offsetWidth);
     const h = Math.max(1, word.offsetHeight);
     return {

@@ -24,11 +24,12 @@ export interface OutputHealth {
 /** Output below this share of its target frame rate is short of GPU time. */
 const SLOW_FPS_SHARE = 0.9;
 
-export function previewBudget(output: OutputHealth, ceiling: number, fpsCap = 0): PreviewBudget {
+export function previewBudget(output: OutputHealth, ceiling: number, fpsCap = 0, lowPower = false): PreviewBudget {
   if (!output.connected) return { every: 1, scale: 1 };
   const refresh = output.refreshHz !== null && output.refreshHz > 0 ? output.refreshHz : 60;
   const target = fpsCap > 0 ? Math.min(fpsCap, refresh) : refresh;
   const scaledDown = output.scale !== null && output.scale < ceiling - 0.01;
   const slow = output.fps > 0 && output.fps < target * SLOW_FPS_SHARE;
+  if (lowPower) return scaledDown || slow ? { every: 6, scale: 0.4 } : { every: 4, scale: 0.5 };
   return scaledDown || slow ? { every: 3, scale: 0.5 } : { every: 2, scale: 0.75 };
 }
