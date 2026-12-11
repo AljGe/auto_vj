@@ -56,7 +56,7 @@ function NewTextSting({ engine }: { engine: ControlEngine }) {
       <input
         value={text}
         maxLength={STING_LIMITS.textChars}
-        placeholder="Live Laugh Love"
+        placeholder="e.g. DROP IT"
         aria-label="Phrase for a new text sting"
         title="A newline or ' / ' breaks a line"
         onChange={(e) => setText(e.target.value)}
@@ -173,31 +173,55 @@ const StingRow = memo(function StingRow({
         <strong>{sting.name}</strong>
         <span className="chips">
           {sting.triggers.map((trigger) => (
-            <span key={trigger} className="chip small">
+            <span key={trigger} className="chip small static">
               {trigger}
             </span>
           ))}
-          <span className="chip small">{sting.preset}</span>
+          <span className="chip small static">{sting.preset}</span>
         </span>
         <label>
-          <input type="checkbox" checked={sting.enabled} onChange={(e) => set({ enabled: e.target.checked })} />
+          <input
+            type="checkbox"
+            checked={sting.enabled}
+            aria-label={`Enable ${sting.name}`}
+            onChange={(e) => set({ enabled: e.target.checked })}
+          />
           enabled
         </label>
-        <button type="button" title="Play now" onClick={() => engine.fireSting(sting.id, false)}>
+        <button
+          type="button"
+          title="Play now"
+          aria-label={`Test ${sting.name} now`}
+          onClick={() => engine.fireSting(sting.id, false)}
+        >
           Test
         </button>
-        <button type="button" title="Play on the next beat" onClick={() => engine.fireSting(sting.id, true)}>
+        <button
+          type="button"
+          className="primary"
+          title="Play on the next beat"
+          aria-label={`Fire ${sting.name} on the next beat`}
+          onClick={() => engine.fireSting(sting.id, true)}
+        >
           Fire
         </button>
         <button
           type="button"
           className={selected ? 'chip active' : 'chip'}
-          title="The S key fires the selected sting on the next beat"
+          aria-pressed={selected}
+          aria-label={`Select ${sting.name} for the S key`}
+          title="Select this sting for the S key; S fires it on the next beat"
           onClick={() => engine.selectSting(sting.id)}
         >
           S
         </button>
-        <button type="button" className="chip" aria-expanded={open} onClick={() => setOpen(!open)}>
+        <button
+          type="button"
+          className="chip"
+          aria-expanded={open}
+          aria-label={`Edit ${sting.name}`}
+          onClick={() => setOpen(!open)}
+        >
           {open ? 'close' : 'edit'}
         </button>
       </div>
@@ -311,7 +335,7 @@ const StingRow = memo(function StingRow({
               ))}
             </select>
           </Row>
-          <Row label="Every Nth">
+          <Row label="Play every Nth">
             <input
               type="number"
               min={1}
@@ -332,7 +356,12 @@ const StingRow = memo(function StingRow({
           />
           {!sting.builtin ? (
             <div className="buttons">
-              <button type="button" onClick={() => engine.deleteSting(sting.id)}>
+              <button
+                type="button"
+                onClick={() => {
+                  if (window.confirm(`Delete ${sting.name}?`)) engine.deleteSting(sting.id);
+                }}
+              >
                 Delete
               </button>
             </div>
@@ -439,8 +468,8 @@ export const StingsCard = memo(function StingsCard({
     <section className="card wide">
       <h2>Stings</h2>
       <p className="hint">
-        SVG marks that play over the show on section events, locked to the beat. Test plays now, Fire on the
-        next beat; S fires the selected one.
+        Marks that play over the show on section events, locked to the beat. Test plays now, Fire on the next
+        beat; S fires the selected one.
       </p>
       <StingPack
         engine={engine}

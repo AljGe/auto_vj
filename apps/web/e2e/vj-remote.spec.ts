@@ -78,7 +78,7 @@ test('Stage Mode host + output window controlled remotely by /vj phone app', asy
     // Enter real PIN -> connects and receives live telemetry.
     await vjPage.getByPlaceholder('PIN').fill('246810');
     await vjPage.getByRole('button', { name: 'Connect' }).click();
-    await expect(vjPage.getByRole('button', { name: /Next Scene/ })).toBeVisible({ timeout: 15_000 });
+    await expect(vjPage.locator('.vj-pads').getByRole('button', { name: /Next Scene/ })).toBeVisible({ timeout: 15_000 });
     await expect(vjPage.locator('.vj-bpm')).not.toHaveText('-- BPM', { timeout: 15_000 });
 
     // Toggle Projector QR overlay from VJ phone -> appears with SVG path on output window.
@@ -96,10 +96,10 @@ test('Stage Mode host + output window controlled remotely by /vj phone app', asy
     await expect(outputPage.locator('#qr-overlay')).not.toHaveClass(/visible/, { timeout: 10_000 });
 
     // Toggle blackout from VJ phone -> reflected in stage host & VJ UI.
-    await vjPage.getByRole('button', { name: /^Blackout/ }).click();
-    await expect(vjPage.getByRole('button', { name: /Blackout On/ })).toBeVisible({ timeout: 10_000 });
-    await vjPage.getByRole('button', { name: /Blackout On/ }).click();
-    await expect(vjPage.getByRole('button', { name: /^Blackout\b/ })).toBeVisible({ timeout: 10_000 });
+    await vjPage.locator('.vj-pads').getByRole('button', { name: /^Blackout/ }).click();
+    await expect(vjPage.locator('.vj-pads').getByRole('button', { name: /Blackout On/ })).toBeVisible({ timeout: 10_000 });
+    await vjPage.locator('.vj-pads').getByRole('button', { name: /Blackout On/ }).click();
+    await expect(vjPage.locator('.vj-pads').getByRole('button', { name: /^Blackout\b/ })).toBeVisible({ timeout: 10_000 });
 
     // Scenes tab: cut to a specific scene from VJ phone.
     await vjPage.getByRole('button', { name: 'Scenes', exact: true }).click();
@@ -144,7 +144,7 @@ test('Crowd /play app + VJ Crowd moderation tab flow end-to-end', async ({ brows
 
     const vjPage = await vjContext.newPage();
     await vjPage.goto(`${origin}/vj/?token=987654`);
-    await expect(vjPage.getByRole('button', { name: /Next Scene/ })).toBeVisible({ timeout: 15_000 });
+    await expect(vjPage.locator('.vj-pads').getByRole('button', { name: /Next Scene/ })).toBeVisible({ timeout: 15_000 });
 
     const guestPage = await guestContext.newPage();
     await guestPage.goto(`${origin}/play`);
@@ -232,7 +232,7 @@ test('VJ remote uses the host offset ranges', async ({ browser }) => {
 
     const vjPage = await phoneContext.newPage();
     await vjPage.goto(`${origin}/vj/?token=135790`);
-    await expect(vjPage.getByRole('button', { name: /Next Scene/ })).toBeVisible({ timeout: 15_000 });
+    await expect(vjPage.locator('.vj-pads').getByRole('button', { name: /Next Scene/ })).toBeVisible({ timeout: 15_000 });
     await vjPage.getByRole('button', { name: 'Setup', exact: true }).click();
     const slider = vjPage.locator('input[type=range]').first();
     await expect(slider).toHaveValue('300', { timeout: 10_000 });
@@ -250,6 +250,123 @@ test('VJ remote uses the host offset ranges', async ({ browser }) => {
   } finally {
     await phoneContext.close();
     await hostContext.close();
+    await bridge.close();
+  }
+});
+
+test('the offline remote offers Change PIN', async ({ browser }) => {
+  const bridge = await spawnBridge('112233');
+  const origin = `http://localhost:${bridge.port}`;
+  const hostContext = await browser.newContext({ permissions: ['microphone'] });
+  const phoneContext = await browser.newContext({ viewport: { width: 390, height: 844 } });
+  try {
+    const stagePage = await hostContext.newPage();
+    const outputPromise = hostContext.waitForEvent('page');
+    await stagePage.goto(`${origin}/stage?source=demo`);
+    const outputPage = await outputPromise;
+    await outputPage.waitForLoadState('domcontentloaded');
+    await expect(stagePage.locator('#s-ready')).toHaveText('ready', { timeout: 60_000 });
+
+    const vjPage = await phoneContext.newPage();
+    await vjPage.goto(`${origin}/vj/?token=112233`);
+    await expect(vjPage.locator('.vj-pads').getByRole('button', { name: /Next Scene/ })).toBeVisible({
+      timeout: 15_000,
+    });
+
+    // Losing the bridge must not strand the phone on dead controls.
+    await bridge.close();
+    const offline = vjPage.locator('.vj-offline');
+    await expect(offline).toBeVisible({ timeout: 15_000 });
+    await expect(offline).toContainText('Connection lost.');
+    await offline.getByRole('button', { name: 'Change PIN' }).click();
+    await expect(vjPage.getByPlaceholder('PIN')).toBeVisible({ timeout: 10_000 });
+  } finally {
+    await phoneContext.close();
+    await hostContext.close();
+    await bridge.close();
+  }
+});
+
+test('a rate-limited PIN probe says so instead of retrying', async ({ browser }) => {
+  const bridge = await spawnBridge('778899');
+  const origin = `http://localhost:${bridge.port}`;
+  const phoneContext = await browser.newContext({ viewport: { width: 390, height: 844 } });
+  try {
+    const vjPage = await phoneContext.newPage();
+    await vjPage.route('**/api/vj/auth*', (route) => route.fulfill({ status: 429, body: '' }));
+    await vjPage.goto(`${origin}/vj`);
+    await vjPage.getByPlaceholder('PIN').fill('000000');
+    await vjPage.getByRole('button', { name: 'Connect' }).click();
+    await expect(vjPage.getByText('Too many attempts. Wait a minute, then try again.')).toBeVisible({
+      timeout: 15_000,
+    });
+  } finally {
+    await phoneContext.close();
+    await bridge.close();
+  }
+});
+
+test('the mobile transport strip survives a tab change and every control meets the touch minimum', async ({
+  browser,
+}) => {
+  const bridge = await spawnBridge('445566');
+  const origin = `http://localhost:${bridge.port}`;
+  const hostContext = await browser.newContext({ permissions: ['microphone'] });
+  const phoneContext = await browser.newContext({ viewport: { width: 390, height: 844 } });
+  try {
+    const stagePage = await hostContext.newPage();
+    const outputPromise = hostContext.waitForEvent('page');
+    await stagePage.goto(`${origin}/stage?source=demo`);
+    const outputPage = await outputPromise;
+    await outputPage.waitForLoadState('domcontentloaded');
+    await expect(stagePage.locator('#s-ready')).toHaveText('ready', { timeout: 60_000 });
+
+    const vjPage = await phoneContext.newPage();
+    await vjPage.goto(`${origin}/vj/?token=445566`);
+    await expect(vjPage.locator('.vj-pads').getByRole('button', { name: /Next Scene/ })).toBeVisible({
+      timeout: 15_000,
+    });
+
+    // The strip is the persistent shortcut: it stays put when the tab changes.
+    await vjPage.getByRole('button', { name: 'Scenes', exact: true }).click();
+    const strip = vjPage.locator('.vj-transport');
+    await expect(strip).toBeVisible();
+    const stripBlackout = strip.getByRole('button', { name: /Blackout/ });
+    await expect(stripBlackout).toHaveAttribute('aria-pressed', 'false');
+    await stripBlackout.click();
+    await expect(strip.getByRole('button', { name: 'Blackout On' })).toBeVisible({ timeout: 10_000 });
+    await strip.getByRole('button', { name: 'Blackout On' }).click();
+    await expect(strip.getByRole('button', { name: /^Blackout$/ })).toBeVisible({ timeout: 10_000 });
+
+    // Every rendered touch control clears the 44 px minimum.
+    for (const selector of ['.vj-chip', '.vj-btn', '.vj-mini', '.vj-transport-btn']) {
+      const heights = await vjPage
+        .locator(selector)
+        .evaluateAll((els) => els.map((el) => el.getBoundingClientRect().height).filter((h) => h > 0));
+      expect(heights.length, selector).toBeGreaterThan(0);
+      for (const height of heights) expect(height, selector).toBeGreaterThanOrEqual(44);
+    }
+  } finally {
+    await phoneContext.close();
+    await hostContext.close();
+    await bridge.close();
+  }
+});
+
+test('the crowd pad waits for the show instead of showing dead controls', async ({ browser }) => {
+  const bridge = await spawnBridge('998877');
+  const origin = `http://localhost:${bridge.port}`;
+  const guestContext = await browser.newContext({ viewport: { width: 390, height: 844 } });
+  try {
+    const guestPage = await guestContext.newPage();
+    // Hold the crowd socket closed so the pad stays in its pre-show state.
+    await guestPage.routeWebSocket(/\/ws\/crowd/, () => {});
+    await guestPage.goto(`${origin}/play`);
+    await expect(guestPage.getByText('Waiting for the show to start. Keep this page open.')).toBeVisible({
+      timeout: 15_000,
+    });
+  } finally {
+    await guestContext.close();
     await bridge.close();
   }
 });

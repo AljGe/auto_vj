@@ -26,6 +26,7 @@ export function VjApp({ client }: { client: VjClient }) {
           }}
         >
           <h1>AUTO-VJ REMOTE</h1>
+          <p className="vj-auth-hint">Enter the PIN shown on the host laptop.</p>
           <input
             className="vj-pin-input"
             type="text"
@@ -37,7 +38,11 @@ export function VjApp({ client }: { client: VjClient }) {
             autoFocus
           />
           {state.status === 'auth-error' ? (
-            <div className="vj-alert err">Invalid PIN. Check the bridge terminal.</div>
+            <div className="vj-alert err" role="alert">
+              {state.authError === 'rate-limited'
+                ? 'Too many attempts. Wait a minute, then try again.'
+                : 'Invalid PIN. Check the PIN on the host laptop.'}
+            </div>
           ) : null}
           <button type="submit" className="vj-btn primary">
             Connect
@@ -48,6 +53,7 @@ export function VjApp({ client }: { client: VjClient }) {
   }
 
   const host = state.host;
+  const blackout = host?.blackout ?? false;
   const tel = state.telemetry;
   const bpmText = tel?.bpm ? `${tel.bpm.toFixed(1)}` : '--';
   const stateText = tel?.state ?? '--';
@@ -75,12 +81,15 @@ export function VjApp({ client }: { client: VjClient }) {
 
   return (
     <div className="vj-shell">
-      <header className="vj-topbar">
+      <header className={state.status === 'connected' ? 'vj-topbar' : 'vj-topbar stale'}>
         <div className="vj-top-row">
           <span className="vj-bpm">{bpmText} BPM</span>
           <span className="vj-state">{stateText}</span>
           {tel?.world ? <span className="vj-world">{tel.world}</span> : null}
           <span className="vj-scene-name">{sceneName}</span>
+          <span className={`vj-conn ${state.status}`}>
+            {state.status === 'connected' ? 'live' : state.status === 'connecting' ? 'connecting' : 'offline'}
+          </span>
         </div>
         <div className="vj-sub-row">
           <span>{phraseText}</span>
@@ -91,16 +100,22 @@ export function VjApp({ client }: { client: VjClient }) {
       </header>
 
       {state.status === 'offline' || state.status === 'connecting' ? (
-        <div className="vj-alert">
+        <div className="vj-alert" role="status">
           {state.status === 'connecting' ? 'Connecting to bridge...' : 'Connection lost. Reconnecting...'}
         </div>
       ) : null}
 
       {hostDown ? (
-        <div className="vj-alert err">Host laptop is not connected. Open /stage on the laptop.</div>
+        <div className="vj-alert err" role="alert">
+          Host laptop is not connected. Open the stage window on the host.
+        </div>
       ) : null}
 
-      {host?.error ? <div className="vj-alert err">{host.error}</div> : null}
+      {host?.error ? (
+        <div className="vj-alert err" role="alert">
+          {host.error}
+        </div>
+      ) : null}
 
       {host && host.perfWarnings.length > 0 ? (
         <div className="vj-alert">{host.perfWarnings[0].text}</div>
@@ -109,9 +124,12 @@ export function VjApp({ client }: { client: VjClient }) {
       <main className="vj-body">
         {tab === 'crowd' ? (
           <CrowdTab client={client} crowd={state.crowd} />
-        ) : !host ? (
-          <div className="vj-item">
-            <span className="vj-item-meta">Waiting for host state...</span>
+        ) : !host || state.status !== 'connected' ? (
+          <div className="vj-item vj-offline">
+            <span className="vj-item-meta">{host ? 'Connection lost.' : 'Waiting for host state...'}</span>
+            <button type="button" className="vj-btn" onClick={() => client.logout()}>
+              Change PIN
+            </button>
           </div>
         ) : tab === 'live' ? (
           <LiveTab client={client} host={host} telemetry={tel} />
@@ -126,6 +144,34 @@ export function VjApp({ client }: { client: VjClient }) {
 
       {state.notice ? (
         <div className={state.notice.ok ? 'vj-notice' : 'vj-notice err'}>{state.notice.text}</div>
+      ) : null}
+
+      {host ? (
+        <div className="vj-transport" aria-label="Transport">
+          <button
+            type="button"
+            className="vj-transport-btn"
+            onClick={() => client.send({ action: 'command', cmd: 'nextScene' })}
+          >
+            Next Scene
+          </button>
+          <button
+            type="button"
+            className={blackout ? 'vj-transport-btn danger active' : 'vj-transport-btn danger'}
+            aria-pressed={blackout}
+            onClick={() => client.send({ action: 'command', cmd: blackout ? 'blackoutOff' : 'blackoutOn' })}
+          >
+            {blackout ? 'Blackout On' : 'Blackout'}
+          </button>
+          <button
+            type="button"
+            className={host.manualStrobe ? 'vj-transport-btn warn active' : 'vj-transport-btn warn'}
+            aria-pressed={host.manualStrobe}
+            onClick={() => client.send({ action: 'strobe', on: !host.manualStrobe, subdivision: 1 })}
+          >
+            {host.manualStrobe ? 'Strobe On' : 'Strobe'}
+          </button>
+        </div>
       ) : null}
 
       <nav className="vj-tabs" aria-label="VJ remote sections">

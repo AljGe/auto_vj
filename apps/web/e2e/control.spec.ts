@@ -107,7 +107,7 @@ test('a malformed cross-window message does not break the HUD', async ({ page, c
     .poll(() => page.evaluate(() => document.body.dataset.source), { timeout: 90_000, intervals: [500] })
     .toBe('demo');
   const popup = context.waitForEvent('page');
-  await page.getByRole('button', { name: 'Open output window' }).click();
+  await page.getByRole('button', { name: 'Open output window' }).first().click();
   const output = await popup;
   await output.waitForLoadState('domcontentloaded');
   await expect
@@ -164,4 +164,60 @@ test('dispose clears the queued-state timer', async ({ page }) => {
   );
   expect(same).toBe(true);
   expect(errors).toEqual([]);
+});
+
+test('button-group labels do not change the setting', async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.goto('/');
+
+  // A <label> wrapping buttons forwards its click to the first one; the groups
+  // are plain divs now, so clicking the caption must leave the choice alone.
+  const styleGroup = page.getByRole('group', { name: 'Style' });
+  const activeStyle = () => page.locator('button[data-style][aria-pressed="true"]').getAttribute('data-style');
+  const before = await activeStyle();
+  expect(before).not.toBeNull();
+  await styleGroup.locator('span').first().click();
+  expect(await activeStyle()).toBe(before);
+
+  const cutGroup = page.getByRole('group', { name: 'Cut rate' });
+  const oneX = cutGroup.getByRole('button', { name: '1x' });
+  await expect(oneX).toHaveAttribute('aria-pressed', 'true');
+  await cutGroup.locator('span').first().click();
+  await expect(oneX).toHaveAttribute('aria-pressed', 'true');
+});
+
+test('H keeps the transport and the way back on screen', async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.goto('/');
+  // The hotkey listener is attached in an effect; wait for the HUD to be live.
+  await expect.poll(() => page.evaluate(() => document.body.dataset.source)).not.toBeUndefined();
+  await page.keyboard.press('h');
+  await expect(page.locator('.panels')).toBeHidden();
+
+  const transport = await page.locator('.transport').boundingBox();
+  expect(transport).not.toBeNull();
+  expect(transport!.y).toBeGreaterThanOrEqual(0);
+  expect(transport!.y + transport!.height).toBeLessThanOrEqual(900);
+  const monitor = await page.locator('.monitor').boundingBox();
+  expect(monitor!.width).toBeLessThanOrEqual(480);
+
+  await page.getByRole('button', { name: 'Show panels (H)' }).click();
+  await expect(page.locator('.panels')).toBeVisible();
+});
+
+test('the audio file picker is keyboard focusable', async ({ page }) => {
+  await page.goto('/');
+  const input = page.locator('input[type="file"][accept="audio/*"]');
+  // The picker is disabled until the model is ready.
+  await expect(input).toBeEnabled({ timeout: 60_000 });
+  await input.focus();
+  await expect(input).toBeFocused();
+});
+
+test('the transport exposes blackout state', async ({ page }) => {
+  await page.goto('/');
+  const blackout = page.locator('.transport').getByRole('button', { name: /Blackout/ });
+  await expect(blackout).toHaveAttribute('aria-pressed', 'false');
+  await blackout.click();
+  await expect(blackout).toHaveAttribute('aria-pressed', 'true');
 });

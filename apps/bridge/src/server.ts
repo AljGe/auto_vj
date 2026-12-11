@@ -539,7 +539,6 @@ export async function startBridge(options: BridgeOptions = {}): Promise<Bridge> 
       if (authBlocked(ip)) return json(res, 429, { error: 'too many attempts' });
       const ok = tokenMatches(vjToken, url.searchParams.get('token'));
       if (ok) authFailures.delete(ip);
-      else noteAuthFailure(ip);
       return json(res, ok ? 200 : 401, { ok });
     }
     if (pathname === '/api/session' && req.method === 'GET') {

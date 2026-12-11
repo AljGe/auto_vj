@@ -3,7 +3,7 @@
 import { memo } from 'react';
 import { TRANSITIONS, styleName, type TransitionDef } from '@autovj/core';
 import type { ControlEngine } from './engine';
-import { Row, Toggle } from './widgets';
+import { Group, Toggle } from './widgets';
 
 const LENGTHS = [1, 2, 4, 8];
 
@@ -95,10 +95,20 @@ export const TransitionsCard = memo(function TransitionsCard({
           <span className="fx-label" title={hint || undefined}>
             {name}
             <span className="fx-all">
-              <button type="button" title={`Let the director use every ${name.toLowerCase()} transition`} onClick={() => engine.setTransitionsEnabled(list.map((t) => t.id), true)}>
+              <button
+                type="button"
+                aria-label={`Enable all ${name} transitions`}
+                title={`Let the director use every ${name.toLowerCase()} transition`}
+                onClick={() => engine.setTransitionsEnabled(list.map((t) => t.id), true)}
+              >
                 all
               </button>
-              <button type="button" title={`Keep the director from every ${name.toLowerCase()} transition`} onClick={() => engine.setTransitionsEnabled(list.map((t) => t.id), false)}>
+              <button
+                type="button"
+                aria-label={`Disable all ${name} transitions`}
+                title={`Keep the director from every ${name.toLowerCase()} transition`}
+                onClick={() => engine.setTransitionsEnabled(list.map((t) => t.id), false)}
+              >
                 none
               </button>
             </span>
@@ -111,20 +121,21 @@ export const TransitionsCard = memo(function TransitionsCard({
         </div>
       ))}
       <div className="show-grid">
-        <Row label="Fire length">
+        <Group label="Fire length">
           <span className="buttons">
             {LENGTHS.map((beats) => (
               <button
                 key={beats}
                 type="button"
                 className={manualFxBeats === beats ? 'chip active' : 'chip'}
+                aria-pressed={manualFxBeats === beats}
                 onClick={() => engine.applySettings({ manualFxBeats: beats })}
               >
                 {beats === 1 ? '1 beat' : beats < 4 ? `${beats} beats` : `${beats / 4} bar${beats > 4 ? 's' : ''}`}
               </button>
             ))}
           </span>
-        </Row>
+        </Group>
         <Toggle
           label="Beat transitions on phrase cuts"
           checked={phraseFx}

@@ -46,8 +46,9 @@ const SceneTile = memo(function SceneTile({
       <button
         type="button"
         className="thumb"
-        title={`Cut to ${scene.name} now`}
-        aria-label={`Cut to ${scene.name}`}
+        title={failed ? 'Shader failed; this scene renders black' : `Cut to ${scene.name} now`}
+        aria-label={`Cut to ${scene.name}${live ? ' (on air)' : ''}${failed ? ' (shader failed)' : ''}`}
+        disabled={failed}
         onClick={() => engine.cutToScene(scene.id)}
         onPointerEnter={() => engine.previews.setHover(scene.id)}
         onPointerLeave={() => engine.previews.endHover(scene.id)}
@@ -61,7 +62,7 @@ const SceneTile = memo(function SceneTile({
             shader failed
           </span>
         ) : null}
-        <span className="tile-tags">
+        <span className="tile-tags" title={scene.tags.join(', ')}>
           {scene.tags.map((tag) => (
             <span key={tag} className={`tag tag-${tag.toLowerCase()}`} title={tag}>
               {tag.slice(0, 3)}
@@ -70,10 +71,12 @@ const SceneTile = memo(function SceneTile({
         </span>
       </button>
       <div className="tile-foot">
-        <label className="tile-enable" title={scene.enabled ? 'The director may pick this scene' : 'The director skips this scene'}>
+        <label className="tile-enable">
           <input
             type="checkbox"
             checked={scene.enabled}
+            disabled={failed}
+            title={failed ? 'Shader failed; the director skips this scene' : scene.enabled ? 'The director may pick this scene' : 'The director skips this scene'}
             onChange={(e) => engine.setSceneEnabled(scene.id, e.target.checked)}
           />
           <strong>{scene.name}</strong>
@@ -99,12 +102,14 @@ export const ScenesCard = memo(function ScenesCard({
   scenes,
   liveScene,
   failedScenes,
+  previews,
   children,
 }: {
   engine: ControlEngine;
   scenes: SceneSpec[];
   liveScene: string | null;
   failedScenes: string[];
+  previews: boolean;
   children?: ReactNode;
 }) {
   const [filter, setFilter] = useState(ALL);
@@ -167,15 +172,17 @@ export const ScenesCard = memo(function ScenesCard({
       <div className="card-head">
         <h2>Scenes</h2>
         <span className="hint">
-          {enabled}/{scenes.length} enabled · hover to preview live · click to cut
+          {enabled}/{scenes.length} enabled · {previews ? 'hover to preview live · click to cut' : 'click to cut'}
         </span>
       </div>
       <div className="chips filter">
+        <span className="hint">Filter</span>
         {[ALL, ...styles].map((id) => (
           <button
             key={id}
             type="button"
-            className={filter === id ? 'chip active' : 'chip'}
+            className={filter === id ? 'chip filter-chip active' : 'chip filter-chip'}
+            aria-pressed={filter === id}
             onClick={() => setFilter(id)}
           >
             {id === ALL ? 'All' : styleName(id)}

@@ -99,6 +99,10 @@ export interface AppState {
     reachable: boolean | null;
     devices: Array<{ host: string; name: string; leds: number; version: string }>;
     scanning: boolean;
+    /** A LAN scan has finished at least once, so an empty list is meaningful. */
+    scanned: boolean;
+    /** A connect request is in flight. */
+    connecting: boolean;
     error: string | null;
   };
   /** `scale`: scene resolution the output window renders at (null before it reports). */
@@ -202,7 +206,16 @@ export const INITIAL_STATE: AppState = {
   syncPresets: [],
   syncClick: false,
   bridge: { url: 'ws://127.0.0.1:8787/ws', connected: false },
-  wled: { target: null, deviceBrightness: null, reachable: null, devices: [], scanning: false, error: null },
+  wled: {
+    target: null,
+    deviceBrightness: null,
+    reachable: null,
+    devices: [],
+    scanning: false,
+    scanned: false,
+    connecting: false,
+    error: null,
+  },
   output: { open: false, connected: false, fps: 0, webgl: true, scale: null, gpuTimed: false, refreshHz: null },
   inputLatency: null,
   midi: { enabled: false, inputs: [], outputs: [], inputId: null, outputId: null },

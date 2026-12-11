@@ -58,18 +58,28 @@ export function PlayApp({ client }: { client: CrowdClient }) {
         <span className="play-bpm">{data?.show.bpm ? `${Math.round(data.show.bpm)} BPM` : 'AUTO-VJ'}</span>
         {data?.show.state ? <span className="play-pill">{data.show.state}</span> : null}
         {world ? <span className="play-pill">{world}</span> : null}
-        <span className="play-room">{data ? `${data.crowdCount} in room` : 'connecting'}</span>
+        <span className="play-room">{data ? `${data.crowdCount} in room` : 'connecting...'}</span>
       </header>
 
-      {!snap.connected ? <div className="play-banner">Reconnecting to party server...</div> : null}
-      {data?.banned ? <div className="play-banner">Your device was muted by the VJ.</div> : null}
+      {!snap.connected ? (
+        <div className="play-banner" role="status">
+          Reconnecting to party server...
+        </div>
+      ) : null}
+      {data?.banned ? (
+        <div className="play-banner" role="alert">
+          Your device was muted by the VJ.
+        </div>
+      ) : null}
       {data && (!data.settings.enabled || data.settings.muted) ? (
-        <div className="play-banner">Crowd interaction is paused by the VJ.</div>
+        <div className="play-banner" role="alert">
+          Crowd interaction is paused by the VJ.
+        </div>
       ) : null}
 
       <main className="play-body">
         {!data ? (
-          <p className="play-meta">Waiting for show state...</p>
+          <p className="play-meta">Waiting for the show to start. Keep this page open.</p>
         ) : tab === 'stings' ? (
           <section className="play-section">
             <h2>{world ? `${world} side stings` : 'Sting soundboard'}</h2>
@@ -239,7 +249,11 @@ export function PlayApp({ client }: { client: CrowdClient }) {
         )}
       </main>
 
-      {snap.notice ? <div className={snap.notice.ok ? 'play-notice' : 'play-notice err'}>{snap.notice.text}</div> : null}
+      {snap.notice ? (
+        <div className={snap.notice.ok ? 'play-notice' : 'play-notice err'} role={snap.notice.ok ? 'status' : 'alert'}>
+          {snap.notice.text}
+        </div>
+      ) : null}
 
       <nav className="play-tabs" aria-label="Party sections">
         {(

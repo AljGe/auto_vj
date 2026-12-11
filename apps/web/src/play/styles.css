@@ -188,15 +188,15 @@ input {
 }
 
 .play-btn {
-  min-height: 40px;
+  min-height: 44px;
   padding: 8px 14px;
   font-size: 13px;
   font-weight: 600;
 }
 
 .play-mini {
-  min-height: 34px;
-  padding: 5px 10px;
+  min-height: 44px;
+  padding: 8px 12px;
   font-size: 12px;
 }
 
@@ -267,8 +267,8 @@ input {
 }
 
 .play-swatch {
-  width: 30px;
-  height: 30px;
+  width: 44px;
+  height: 44px;
   border-radius: 999px;
   border: 2px solid transparent;
   cursor: pointer;
@@ -320,7 +320,7 @@ input {
 }
 
 .play-chip {
-  min-height: 40px;
+  min-height: 44px;
   padding: 8px 12px;
   border-radius: 8px;
   border: 1px solid var(--line);
@@ -374,4 +374,26 @@ input {
 .play-tab.active {
   color: var(--accent);
   border-top-color: var(--accent);
+}
+
+.play-chip:disabled,
+.play-swatch:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+.play-btn:active,
+.play-mini:active,
+.play-chip:active,
+.play-tab:active,
+.play-swatch:active {
+  transform: scale(0.97);
+}
+
+button:focus-visible,
+input:focus-visible,
+select:focus-visible,
+textarea:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
 }

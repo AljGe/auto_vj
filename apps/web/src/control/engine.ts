@@ -477,7 +477,6 @@ export class ControlEngine {
 
   /** Back to the scene's own slider defaults. */
   resetSceneParams(id: string): void {
-    if (!this.sceneParams[id]) return;
     const { [id]: _dropped, ...rest } = this.sceneParams;
     this.sceneParams = rest;
     this.refreshScenes();
@@ -812,6 +811,7 @@ export class ControlEngine {
     const current = this.store.get().failedScenes;
     if (failed.length === current.length && failed.every((id, i) => id === current[i])) return;
     this.store.set({ failedScenes: failed });
+    this.refreshScenes();
   }
 
   toggleHud(): void {
@@ -985,20 +985,28 @@ export class ControlEngine {
   }
 
   async scanWled(): Promise<void> {
-    this.store.set({ wled: { ...this.store.get().wled, scanning: true, error: null } });
+    this.store.set({ wled: { ...this.store.get().wled, scanning: true, scanned: false, error: null } });
     try {
       const data = (await this.wledRequest('/api/wled/discover')) as {
         devices?: Array<{ host: string; name: string; leds: number; version: string }>;
       };
-      this.store.set({ wled: { ...this.store.get().wled, devices: data.devices ?? [], scanning: false } });
+      this.store.set({
+        wled: { ...this.store.get().wled, devices: data.devices ?? [], scanning: false, scanned: true },
+      });
     } catch (err) {
       this.store.set({
-        wled: { ...this.store.get().wled, scanning: false, error: err instanceof Error ? err.message : String(err) },
+        wled: {
+          ...this.store.get().wled,
+          scanning: false,
+          scanned: true,
+          error: err instanceof Error ? err.message : String(err),
+        },
       });
     }
   }
 
   async connectWled(host: string): Promise<void> {
+    this.store.set({ wled: { ...this.store.get().wled, connecting: true, error: null } });
     try {
       const data = (await this.wledRequest('/api/wled', {
         method: 'POST',
@@ -1014,17 +1022,26 @@ export class ControlEngine {
           target: data.target ?? null,
           reachable: data.detected ?? null,
           error: null,
+          connecting: false,
         },
       });
     } catch (err) {
-      this.store.set({ wled: { ...this.store.get().wled, error: err instanceof Error ? err.message : String(err) } });
+      this.store.set({
+        wled: {
+          ...this.store.get().wled,
+          error: err instanceof Error ? err.message : String(err),
+          connecting: false,
+        },
+      });
     }
   }
 
   async disconnectWled(): Promise<void> {
     try {
       await this.wledRequest('/api/wled', { method: 'DELETE' });
-      this.store.set({ wled: { ...this.store.get().wled, target: null, reachable: null, error: null } });
+      this.store.set({
+        wled: { ...this.store.get().wled, target: null, reachable: null, error: null, connecting: false },
+      });
     } catch (err) {
       this.store.set({ wled: { ...this.store.get().wled, error: err instanceof Error ? err.message : String(err) } });
     }
@@ -1515,7 +1532,13 @@ export class ControlEngine {
     const state = this.store.get();
     const all = [...BUILT_IN_SCENES, ...state.customScenes];
     const scenes: SceneSpec[] = all.map((scene) =>
-      withSavedParams({ ...scene, enabled: state.sceneEnabled[scene.id] ?? scene.enabled }, this.sceneParams[scene.id]),
+      withSavedParams(
+        {
+          ...scene,
+          enabled: !state.failedScenes.includes(scene.id) && (state.sceneEnabled[scene.id] ?? scene.enabled),
+        },
+        this.sceneParams[scene.id],
+      ),
     );
     this.store.set({ scenes });
     this.preview.onScenes(scenes);

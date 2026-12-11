@@ -78,3 +78,19 @@ test('previews off stops the live preview and hover, and come back on', async ({
   await tile.locator('.thumb').hover();
   await expect.poll(async () => (await signature(canvas)) !== frozen, { timeout: 15_000 }).toBe(true);
 });
+
+test('a shader that does not compile is refused', async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.goto('/');
+  const tiles = page.locator('.tile');
+  const before = await tiles.count();
+
+  await page.getByRole('button', { name: 'Import shader' }).click();
+  await page.getByLabel('Shader source').fill('void mainImage(out vec4 c, in vec2 p) { c = ; }');
+  await page.getByRole('button', { name: 'Compile check' }).click();
+  await expect(page.getByText(/Compile error/)).toBeVisible();
+
+  await page.getByRole('button', { name: 'Add scene' }).click();
+  await expect(page.getByText(/Compile error/)).toBeVisible();
+  expect(await tiles.count()).toBe(before);
+});

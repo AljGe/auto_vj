@@ -372,8 +372,10 @@ export function StingsTab({ client, host }: { client: VjClient; host: VjStateSna
                       type="button"
                       className="vj-btn danger"
                       onClick={() => {
-                        client.send({ action: 'deleteSting', id: s.id });
-                        setEditing(null);
+                        if (window.confirm(`Delete ${s.name}?`)) {
+                          client.send({ action: 'deleteSting', id: s.id });
+                          setEditing(null);
+                        }
                       }}
                     >
                       Delete sting

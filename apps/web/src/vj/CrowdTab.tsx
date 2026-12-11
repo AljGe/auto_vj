@@ -121,7 +121,9 @@ export function CrowdTab({ client, crowd }: { client: VjClient; crowd: CrowdVjSt
                   <button
                     type="button"
                     className="vj-btn danger"
-                    onClick={() => client.sendCrowd({ action: 'ban', guestId: item.guestId })}
+                    onClick={() => {
+                      if (window.confirm('Ban this guest?')) client.sendCrowd({ action: 'ban', guestId: item.guestId });
+                    }}
                   >
                     Ban
                   </button>
@@ -167,7 +169,9 @@ export function CrowdTab({ client, crowd }: { client: VjClient; crowd: CrowdVjSt
                     <button
                       type="button"
                       className="vj-mini danger"
-                      onClick={() => client.sendCrowd({ action: 'ban', guestId: d.guestId })}
+                      onClick={() => {
+                        if (window.confirm('Ban this guest?')) client.sendCrowd({ action: 'ban', guestId: d.guestId });
+                      }}
                     >
                       Ban
                     </button>
@@ -207,7 +211,9 @@ export function CrowdTab({ client, crowd }: { client: VjClient; crowd: CrowdVjSt
                     <button
                       type="button"
                       className="vj-mini danger"
-                      onClick={() => client.sendCrowd({ action: 'ban', guestId: item.guestId })}
+                      onClick={() => {
+                        if (window.confirm('Ban this guest?')) client.sendCrowd({ action: 'ban', guestId: item.guestId });
+                      }}
                     >
                       Ban
                     </button>
@@ -267,7 +273,10 @@ export function CrowdTab({ client, crowd }: { client: VjClient; crowd: CrowdVjSt
         <button
           type="button"
           className="vj-btn danger"
-          onClick={() => client.sendCrowd({ action: 'resetSession' })}
+          onClick={() => {
+            if (window.confirm('Reset the party session? Doodles, shoutouts, votes and bans are cleared.'))
+              client.sendCrowd({ action: 'resetSession' });
+          }}
         >
           Reset party session (doodles, shoutouts, votes, bans)
         </button>

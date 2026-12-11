@@ -35,7 +35,7 @@ test('3D Gaussian Splat scenes load, render non-black frames and animate in 6-Do
   await page.getByRole('button', { name: /Auto director/ }).click();
 
   const popup = context.waitForEvent('page');
-  await page.getByRole('button', { name: 'Open output window' }).click();
+  await page.getByRole('button', { name: 'Open output window' }).first().click();
   const output = await popup;
   output.on('console', (m) => {
     if (m.type() === 'error') errors.push(`output: ${m.text()}`);

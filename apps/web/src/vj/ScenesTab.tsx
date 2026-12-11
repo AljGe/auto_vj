@@ -196,7 +196,10 @@ export function ScenesTab({
                         <button
                           type="button"
                           className="vj-mini danger"
-                          onClick={() => client.send({ action: 'removeCustomScene', id: scene.id })}
+                          onClick={() => {
+                            if (window.confirm(`Delete ${scene.name}?`))
+                              client.send({ action: 'removeCustomScene', id: scene.id });
+                          }}
                         >
                           Del
                         </button>

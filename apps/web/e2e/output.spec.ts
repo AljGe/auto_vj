@@ -8,7 +8,7 @@ test('output window renders non-black, moving frames', async ({ page, context })
     .toBe('demo');
 
   const popup = context.waitForEvent('page');
-  await page.getByRole('button', { name: 'Open output window' }).click();
+  await page.getByRole('button', { name: 'Open output window' }).first().click();
   const output = await popup;
   await output.waitForLoadState('domcontentloaded');
 
@@ -47,7 +47,7 @@ test('the scene renders at the chosen or adapted scale, the output at its tier\'
     .poll(() => page.evaluate(() => document.body.dataset.source), { timeout: 90_000, intervals: [500] })
     .toBe('demo');
   const popup = context.waitForEvent('page');
-  await page.getByRole('button', { name: 'Open output window' }).click();
+  await page.getByRole('button', { name: 'Open output window' }).first().click();
   const output = await popup;
   await output.waitForLoadState('domcontentloaded');
   const sceneScale = page.getByTestId('scene-scale');
@@ -93,7 +93,7 @@ test('a bfcache pagehide leaves the output renderer alive', async ({ page, conte
     .poll(() => page.evaluate(() => document.body.dataset.source), { timeout: 90_000, intervals: [500] })
     .toBe('demo');
   const popup = context.waitForEvent('page');
-  await page.getByRole('button', { name: 'Open output window' }).click();
+  await page.getByRole('button', { name: 'Open output window' }).first().click();
   const output = await popup;
   const errors: string[] = [];
   output.on('pageerror', (err) => errors.push(err.message));

@@ -50,7 +50,7 @@ export function NextUp({
 }) {
   const [now, setNow] = useState(() => performance.now() / 1000);
   useEffect(() => {
-    const id = window.setInterval(() => setNow(performance.now() / 1000), 50);
+    const id = window.setInterval(() => setNow(performance.now() / 1000), 100);
     return () => window.clearInterval(id);
   }, []);
 
@@ -62,7 +62,15 @@ export function NextUp({
       <div className="nextup drop" data-testid="nextup" data-kind="drop">
         <span>drop in</span> <strong data-testid="nextup-beats">{drop}</strong>
         <span>{drop === 1 ? 'beat' : 'beats'}</span>
-        {dropConf > 0 && <span data-testid="nextup-conf">{Math.round(dropConf * 100)}%</span>}
+        {dropConf > 0 && (
+          <span
+            data-testid="nextup-conf"
+            title="Forecast confidence"
+            aria-label={`Drop forecast confidence ${Math.round(dropConf * 100)} percent`}
+          >
+            {Math.round(dropConf * 100)}%
+          </span>
+        )}
       </div>
     );
   }
@@ -79,7 +87,9 @@ export function NextUp({
       <strong data-testid="nextup-bars">
         {phrase.bars} {phrase.bars === 1 ? 'bar' : 'bars'}
       </strong>
-      <span data-testid="nextup-beats">{phrase.beats} beats</span>
+      <span data-testid="nextup-beats">
+        {phrase.beats} {phrase.beats === 1 ? 'beat' : 'beats'}
+      </span>
       <div className="bar">
         <i style={{ width: `${(phrase.progress * 100).toFixed(1)}%` }} />
       </div>

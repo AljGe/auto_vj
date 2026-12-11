@@ -92,6 +92,7 @@ export function SyncCard({ engine, state }: { engine: ControlEngine; state: AppS
           type="button"
           className={guided ? 'chip active' : 'chip'}
           data-testid="sync-guided-toggle"
+          aria-expanded={guided}
           onClick={() => (guided ? closeGuided() : openGuided())}
         >
           {guided ? 'Close guided sync' : 'Guided sync'}
@@ -106,6 +107,8 @@ export function SyncCard({ engine, state }: { engine: ControlEngine; state: AppS
                 key={s.id}
                 type="button"
                 role="tab"
+                id={`sync-tab-${s.id}`}
+                aria-controls={`sync-pane-${s.id}`}
                 aria-selected={step === s.id}
                 className={step === s.id ? 'chip active' : 'chip'}
                 onClick={() => setStep(s.id)}
@@ -116,7 +119,13 @@ export function SyncCard({ engine, state }: { engine: ControlEngine; state: AppS
           </div>
 
           {step === 'preflight' && (
-            <div className="sync-pane" data-testid="sync-step-preflight">
+            <div
+              className="sync-pane"
+              id="sync-pane-preflight"
+              role="tabpanel"
+              aria-labelledby="sync-tab-preflight"
+              data-testid="sync-step-preflight"
+            >
               <Row label="Output window">
                 <span>
                   {output.connected
@@ -155,7 +164,7 @@ export function SyncCard({ engine, state }: { engine: ControlEngine; state: AppS
                     Turn off previews
                   </button>
                 )}
-                <button type="button" className="chip active" onClick={() => setStep('projector')}>
+                <button type="button" className="primary" onClick={() => setStep('projector')}>
                   Next: Projector
                 </button>
               </div>
@@ -167,18 +176,27 @@ export function SyncCard({ engine, state }: { engine: ControlEngine; state: AppS
           )}
 
           {step === 'projector' && (
-            <div className="sync-pane" data-testid="sync-step-projector">
+            <div
+              className="sync-pane"
+              id="sync-pane-projector"
+              role="tabpanel"
+              aria-labelledby="sync-tab-projector"
+              data-testid="sync-step-projector"
+            >
               <div className="buttons">
                 <button
                   type="button"
                   className={mode === 'click' ? 'chip active' : 'chip'}
+                  aria-pressed={mode === 'click'}
+                  title="Select, then press Start click"
                   onClick={enterClickMode}
                 >
-                  Soundcheck click (120 BPM)
+                  Click mode (120 BPM)
                 </button>
                 <button
                   type="button"
                   className={mode === 'live' ? 'chip active' : 'chip'}
+                  aria-pressed={mode === 'live'}
                   onClick={enterLiveMode}
                 >
                   Live music
@@ -187,7 +205,8 @@ export function SyncCard({ engine, state }: { engine: ControlEngine; state: AppS
                   <button
                     type="button"
                     data-testid="sync-click-toggle"
-                    className={syncClick ? 'chip active' : 'chip'}
+                    className={syncClick ? 'chip active' : 'primary'}
+                    aria-pressed={syncClick}
                     onClick={() => (syncClick ? engine.stopSyncClick() : void engine.startSyncClick(wledConnected))}
                   >
                     {syncClick ? 'Stop click' : 'Start click'}
@@ -203,55 +222,81 @@ export function SyncCard({ engine, state }: { engine: ControlEngine; state: AppS
                 </button>
               </div>
 
-              <div className="row">
+              <div className="row" role="group" aria-label="Flash feels late">
                 <span>Flash feels late</span>
                 <span className="buttons">
-                  <button type="button" className="chip" onClick={() => nudgeVisual('late', 20)}>
+                  <button
+                    type="button"
+                    className="chip"
+                    onClick={() => nudgeVisual('late', 20)}
+                  >
                     -20 ms
                   </button>
-                  <button type="button" className="chip" onClick={() => nudgeVisual('late', 5)}>
+                  <button
+                    type="button"
+                    className="chip"
+                    onClick={() => nudgeVisual('late', 5)}
+                  >
                     -5 ms
                   </button>
-                  <button type="button" className="chip" onClick={() => nudgeVisual('late', 1)}>
+                  <button
+                    type="button"
+                    className="chip"
+                    onClick={() => nudgeVisual('late', 1)}
+                  >
                     -1 ms
                   </button>
                 </span>
               </div>
-              <div className="row">
+              <div className="row" role="group" aria-label="Flash feels early">
                 <span>Flash feels early</span>
                 <span className="buttons">
-                  <button type="button" className="chip" onClick={() => nudgeVisual('early', 1)}>
+                  <button
+                    type="button"
+                    className="chip"
+                    onClick={() => nudgeVisual('early', 1)}
+                  >
                     +1 ms
                   </button>
-                  <button type="button" className="chip" onClick={() => nudgeVisual('early', 5)}>
+                  <button
+                    type="button"
+                    className="chip"
+                    onClick={() => nudgeVisual('early', 5)}
+                  >
                     +5 ms
                   </button>
-                  <button type="button" className="chip" onClick={() => nudgeVisual('early', 20)}>
+                  <button
+                    type="button"
+                    className="chip"
+                    onClick={() => nudgeVisual('early', 20)}
+                  >
                     +20 ms
                   </button>
                 </span>
               </div>
 
-              {leadWarn && <p className="hint sync-warn">{leadWarn}</p>}
-
               <div className="buttons">
                 <button type="button" onClick={() => setStep('preflight')}>
                   Back
                 </button>
-                <button type="button" className="chip active" onClick={() => setStep('wled')}>
+                <button type="button" className="primary" onClick={() => setStep('wled')}>
                   {wledConnected ? 'Next: WLED' : 'Step 3: WLED'}
                 </button>
-                {!wledConnected && (
-                  <button type="button" onClick={closeGuided}>
-                    Done
-                  </button>
-                )}
+                <button type="button" onClick={closeGuided}>
+                  Done
+                </button>
               </div>
             </div>
           )}
 
           {step === 'wled' && (
-            <div className="sync-pane" data-testid="sync-step-wled">
+            <div
+              className="sync-pane"
+              id="sync-pane-wled"
+              role="tabpanel"
+              aria-labelledby="sync-tab-wled"
+              data-testid="sync-step-wled"
+            >
               {wledConnected ? (
                 <>
                   <div className="buttons">
@@ -273,30 +318,54 @@ export function SyncCard({ engine, state }: { engine: ControlEngine; state: AppS
                     </button>
                   </div>
 
-                  <div className="row">
+                  <div className="row" role="group" aria-label="WLED after projector">
                     <span>WLED after projector</span>
                     <span className="buttons">
-                      <button type="button" className="chip" onClick={() => nudgeWled('late', 20)}>
+                      <button
+                        type="button"
+                        className="chip"
+                        onClick={() => nudgeWled('late', 20)}
+                      >
                         -20 ms
                       </button>
-                      <button type="button" className="chip" onClick={() => nudgeWled('late', 5)}>
+                      <button
+                        type="button"
+                        className="chip"
+                        onClick={() => nudgeWled('late', 5)}
+                      >
                         -5 ms
                       </button>
-                      <button type="button" className="chip" onClick={() => nudgeWled('late', 1)}>
+                      <button
+                        type="button"
+                        className="chip"
+                        onClick={() => nudgeWled('late', 1)}
+                      >
                         -1 ms
                       </button>
                     </span>
                   </div>
-                  <div className="row">
+                  <div className="row" role="group" aria-label="WLED before projector">
                     <span>WLED before projector</span>
                     <span className="buttons">
-                      <button type="button" className="chip" onClick={() => nudgeWled('early', 1)}>
+                      <button
+                        type="button"
+                        className="chip"
+                        onClick={() => nudgeWled('early', 1)}
+                      >
                         +1 ms
                       </button>
-                      <button type="button" className="chip" onClick={() => nudgeWled('early', 5)}>
+                      <button
+                        type="button"
+                        className="chip"
+                        onClick={() => nudgeWled('early', 5)}
+                      >
                         +5 ms
                       </button>
-                      <button type="button" className="chip" onClick={() => nudgeWled('early', 20)}>
+                      <button
+                        type="button"
+                        className="chip"
+                        onClick={() => nudgeWled('early', 20)}
+                      >
                         +20 ms
                       </button>
                     </span>
@@ -313,30 +382,31 @@ export function SyncCard({ engine, state }: { engine: ControlEngine; state: AppS
                 <button type="button" onClick={() => setStep('projector')}>
                   Back
                 </button>
-                <button type="button" className="chip active" onClick={closeGuided}>
+                <button type="button" className="primary" onClick={closeGuided}>
                   Done
                 </button>
               </div>
             </div>
           )}
-
-          <div className="sync-preset-save">
-            <input
-              type="text"
-              value={presetName}
-              placeholder="Preset name (e.g. Club)"
-              maxLength={48}
-              onChange={(e) => setPresetName(e.target.value)}
-              onKeyDown={(e) => {
-                if (e.key === 'Enter') savePreset();
-              }}
-            />
-            <button type="button" disabled={presetName.trim() === ''} onClick={savePreset}>
-              Save preset
-            </button>
-          </div>
         </div>
       ) : null}
+
+      <div className="sync-preset-save">
+        <input
+          type="text"
+          value={presetName}
+          placeholder="Preset name (e.g. Club)"
+          maxLength={48}
+          aria-label="Preset name"
+          onChange={(e) => setPresetName(e.target.value)}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter') savePreset();
+          }}
+        />
+        <button type="button" disabled={presetName.trim() === ''} onClick={savePreset}>
+          Save preset
+        </button>
+      </div>
 
       {syncPresets.length > 0 && (
         <div className="sync-presets" data-testid="sync-presets">
@@ -357,7 +427,9 @@ export function SyncCard({ engine, state }: { engine: ControlEngine; state: AppS
                   type="button"
                   className="sync-preset-del"
                   aria-label={`Remove ${preset.name}`}
-                  onClick={() => engine.deleteSyncPreset(preset.id)}
+                  onClick={() => {
+                    if (window.confirm(`Remove preset ${preset.name}?`)) engine.deleteSyncPreset(preset.id);
+                  }}
                 >
                   ×
                 </button>
@@ -376,6 +448,7 @@ export function SyncCard({ engine, state }: { engine: ControlEngine; state: AppS
         onChange={(v) => engine.applySettings({ visualOffsetMs: v })}
         format={(v) => `${v} ms`}
       />
+      {leadWarn && <p className="hint sync-warn">{leadWarn}</p>}
       <Slider
         label="WLED offset"
         min={WLED_OFFSET_MIN}
@@ -398,19 +471,22 @@ export function SyncCard({ engine, state }: { engine: ControlEngine; state: AppS
         Positive delays the bar; negative advances it. Independent of the visual offset. The WLED card's Device
         brightness is the master; this dimmer scales the show on top of it.
       </p>
-      <LatencyRows state={state} />
-      <Row label="Beat source">
-        <span>{syncClick ? 'Soundcheck click (120 BPM)' : 'Audio analysis'}</span>
-      </Row>
-      <Row label="Step p95">
-        <span data-testid="step">{stat ? stat.stepMsP95.toFixed(1) : '--'} ms</span>
-      </Row>
-      <Row label="Lead p50">
-        <span>{stat ? stat.leadMsP50.toFixed(1) : '--'} ms</span>
-      </Row>
-      <Row label="Backlog">
-        <span>{stat ? stat.backlog : 0}</span>
-      </Row>
+      <details className="sync-latency">
+        <summary>Latency and timing</summary>
+        <LatencyRows state={state} />
+        <Row label="Beat source">
+          <span>{syncClick ? 'Soundcheck click (120 BPM)' : 'Audio analysis'}</span>
+        </Row>
+        <Row label="Step p95">
+          <span data-testid="step">{stat ? stat.stepMsP95.toFixed(1) : '--'} ms</span>
+        </Row>
+        <Row label="Lead p50">
+          <span>{stat ? stat.leadMsP50.toFixed(1) : '--'} ms</span>
+        </Row>
+        <Row label="Backlog">
+          <span>{stat ? stat.backlog : 0}</span>
+        </Row>
+      </details>
       <Toggle
         label="Beat border flash"
         checked={settings.calibrationFlash}

@@ -9,21 +9,37 @@ export function Row({ label, children }: { label: string; children: ReactNode })
   );
 }
 
+export function Group({ label, children }: { label: string; children: ReactNode }) {
+  return (
+    <div className="row" role="group" aria-label={label}>
+      <span aria-hidden="true">{label}</span>
+      {children}
+    </div>
+  );
+}
+
 export function Toggle({
   label,
   checked,
   onChange,
   title,
+  disabled = false,
 }: {
   label: string;
   checked: boolean;
   onChange: (value: boolean) => void;
   title?: string;
+  disabled?: boolean;
 }) {
   return (
-    <label className="row toggle" title={title}>
+    <label className={`row toggle${disabled ? ' disabled' : ''}`} title={title}>
       <span>{label}</span>
-      <input type="checkbox" checked={checked} onChange={(e) => onChange(e.target.checked)} />
+      <input
+        type="checkbox"
+        checked={checked}
+        disabled={disabled}
+        onChange={(e) => onChange(e.target.checked)}
+      />
     </label>
   );
 }

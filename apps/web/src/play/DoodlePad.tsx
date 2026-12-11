@@ -124,6 +124,7 @@ export function DoodlePad({
               className={color === i ? 'play-swatch active' : 'play-swatch'}
               style={{ background: hex }}
               aria-label={`Color ${i + 1}`}
+              disabled={disabled}
               onClick={() => setColor(i)}
             />
           ))}
@@ -134,6 +135,7 @@ export function DoodlePad({
               key={w.label}
               type="button"
               className={width === w.value ? 'play-mini active' : 'play-mini'}
+              disabled={disabled}
               onClick={() => setWidth(w.value)}
             >
               {w.label}

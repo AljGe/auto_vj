@@ -19,8 +19,12 @@ export function WledCard({ engine, state }: { engine: ControlEngine; state: AppS
         />
       </Row>
       <div className="buttons">
-        <button type="button" onClick={() => void engine.connectWled(host)} disabled={host.trim() === ''}>
-          Connect
+        <button
+          type="button"
+          onClick={() => void engine.connectWled(host)}
+          disabled={host.trim() === '' || state.wled.connecting}
+        >
+          {state.wled.connecting ? 'Connecting...' : 'Connect'}
         </button>
         <button type="button" onClick={() => void engine.disconnectWled()} disabled={!target}>
           Disconnect
@@ -29,6 +33,9 @@ export function WledCard({ engine, state }: { engine: ControlEngine; state: AppS
           {state.wled.scanning ? 'Scanning...' : 'Scan LAN'}
         </button>
       </div>
+      {state.wled.scanned && state.wled.devices.length === 0 && !state.wled.scanning ? (
+        <p className="hint">No WLED devices found.</p>
+      ) : null}
       <p className="hint">
         {target
           ? `${target.host} · ${target.leds} LEDs${state.wled.reachable === false ? ' · unreachable' : ''}`
@@ -37,7 +44,7 @@ export function WledCard({ engine, state }: { engine: ControlEngine; state: AppS
       {state.wled.reachable === false && (
         <p className="hint">Unreachable; the bridge is rescanning the LAN.</p>
       )}
-      {target && (
+      {target && state.wled.reachable !== false ? (
         <Slider
           label="Device brightness"
           min={0}
@@ -47,7 +54,10 @@ export function WledCard({ engine, state }: { engine: ControlEngine; state: AppS
           onChange={(v) => engine.setWledBrightness(v)}
           format={(v) => `${Math.round(v * 100)}%`}
         />
-      )}
+      ) : null}
+      {target && state.wled.reachable === false ? (
+        <p className="hint">Brightness unknown while the bar is unreachable.</p>
+      ) : null}
       {state.wled.devices.length > 0 && (
         <ul className="wled-devices">
           {state.wled.devices.map((device) => (
@@ -55,7 +65,11 @@ export function WledCard({ engine, state }: { engine: ControlEngine; state: AppS
               <button
                 type="button"
                 className={device.host === target?.host ? 'active' : undefined}
-                onClick={() => void engine.connectWled(device.host)}
+                aria-current={device.host === target?.host ? 'true' : undefined}
+                onClick={() => {
+                  setHost(device.host);
+                  void engine.connectWled(device.host);
+                }}
               >
                 {device.name} · {device.host} · {device.leds} LEDs
               </button>
@@ -63,7 +77,7 @@ export function WledCard({ engine, state }: { engine: ControlEngine; state: AppS
           ))}
         </ul>
       )}
-      {state.wled.error && <p className="hint">{state.wled.error}</p>}
+      {state.wled.error && <p className="error">{state.wled.error}</p>}
     </section>
   );
 }

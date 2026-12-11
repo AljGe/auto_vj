@@ -1,7 +1,7 @@
 import { expect, test } from '@playwright/test';
 
 test('the HUD counts down to the next phrase and to a predicted drop', async ({ page }) => {
-  test.setTimeout(120_000);
+  test.setTimeout(180_000);
   await page.goto('/?demo=1');
   await expect
     .poll(() => page.evaluate(() => document.body.dataset.source), { timeout: 90_000, intervals: [500] })
@@ -16,6 +16,14 @@ test('the HUD counts down to the next phrase and to a predicted drop', async ({ 
   // it counts down: within three bars the figure has fallen (or wrapped to a new phrase)
   await expect.poll(bars, { timeout: 8_000, intervals: [250] }).not.toBe(first);
   await page.screenshot({ path: 'e2e-artifacts/nextup-1-phrase.png' });
+
+  // The phrase countdown uses the singular at one beat left.
+  await expect
+    .poll(async () => (await page.getByTestId('nextup-beats').innerText()).trim(), {
+      timeout: 45_000,
+      intervals: [50],
+    })
+    .toBe('1 beat');
 
   // The director's forecast reaches 50 % a few bars into the demo's build (bar 24
   // drop): the countdown starts several bars ahead, with the confidence beside it,

@@ -734,16 +734,48 @@ describe('WLED host validation', () => {
 });
 
 describe('VJ PIN rate limit', () => {
+  /** Status of a rejected `/ws/vj` upgrade; only the upgrade counts a failure. */
+  const upgradeStatus = (port: number, token: string): Promise<number> => {
+    const { promise, resolve, reject } = Promise.withResolvers<number>();
+    const ws = new WebSocket(`ws://127.0.0.1:${port}/ws/vj?token=${token}`);
+    ws.on('unexpected-response', (_req, res) => {
+      res.resume();
+      resolve(res.statusCode ?? 0);
+    });
+    ws.on('open', () => {
+      ws.close();
+      reject(new Error('the upgrade should have been rejected'));
+    });
+    ws.on('error', () => {
+      /* the unexpected-response path resolves first */
+    });
+    return promise;
+  };
+
   it('locks out a peer after ten wrong PINs', async () => {
     const bridge = await startBridge({ port: 0, staticDir: null, vjToken: '123456' });
     const base = `http://127.0.0.1:${bridge.port}`;
     try {
-      for (let i = 0; i < 10; i++) {
+      for (let i = 0; i < 10; i++) expect(await upgradeStatus(bridge.port, '000000')).toBe(401);
+      expect(await upgradeStatus(bridge.port, '000000')).toBe(429);
+      // The lockout outranks a correct PIN until the window expires.
+      expect(await upgradeStatus(bridge.port, '123456')).toBe(429);
+      // The client's probe reports the lockout but never counts or extends it.
+      expect((await fetch(`${base}/api/vj/auth?token=123456`)).status).toBe(429);
+    } finally {
+      await bridge.close();
+    }
+  }, 10_000);
+
+  it('does not count the auth probe as a failed attempt', async () => {
+    const bridge = await startBridge({ port: 0, staticDir: null, vjToken: '123456' });
+    const base = `http://127.0.0.1:${bridge.port}`;
+    try {
+      for (let i = 0; i < 20; i++) {
         expect((await fetch(`${base}/api/vj/auth?token=000000`)).status).toBe(401);
       }
-      expect((await fetch(`${base}/api/vj/auth?token=000000`)).status).toBe(429);
-      // The lockout outranks a correct PIN until the window expires.
-      expect((await fetch(`${base}/api/vj/auth?token=123456`)).status).toBe(429);
+      // Twenty probes leave the peer unblocked: only the WebSocket upgrade counts.
+      expect(await upgradeStatus(bridge.port, '000000')).toBe(401);
     } finally {
       await bridge.close();
     }

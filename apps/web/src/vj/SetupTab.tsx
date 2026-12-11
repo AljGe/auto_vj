@@ -29,6 +29,8 @@ export function SetupTab({
     client.send({ action: 'applySettings', patch: { visualOffsetMs: next } });
   };
 
+  const reloadHost = () => client.send({ action: 'reloadHost' });
+
   return (
     <>
       <section className="vj-section">
@@ -96,9 +98,6 @@ export function SetupTab({
         <div className="vj-inline">
           <button type="button" className="vj-btn primary" onClick={() => client.send({ action: 'openOutput' })}>
             {host.output.connected ? 'Focus output' : 'Open output'}
-          </button>
-          <button type="button" className="vj-btn" onClick={() => client.send({ action: 'reloadHost' })}>
-            Reload host
           </button>
         </div>
 
@@ -479,6 +478,19 @@ export function SetupTab({
         ) : null}
         <button type="button" className="vj-btn danger" onClick={() => client.logout()}>
           Disconnect &amp; clear PIN
+        </button>
+      </section>
+
+      <section className="vj-section vj-danger">
+        <h2>Danger</h2>
+        <button
+          type="button"
+          className="vj-btn"
+          onClick={() => {
+            if (window.confirm('Reload the host page? The show will restart.')) void reloadHost();
+          }}
+        >
+          Reload host
         </button>
       </section>
     </>

@@ -7,7 +7,7 @@ test('firing a transition from the HUD plays it in the output window', async ({ 
   await expect.poll(() => page.evaluate(() => document.body.dataset.source), { timeout: 90_000, intervals: [500] }).toBe('demo');
 
   const popup = context.waitForEvent('page');
-  await page.getByRole('button', { name: 'Open output window' }).click();
+  await page.getByRole('button', { name: 'Open output window' }).first().click();
   const output = await popup;
   await expect.poll(() => page.evaluate(() => document.body.dataset.output), { timeout: 30_000, intervals: [250] }).toBe('connected');
   await page.getByRole('button', { name: /Auto director/ }).click();

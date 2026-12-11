@@ -14,9 +14,17 @@ import { ScenesCard } from './ScenesCard';
 import { SyncCard } from './SyncCard';
 import { TransitionsCard } from './TransitionsCard';
 import { WledCard } from './WledCard';
-import { Row, Slider, Toggle } from './widgets';
+import { Group, Row, Slider, Toggle } from './widgets';
 
 const KEY_NAMES = ['C', 'C#', 'D', 'D#', 'E', 'F', 'F#', 'G', 'G#', 'A', 'A#', 'B'];
+
+const SOURCE_LABELS: Record<string, string> = {
+  mic: 'Microphone',
+  system: 'System audio',
+  file: 'Audio file',
+  demo: 'Demo',
+  none: 'None',
+};
 
 function feelLabel(feel: FeelMsg | undefined): string {
   if (!feel) return '--';
@@ -60,6 +68,11 @@ function ImportShader({ engine }: { engine: ControlEngine }) {
   };
 
   const add = () => {
+    const error = compileCheck(source);
+    if (error) {
+      setMessage(`Compile error:\n${error}`);
+      return;
+    }
     const scene: SceneSpec = {
       id: `custom-${Date.now().toString(36)}`,
       name: name.trim() || 'Custom scene',
@@ -100,7 +113,13 @@ function ImportShader({ engine }: { engine: ControlEngine }) {
           </label>
         ))}
       </div>
-      <textarea value={source} onChange={(e) => setSource(e.target.value)} spellCheck={false} rows={10} />
+      <textarea
+        value={source}
+        onChange={(e) => setSource(e.target.value)}
+        spellCheck={false}
+        rows={10}
+        aria-label="Shader source"
+      />
       {message ? <pre className="hint">{message}</pre> : null}
       <div className="buttons">
         <button type="button" onClick={check}>
@@ -160,6 +179,10 @@ export function App({ engine }: { engine: ControlEngine }) {
         case 'b':
         case 'B':
           engine.command(engine.store.get().blackout ? 'blackoutOff' : 'blackoutOn');
+          break;
+        case 'x':
+        case 'X':
+          engine.stopSource();
           break;
         case ' ':
           event.preventDefault();
@@ -245,19 +268,38 @@ export function App({ engine }: { engine: ControlEngine }) {
           </span>
           <button
             type="button"
-            className={`pill ${state.output.connected ? 'on' : ''}`}
+            className={`pill ${state.output.connected ? 'on' : 'warn'}`}
+            aria-label="Open output window"
+            aria-keyshortcuts="O"
             title="O: open or focus the output window"
             onClick={() => engine.openOutput()}
           >
             output {outputStatus}
           </button>
         </div>
+        {state.error ? (
+          <p className="error" role="alert">
+            {state.error}
+          </p>
+        ) : null}
+        {state.perfWarnings.map((w) => (
+          <p key={w.id} className="error" role="alert" data-testid={`perf-${w.id}`}>
+            {w.text}
+          </p>
+        ))}
+        {state.hudHidden ? (
+          <button type="button" className="button" onClick={() => engine.toggleHud()}>
+            Show panels (H)
+          </button>
+        ) : null}
         <div className={blackout ? 'preview-wrap blackout' : 'preview-wrap'}>
           <canvas
             ref={previewRef}
             className={settings.previews ? 'preview' : 'preview off'}
             width={480}
             height={270}
+            role="img"
+            aria-label="Live preview"
           />
           {settings.previews ? null : (
             <div className="preview-off" data-testid="preview-off">
@@ -266,7 +308,7 @@ export function App({ engine }: { engine: ControlEngine }) {
           )}
           <div ref={overlayRef} className="preview-stings" data-testid="preview-stings" />
           <div className="preview-label">
-            <span className="dot" /> {liveScene ? liveScene.name : '--'}
+            <span className={`dot ${state.output.connected ? '' : 'off'}`} /> {liveScene ? liveScene.name : '--'}
             {activeStyle ? <em>{styleName(activeStyle)}</em> : null}
             {activeWorld ? <em data-testid="world-now">{activeWorld} side</em> : null}
           </div>
@@ -275,9 +317,7 @@ export function App({ engine }: { engine: ControlEngine }) {
           <div className="metric">
             <span>tempo</span>
             <strong data-testid="bpm">{state.grid ? state.grid.bpm.toFixed(1) : '--'}</strong>
-            <small>
-              {state.grid ? `${state.grid.meter}/4` : '--'} {state.grid?.locked ? 'locked' : 'free'}
-            </small>
+            <small>{state.grid ? `${state.grid.meter}/4 ${state.grid.locked ? 'locked' : 'free'}` : '--'}</small>
           </div>
           <div className="metric">
             <span>state</span>
@@ -294,30 +334,35 @@ export function App({ engine }: { engine: ControlEngine }) {
             </div>
           </div>
           <div className="feel wide">
-            <span>mood</span>
-            <div className="bar" title="valence">
+            <span>valence</span>
+            <div
+              className="bar"
+              role="img"
+              aria-label={`Valence ${Math.round((state.mod?.feel?.valence ?? 0.5) * 100)} percent`}
+            >
               <i style={{ width: `${Math.round((state.mod?.feel?.valence ?? 0.5) * 100)}%` }} />
-            </div>
-            <div className="bar" title="arousal">
-              <i style={{ width: `${Math.round((state.mod?.feel?.arousal ?? 0.5) * 100)}%` }} />
             </div>
             <small>{feelLabel(state.mod?.feel)}</small>
           </div>
-        </div>
-        <div className="chips states">
-          {DIRECTOR_STATES.map((s) => (
-            <span key={s} className={activeState === s ? 'chip small active' : 'chip small'} data-state={s}>
-              {s}
-            </span>
-          ))}
+          <div className="feel wide">
+            <span>arousal</span>
+            <div
+              className="bar"
+              role="img"
+              aria-label={`Arousal ${Math.round((state.mod?.feel?.arousal ?? 0.5) * 100)} percent`}
+            >
+              <i style={{ width: `${Math.round((state.mod?.feel?.arousal ?? 0.5) * 100)}%` }} />
+            </div>
+          </div>
         </div>
         <div className="transport">
-          <button type="button" title="N" onClick={() => engine.command('nextScene')}>
-            Next scene <kbd>N</kbd>
+          <button type="button" title="N" aria-keyshortcuts="N" onClick={() => engine.command('nextScene')}>
+            Next scene <kbd aria-hidden="true">N</kbd>
           </button>
           <button
             type="button"
             disabled={!canStepStyle}
+            aria-keyshortcuts="Y"
             title={
               canStepStyle
                 ? 'Y: move on to the next style set (Duality: within the side on screen; Auto)'
@@ -329,23 +374,35 @@ export function App({ engine }: { engine: ControlEngine }) {
             }
             onClick={() => engine.command('nextStyle')}
           >
-            Next style <kbd>Y</kbd>
-          </button>
-          <button
-            type="button"
-            className={blackout ? 'danger active' : ''}
-            onClick={() => engine.command(blackout ? 'blackoutOff' : 'blackoutOn')}
-          >
-            Blackout <kbd>B</kbd>
+            Next style <kbd aria-hidden="true">Y</kbd>
           </button>
           <button
             type="button"
             className={settings.autoDirector ? 'active' : ''}
             aria-pressed={settings.autoDirector}
+            aria-keyshortcuts="Space"
             title="Space: let the director cut on its own"
             onClick={() => engine.applySettings({ autoDirector: !settings.autoDirector })}
           >
-            Auto director <kbd>␣</kbd>
+            Auto director <kbd aria-hidden="true">␣</kbd>
+          </button>
+          <button
+            type="button"
+            className={blackout ? 'danger active' : 'danger'}
+            aria-pressed={blackout}
+            aria-keyshortcuts="B"
+            onClick={() => engine.command(blackout ? 'blackoutOff' : 'blackoutOn')}
+          >
+            Blackout <kbd aria-hidden="true">B</kbd>
+          </button>
+          <button
+            type="button"
+            className="danger wide"
+            disabled={state.source === 'none' && !state.sourceBusy}
+            aria-keyshortcuts="X"
+            onClick={() => engine.stopSource()}
+          >
+            Stop <kbd aria-hidden="true">X</kbd>
           </button>
         </div>
         <Slider
@@ -359,13 +416,6 @@ export function App({ engine }: { engine: ControlEngine }) {
       </aside>
 
       <main className="panels">
-        {state.error ? <p className="error">{state.error}</p> : null}
-        {state.perfWarnings.map((w) => (
-          <p key={w.id} className="error" data-testid={`perf-${w.id}`}>
-            {w.text}
-          </p>
-        ))}
-
         {state.source === 'none' ? (
           <section
             className={dragging ? 'card start dragging' : 'card start'}
@@ -431,6 +481,8 @@ export function App({ engine }: { engine: ControlEngine }) {
               <button type="button" disabled={sourcesDisabled} onClick={() => engine.startDemo()}>
                 Demo
               </button>
+            </div>
+            <div className="buttons secondary">
               <button type="button" onClick={() => engine.openOutput()}>
                 Open output window
               </button>
@@ -449,7 +501,7 @@ export function App({ engine }: { engine: ControlEngine }) {
           </section>
         ) : null}
 
-        <section className="card show-card">
+        <section className="card">
           <div className="card-head">
             <h2>Show</h2>
             <span className="hint" data-testid="style-now">
@@ -459,13 +511,14 @@ export function App({ engine }: { engine: ControlEngine }) {
           </div>
           <div className="show-grid">
             <div>
-              <Row label="Style">
+              <Group label="Style">
                 <span className="buttons styles">
                   {[STYLE_DUALITY, STYLE_AUTO, STYLE_ALL, ...styleIds].map((id) => (
                     <button
                       key={id}
                       type="button"
                       data-style={id}
+                      aria-pressed={knownChoice === id}
                       className={[
                         'chip',
                         knownChoice === id ? 'active' : '',
@@ -478,15 +531,16 @@ export function App({ engine }: { engine: ControlEngine }) {
                     </button>
                   ))}
                 </span>
-              </Row>
+              </Group>
             </div>
             <div>
-              <Row label="Cut rate">
+              <Group label="Cut rate">
                 <span className="buttons">
                   {[0.5, 1, 2].map((rate) => (
                     <button
                       key={rate}
                       type="button"
+                      aria-pressed={settings.cutRate === rate}
                       className={settings.cutRate === rate ? 'chip active' : 'chip'}
                       onClick={() => engine.applySettings({ cutRate: rate as 0.5 | 1 | 2 })}
                     >
@@ -494,7 +548,7 @@ export function App({ engine }: { engine: ControlEngine }) {
                     </button>
                   ))}
                 </span>
-              </Row>
+              </Group>
               <Toggle
                 label="Flash safety"
                 checked={settings.flashSafety}
@@ -506,6 +560,18 @@ export function App({ engine }: { engine: ControlEngine }) {
           </div>
         </section>
 
+        <ScenesCard
+          engine={engine}
+          scenes={state.scenes}
+          liveScene={state.liveScene}
+          failedScenes={state.failedScenes}
+          previews={settings.previews}
+        >
+          {importShader}
+        </ScenesCard>
+
+        <StingsCard engine={engine} stings={state.stings} selected={state.selectedSting} />
+
         <TransitionsCard
           engine={engine}
           transitionsOff={settings.transitionsOff}
@@ -514,29 +580,20 @@ export function App({ engine }: { engine: ControlEngine }) {
           liveFx={state.liveFx}
         />
 
-        <ScenesCard engine={engine} scenes={state.scenes} liveScene={state.liveScene} failedScenes={state.failedScenes}>
-          {importShader}
-        </ScenesCard>
-
         <div className="grid">
           <section className="card">
             <h2>Source</h2>
             <Row label="Source">
-              <span data-testid="source">{state.source === 'none' ? 'none' : state.source}</span>
+              <span data-testid="source">{SOURCE_LABELS[state.source] ?? state.source}</span>
             </Row>
             {state.source === 'file' ? <Row label="File">{state.fileName ?? ''}</Row> : null}
-            <div className="buttons">
-              <button type="button" onClick={() => engine.stopSource()} disabled={state.source === 'none' && !state.sourceBusy}>
-                Stop
-              </button>
-              {state.source === 'file' ? (
-                <Toggle
-                  label="Monitor audio"
-                  checked={state.monitorAudio}
-                  onChange={(v) => engine.setMonitor(v)}
-                />
-              ) : null}
-            </div>
+            {state.source === 'file' ? (
+              <Toggle
+                label="Monitor audio"
+                checked={state.monitorAudio}
+                onChange={(v) => engine.setMonitor(v)}
+              />
+            ) : null}
           </section>
 
           <section className="card">
@@ -551,7 +608,7 @@ export function App({ engine }: { engine: ControlEngine }) {
             </div>
             <Row label="Output fps">
               <span data-testid="output-fps">
-                {state.output.fps.toFixed(0)}
+                {state.output.connected ? state.output.fps.toFixed(0) : '--'}
                 {state.output.connected && state.output.refreshHz !== null ? ` / ${state.output.refreshHz} Hz display` : ''}
               </span>
             </Row>
@@ -577,12 +634,13 @@ export function App({ engine }: { engine: ControlEngine }) {
               checked={settings.renderAuto}
               onChange={(v) => engine.applySettings({ renderAuto: v })}
             />
-            <Row label={settings.renderAuto ? 'Max render scale' : 'Render scale'}>
+            <Group label={settings.renderAuto ? 'Max render scale' : 'Render scale'}>
               <span className="buttons">
                 {[0.5, 0.75, 1, ...(settings.gpuMode === 'dedicated' ? [1.5, 2] : [])].map((scale) => (
                   <button
                     key={scale}
                     type="button"
+                    aria-pressed={settings.renderScale === scale}
                     className={settings.renderScale === scale ? 'chip active' : 'chip'}
                     onClick={() => engine.applySettings({ renderScale: scale })}
                   >
@@ -590,14 +648,15 @@ export function App({ engine }: { engine: ControlEngine }) {
                   </button>
                 ))}
               </span>
-            </Row>
-            <Row label="Frame-rate cap">
+            </Group>
+            <Group label="Frame-rate cap">
               <span className="buttons">
                 {FPS_CAPS.map((cap) => (
                   <button
                     key={cap}
                     type="button"
                     aria-label={cap === 0 ? 'No frame-rate cap' : `Cap at ${cap} fps`}
+                    aria-pressed={settings.fpsCap === cap}
                     className={settings.fpsCap === cap ? 'chip active' : 'chip'}
                     onClick={() => engine.applySettings({ fpsCap: cap })}
                   >
@@ -605,7 +664,7 @@ export function App({ engine }: { engine: ControlEngine }) {
                   </button>
                 ))}
               </span>
-            </Row>
+            </Group>
             <p className="hint">
               A cap saves GPU and battery and leaves each frame more time, so scenes stay sharper. 30 or 60 divide a
               60 Hz screen evenly; 24 on 60 Hz alternates two and three refreshes.
@@ -615,17 +674,14 @@ export function App({ engine }: { engine: ControlEngine }) {
 
           <SyncCard engine={engine} state={state} />
 
-          <StingsCard engine={engine} stings={state.stings} selected={state.selectedSting} />
-
           <GpuCard engine={engine} settings={settings} analysis={state.analysis} outputGpuTier={state.output.gpuTier} />
 
           <section className="card">
             <h2>MIDI</h2>
             <div className="buttons">
-              <button type="button" onClick={() => void engine.enableMidi()}>
-                Enable MIDI
+              <button type="button" disabled={state.midi.enabled} onClick={() => void engine.enableMidi()}>
+                {state.midi.enabled ? 'MIDI enabled' : 'Enable MIDI'}
               </button>
-              <span className="hint">{state.midi.enabled ? 'enabled' : 'not enabled'}</span>
             </div>
             <Row label="Input">
               <select
@@ -658,11 +714,13 @@ export function App({ engine }: { engine: ControlEngine }) {
             <Toggle
               label="Send MIDI clock"
               checked={settings.midiClockOut}
+              disabled={!state.midi.enabled}
               onChange={(v) => engine.applySettings({ midiClockOut: v })}
             />
             <Toggle
               label="Downbeat note"
               checked={settings.downbeatNote}
+              disabled={!state.midi.enabled}
               onChange={(v) => engine.applySettings({ downbeatNote: v })}
             />
           </section>
@@ -696,8 +754,9 @@ export function App({ engine }: { engine: ControlEngine }) {
               under restricted licences; the shipped weights are MIT.
             </p>
             <p className="hint">
-              Hotkeys: N next scene, Y next style, B blackout, S fire the selected sting, Space auto
-              director, arrows offset/intensity, O output, F fullscreen, H hide the panels.
+              Hotkeys: N next scene, Y next style, B blackout, X stop source, S fire the selected sting,
+              Space auto director, Left/Right visual offset (Shift fine), Up/Down intensity, O output,
+              F fullscreen, H hide panels.
             </p>
           </section>
         </div>

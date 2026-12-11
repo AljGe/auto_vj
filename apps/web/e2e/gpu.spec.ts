@@ -32,5 +32,7 @@ test('a model that was never exported falls back to the default and says so', as
   await page.goto('/');
   const running = page.getByTestId('analysis-backend');
   await expect(running).toHaveText(/^beat_this_live_zero on (webgpu|wasm)$/, { timeout: 30_000 });
-  await expect(page.getByTestId('gpu-card')).toContainText('model:export');
+  await expect(page.getByTestId('gpu-card')).toContainText(
+    'The requested model is not available; using the default model',
+  );
 });

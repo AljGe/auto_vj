@@ -18,6 +18,7 @@ export type VjConnectionStatus = 'locked' | 'connecting' | 'connected' | 'auth-e
 
 export interface VjClientState {
   status: VjConnectionStatus;
+  authError: 'invalid' | 'rate-limited' | null;
   pin: string;
   session: VjSessionInfo | null;
   host: VjStateSnapshot | null;
@@ -59,6 +60,7 @@ export class VjClient {
     }
     this.state = {
       status: pin ? 'connecting' : 'locked',
+      authError: null,
       pin,
       session: null,
       host: null,
@@ -102,14 +104,23 @@ export class VjClient {
     this.savePin(trimmed);
     this.closeSocket();
     this.disposed = false;
-    this.emit({ pin: trimmed, status: 'connecting', notice: null });
+    this.emit({ pin: trimmed, status: 'connecting', authError: null, notice: null });
     this.openSocket(trimmed);
   }
 
   logout(): void {
     this.closeSocket();
     this.savePin('');
-    this.emit({ status: 'locked', pin: '', session: null, host: null, telemetry: null, crowd: null, notice: null });
+    this.emit({
+      status: 'locked',
+      authError: null,
+      pin: '',
+      session: null,
+      host: null,
+      telemetry: null,
+      crowd: null,
+      notice: null,
+    });
   }
 
   dispose(): void {
@@ -215,7 +226,11 @@ export class VjClient {
     try {
       const res = await fetch(`/api/vj/auth?token=${encodeURIComponent(pin)}`);
       if (res.status === 401) {
-        this.emit({ status: 'auth-error' });
+        this.emit({ status: 'auth-error', authError: 'invalid' });
+        return;
+      }
+      if (res.status === 429) {
+        this.emit({ status: 'auth-error', authError: 'rate-limited' });
         return;
       }
     } catch {

@@ -184,7 +184,7 @@ async function fetchModel(msg: Init): Promise<{ manifest: ModelManifest; model: 
     return await load(msg.manifestUrl, msg.modelUrl);
   } catch (err) {
     if (!msg.fallbackManifestUrl || !msg.fallbackModelUrl) throw err;
-    const note = `${msg.modelUrl} is not available (run pnpm model:export for it); using the default model`;
+    const note = 'The requested model is not available; using the default model';
     return { ...(await load(msg.fallbackManifestUrl, msg.fallbackModelUrl)), note };
   }
 }

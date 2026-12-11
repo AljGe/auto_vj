@@ -21,13 +21,13 @@ test('guided sync steps through check, projector nudges, click, WLED, and persis
   await page.getByRole('button', { name: '-20 ms' }).click();
   await page.getByRole('button', { name: '-20 ms' }).click();
   await expect(page.getByTestId('sync-visual-value')).toHaveText('-60 ms');
-  // Below -50 ms shows the honest Game Mode / envelope lead warning.
-  await expect(page.getByTestId('sync-step-projector')).toContainText('Game Mode');
+  // Below -50 ms shows the honest Game Mode / envelope lead warning, beside the slider.
+  await expect(card).toContainText('Game Mode');
 
   // Start and stop the 120 BPM soundcheck click; border flash enables during click and restores on stop.
   await page.getByTestId('sync-click-toggle').click();
   await expect(page.getByTestId('sync-click-toggle')).toHaveText('Stop click');
-  await expect(card).toContainText('Soundcheck click (120 BPM)');
+  await expect(card).toContainText('Click mode (120 BPM)');
   await card.screenshot({ path: 'e2e-artifacts/sync-step2-projector.png' });
   await page.getByTestId('sync-click-toggle').click();
   await expect(page.getByTestId('sync-click-toggle')).toHaveText('Start click');
@@ -51,4 +51,23 @@ test('guided sync steps through check, projector nudges, click, WLED, and persis
   await page.reload();
   const reloadedCard = page.getByTestId('sync-card');
   await expect(reloadedCard.getByTestId('sync-presets')).toContainText('Club Projector (-60/0)');
+});
+
+test('presets save without the wizard and the latency block stays collapsed', async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.goto('/');
+  const card = page.getByTestId('sync-card');
+  await card.scrollIntoViewIfNeeded();
+
+  // Saving a venue preset no longer requires opening Guided sync.
+  await expect(card.getByPlaceholder(/Preset name/)).toBeVisible();
+  await expect(card.getByRole('button', { name: 'Save preset' })).toBeVisible();
+
+  const latency = card.locator('details.sync-latency');
+  await expect(latency).toBeVisible();
+  expect(await latency.evaluate((d) => (d as HTMLDetailsElement).open)).toBe(false);
+
+  // A large negative offset warns beside the slider, not only inside the wizard.
+  await card.getByLabel('Visual offset').fill('-100');
+  await expect(card.getByText(/Game Mode/)).toBeVisible();
 });
