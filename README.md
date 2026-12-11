@@ -18,14 +18,32 @@ pnpm dev          # http://localhost:5173
 ```
 
 Pick a source in the start card, click **Open output window**, and drag that window to
-the projector (click it for fullscreen). The demo source needs no audio device. If the
-browser blocks the pop-up, allow pop-ups for the page and press the button again; a
-closed output window is noticed and can simply be reopened.
+the projector (click it for fullscreen). The demo source needs no audio device. The
+output window opens without an opener, so the browser runs it in its own process: work
+in the control window (the HUD, previews, thumbnail compiles) cannot stall its frames.
+If no output window connects within a few seconds (a blocked pop-up), the HUD says so:
+allow pop-ups for the page and press the button again. A closed output window is
+noticed and can simply be reopened; pressing the button while one is connected brings
+it to the front.
+
+**Input** in the start card picks what Microphone captures (the browser's default
+otherwise); the choice is saved. The best source is a line feed from the mixer or DJ
+controller through an audio interface: no room sound, no feedback, and a fixed latency
+far below the path from speakers to a microphone. Take it from a second output (booth or
+the other master) rather than putting the interface between the controller and the sound
+system, so the show's sound does not depend on the laptop. Set the interface to 48 kHz.
+Both channels of a stereo input are captured and mixed to mono. A saved input that is not
+connected is reported as an error instead of falling back to another microphone. After
+switching from a room microphone to a line feed, run the Sync wizard again: the analysis
+now hears the music before the speakers play it.
 
 Sources can be switched at any time; each switch stops the previous one (the microphone
-is released, the analysis idles while nothing is connected). A file is analysed at
-22.05 kHz but monitored at full quality through a second, device-rate audio context
-started for the same output instant, so what you hear is in step with what is analysed.
+is released, the analysis idles while nothing is connected). The analysis audio context
+runs at the device rate and its capture worklet downsamples to the model's 22.05 kHz
+itself: a 22.05 kHz context would make the browser resample the microphone, which costs
+about 10 ms of latency and as much jitter. A file is monitored through a second,
+device-rate audio context started for the same output instant, so what you hear is in
+step with what is analysed.
 
 The director moves between six states:
 
@@ -62,11 +80,15 @@ every beat (`packages/core/src/clock/meterFilter.ts`), restricted to 3/4 and 4/4
 
 ## Dedicated GPU mode
 
-The GPU card in the HUD switches the beat model to WebGPU on the high-performance
-adapter, with its streaming caches kept on the GPU (only the two logits are read back
-per frame), offers supersampled render scales (1.5, 2), and lets the output keep
+The GPU card in the HUD offers supersampled render scales (1.5, 2), lets the output keep
 full-size photos in a 768 MiB image cache (otherwise photos are capped at 2048 px in
-256 MiB). It also picks the checkpoint:
+256 MiB) and runs the Large model on WebGPU, with its streaming caches kept on the GPU
+(only the two logits are read back per frame). Zero and Live always run on the CPU
+(wasm): on WebGPU they are bound by kernel dispatch, and on native Windows they fell
+behind even on an RTX 3080 (21.9 ms a step against a 20 ms budget, beats 200 ms late;
+wasm takes 6-8 ms). The output window picks its quality from the GPU it runs on
+(dedicated, integrated or software; shown in the card), with or without this mode. The
+card also picks the checkpoint:
 
 | Model | Notes |
 |---|---|
@@ -74,8 +96,11 @@ full-size photos in a 768 MiB image cache (otherwise photos are capped at 2048 p
 | Live | 128-wide, 10 s context, predicts one frame ahead |
 | Large | 512-wide, 10 s context; best downbeats on the fixtures, borderline on the CPU (~18 ms of a 20 ms frame) |
 
-Render scale sets the resolution of the scenes and bloom; the final composite always
-runs at the display's native size. With Adaptive resolution on (the default) the scale
+Render scale sets the resolution of the scenes and bloom; the final composite runs at
+the canvas size: the display's native size on a dedicated GPU, at most one pixel per
+CSS pixel and at most 1920x1080 on integrated graphics (a 4K projector is upscaled by
+the browser), and at most 640x360 with software rendering, which is also capped at
+30 fps unless a frame-rate cap is set. With Adaptive resolution on (the default) the scale
 is a ceiling: the output window lowers the scene resolution, down to 0.4, when frames
 would miss the display refresh (from GPU timer queries where the browser has them, else
 from frame times), and raises it again between transitions. A 24 or 30 Hz projector is
@@ -88,6 +113,13 @@ thumbnails, which otherwise compile and draw scenes on the same GPU as the outpu
 The output loads the active style set's images ahead of their first cut. The HUD
 warns when the output, the beat model or the beat timing is falling behind and says
 what to change.
+
+Shaders compile in the background, four at a time, with the active style set first;
+every transition is compiled after the scenes (the eight most used ones before the output
+reports warm), and a cue starts compiling its transition as soon as it arrives, so a cut
+does not compile on the frame it lands. A frame that did compile a shader is left out of
+the adaptive resolution's GPU timing. The output keeps at most one frame queued on the
+GPU, which on integrated graphics took 16-28 ms off the 95th-percentile latency in tests.
 
 Both settings apply on reload ("Reload to apply"). Without a WebGPU adapter, or when a
 model was never exported, the worker falls back to wasm / the Zero model and the card
@@ -105,6 +137,37 @@ pnpm fixtures       # synthetic tracks + ground truth
 ```
 
 `pnpm build` produces a static app in `apps/web/dist`.
+
+## Windows: choosing the GPU
+
+On a laptop with two GPUs, Windows runs the browser on the one it picks, and the
+browser's power-preference flags do not change that. `--use-adapter-luid` does: it names
+the DXGI adapter (checked in Chromium 158; Chrome, Brave and Edge share the switch but
+were not tried). `tools/windows/launch.ps1`
+looks the adapters up and starts the browser on one of them, in its own profile (so the
+flags apply even while the browser is open for other work, and the shader cache
+persists: the first start compiles for about 30 s, later ones are warm in 2-7 s):
+
+```powershell
+powershell -ExecutionPolicy Bypass -File tools\windows\launch.ps1              # dedicated GPU if there is one
+powershell -ExecutionPolicy Bypass -File tools\windows\launch.ps1 -Gpu igpu -Browser brave
+powershell -ExecutionPolicy Bypass -File tools\windows\launch.ps1 -List        # GPUs and browsers found
+```
+
+It also keeps the control window at full priority when the output window covers it
+(`--disable-renderer-backgrounding`, `--disable-background-timer-throttling`,
+`--disable-backgrounding-occluded-windows`): that window runs the audio and the beat
+model. `-Gpu cpu` renders on WARP, Windows' software rasterizer, about twice as fast as
+SwiftShader but only usable for light scenes.
+
+Which to pick (measured on an RTX 3080 Laptop GPU and the Intel UHD of the same i7-11800H,
+native Windows, Chromium 158, 1080p):
+
+| Setup | Visuals | Beat model | Notes |
+|---|---|---|---|
+| Dedicated + integrated (laptop) | dedicated (`-Gpu dgpu`) | CPU (wasm, default) | every scene under 5 ms a frame; on many laptops the HDMI port is wired to the dedicated GPU, while the built-in panel is driven by the integrated one and costs a copy between them |
+| Integrated only | integrated | CPU | heavy scenes cost 30-39 ms at full scale; adaptive resolution holds 60 fps by rendering them at 0.5-0.75 |
+| No usable GPU | WARP (`-Gpu cpu`) | CPU | 640x360 composite, 30 fps cap; the renderer and the model share the CPU |
 
 ## Bridge (OSC and WLED)
 
@@ -597,6 +660,20 @@ line up; the value is applied to every cue, envelope and sting and persists in
 own processing; recalibrate when you change displays. Enable **Beat border flash** for a border-only calibration pulse. With a
 file source, calibrate with **Monitor audio** on: the monitor is aligned to the analysis
 copy, so the offset you find is the output latency, as for any other source.
+
+The Sync card lists the latency from the sound at the input to the picture:
+
+| Row | Where it comes from |
+|---|---|
+| Input (interface + browser) | Chrome's capture statistics for the input track (`track.stats`), plus the worklet resampler; "(nominal)" when Chrome only gives the fixed `latency` setting |
+| Analysis to output | Age of the audio envelopes when they reach the output window, p50 |
+| Frame drawn (CPU + GPU) | Start of a frame to the GPU finishing it, timed with a fence ten times a second, p50 |
+| Display refresh | One refresh of the output's display |
+| Sound to reaction | Kick, snare and level reactions: the stages above, plus half a refresh waiting for the next frame and the wait for the refresh after the GPU finishes; or the visual offset when that is longer |
+| Sound to beat | Beat-locked changes run on the predicted beat grid: input plus visual offset |
+
+The projector's or screen's own processing and the PA's delay to the audience are not
+in it; the visual offset covers them.
 
 The output window needs no calibration against the control window: both share one clock
 (`performance.timeOrigin + performance.now()`), with a ping/pong estimate as a check.

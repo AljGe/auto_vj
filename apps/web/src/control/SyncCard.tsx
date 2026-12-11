@@ -13,6 +13,7 @@ import {
   visualLeadWarning,
 } from './syncCalibration';
 import type { SyncStep } from './syncCalibration';
+import { LatencyRows } from './LatencyRows';
 import { Row, Slider, Toggle } from './widgets';
 
 const STEPS: { id: SyncStep; label: string }[] = [
@@ -397,6 +398,7 @@ export function SyncCard({ engine, state }: { engine: ControlEngine; state: AppS
         Positive delays the bar; negative advances it. Independent of the visual offset. The WLED card's Device
         brightness is the master; this dimmer scales the show on top of it.
       </p>
+      <LatencyRows state={state} />
       <Row label="Beat source">
         <span>{syncClick ? 'Soundcheck click (120 BPM)' : 'Audio analysis'}</span>
       </Row>

@@ -8,6 +8,7 @@ import type { CueMsg, DirectorCommand, EnvMsg, GridMsg, ModMsg, StatMsg } from '
 import { BUILT_IN_SCENES, Renderer, ShowState } from '@autovj/visuals';
 import type { SceneSpec } from '@autovj/visuals';
 import type { WorkerToControl } from '../analysis/protocol';
+import { listAudioInputs } from '../audio/inputs';
 import { AudioCapture, UnsupportedBrowserError, isSuperseded } from '../audio/source';
 import { StingLayer } from '../stings/layer';
 import { sanitizeSvg } from '../stings/sanitize';
@@ -27,7 +28,7 @@ import { loadShowroomVideos } from './showroomVideos';
 import { SoundcheckClick } from './soundcheck';
 import { loadPersisted, loadStings, paramKey, savePersisted, storedStings, withSavedParams } from './settings';
 import type { SceneParamValues } from './settings';
-import { EngineStore, MODEL_FILES } from './store';
+import { EngineStore, MODEL_FILES, modelOnGpu } from './store';
 import type { AppSettings, AppState } from './store';
 import { removeSyncPreset, upsertSyncPreset } from './syncCalibration';
 
@@ -90,7 +91,6 @@ export class ControlEngine {
   private pending: Partial<AppState> = {};
   private pendingTimer: number | null = null;
   private started = false;
-  private outputWindow: Window | null = null;
   private outputSeenAt = 0;
   /** When the output window was opened; a page that never reports is a failed load. */
   private outputOpenedAt = 0;
@@ -128,6 +128,7 @@ export class ControlEngine {
       selectedSting: stings[0]?.id ?? null,
       syncPresets: persisted.syncPresets ?? [],
       monitorAudio: persisted.monitorAudio,
+      audioInputId: persisted.audioInputId ?? null,
       bridge: { url: persisted.bridgeUrl, connected: false },
       midi: {
         enabled: false,
@@ -143,6 +144,8 @@ export class ControlEngine {
     this.local.onMessage((msg) => this.applyToPreview(msg));
     this.channel.onMessage((msg) => this.onChannelMessage(msg));
     this.capture.onEnded = () => this.sourceEnded();
+    void this.refreshAudioInputs();
+    navigator.mediaDevices?.addEventListener?.('devicechange', () => void this.refreshAudioInputs());
     window.addEventListener('pagehide', () => {
       this.flushPersist();
       this.channel.post({ t: 'shutdown' });
@@ -190,7 +193,7 @@ export class ControlEngine {
     // Model and backend are chosen once per page load.
     const settings = this.store.get().settings;
     this.store.set({
-      analysis: { requestedModel: MODEL_FILES[settings.beatModel], requestedGpu: settings.gpuMode === 'dedicated' },
+      analysis: { requestedModel: MODEL_FILES[settings.beatModel], requestedGpu: modelOnGpu(settings) },
     });
     const base = import.meta.env.BASE_URL;
     const transfer: Transferable[] = envPort ? [port, envPort] : [port];
@@ -203,7 +206,7 @@ export class ControlEngine {
         manifestUrl: `${base}models/${MODEL_FILES[settings.beatModel]}.json`,
         fallbackModelUrl: `${base}models/${MODEL_FILES.zero}.onnx`,
         fallbackManifestUrl: `${base}models/${MODEL_FILES.zero}.json`,
-        webgpu: settings.gpuMode === 'dedicated',
+        webgpu: modelOnGpu(settings),
         melUrl: `${base}models/mel_fbanks.f32`,
         // Worker times then are control-wall times (its own clock starts later).
         timeOrigin: performance.timeOrigin,
@@ -286,7 +289,34 @@ export class ControlEngine {
   }
 
   startMic(): Promise<void> {
-    return this.startCapture('mic', null, () => this.capture.useMic());
+    const { audioInputId, audioInputs } = this.store.get();
+    const label = audioInputs.find((d) => d.id === audioInputId)?.label ?? '';
+    return this.startCapture('mic', null, async () => {
+      await this.capture.useMic(audioInputId, label);
+      // Labels appear once the page may use the microphone.
+      void this.refreshAudioInputs();
+    });
+  }
+
+  /** Re-read the audio inputs (on start, after permission, when a device is plugged in or out). */
+  async refreshAudioInputs(): Promise<void> {
+    if (!navigator.mediaDevices?.enumerateDevices) return;
+    try {
+      const inputs = listAudioInputs(await navigator.mediaDevices.enumerateDevices());
+      const current = this.store.get().audioInputs;
+      const same = inputs.length === current.length && inputs.every((d, i) => d.id === current[i].id && d.label === current[i].label);
+      if (!same) this.store.set({ audioInputs: inputs });
+    } catch {
+      /* the list stays as it was */
+    }
+  }
+
+  /** Choose the Microphone source's input; a running microphone moves to it. */
+  selectAudioInput(id: string | null): void {
+    if (id === this.store.get().audioInputId) return;
+    this.store.set({ audioInputId: id });
+    this.persist();
+    if (this.store.get().source === 'mic') void this.startMic();
   }
 
   startSystemAudio(): Promise<void> {
@@ -304,6 +334,7 @@ export class ControlEngine {
     // Release the microphone / stop the file; the worker also ignores live
     // audio while the demo runs.
     this.capture.stop();
+    if (this.store.get().inputLatency !== null) this.store.set({ inputLatency: null });
     this.envWorker?.postMessage({ type: 'demo', on: true });
     this.worker?.postMessage({ type: 'demo', on: true });
     this.store.set({ source: 'demo', sourceBusy: false, fileName: null, error: null });
@@ -329,6 +360,7 @@ export class ControlEngine {
     this.envWorker?.postMessage({ type: 'reset' });
     this.worker?.postMessage({ type: 'reset' });
     if (this.store.get().predictedDropAt !== null) this.store.set({ predictedDropAt: null });
+    if (this.store.get().inputLatency !== null) this.store.set({ inputLatency: null });
   }
 
   private async startCapture(kind: 'mic' | 'system' | 'file', fileName: string | null, begin: () => Promise<void>): Promise<void> {
@@ -568,32 +600,28 @@ export class ControlEngine {
 
   // --- output window --------------------------------------------------------
 
+  /**
+   * The output opens without an opener: Chromium then gives it its own
+   * renderer process, so this page's HUD, previews and thumbnail compiles no
+   * longer share a main thread with the output's frame loop. Without a window
+   * handle a blocked pop-up is only noticed when no output reports in time.
+   */
   openOutput(): void {
-    let opened: Window | null = null;
-    try {
-      opened = window.open('output.html', 'autovj-output', 'width=1280,height=720');
-    } catch {
-      opened = null;
-    }
-    if (!opened) {
-      this.store.set({
-        error: 'The browser blocked the output window. Allow pop-ups for this page, then press "Open output window" again.',
-      });
+    if (this.store.get().output.connected) {
+      this.channel.post({ t: 'raise' });
       return;
     }
-    this.outputWindow = opened;
-    this.outputOpenedAt = performance.now();
     try {
-      opened.focus();
+      window.open('output.html', 'autovj-output', 'noopener,width=1280,height=720');
     } catch {
-      /* focus is best effort */
+      /* reported below when no output connects */
     }
+    this.outputOpenedAt = performance.now();
     if (this.store.get().error?.startsWith('The browser blocked')) this.store.set({ error: null });
     this.store.set({ output: { ...this.store.get().output, open: true } });
   }
 
   private outputGone(): void {
-    this.outputWindow = null;
     this.outputSeenAt = 0;
     this.outputOpenedAt = 0;
     this.outputFailed = [];
@@ -608,31 +636,14 @@ export class ControlEngine {
   private watchOutput(): void {
     const output = this.store.get().output;
     if (!output.open && !output.connected) return;
-    let closed = false;
-    try {
-      closed = this.outputWindow !== null && this.outputWindow.closed;
-    } catch {
-      closed = true;
-    }
-    if (closed) {
+    // A window that never reported is a blocked pop-up or a failed load.
+    if (!output.connected && this.outputOpenedAt > 0 && performance.now() - this.outputOpenedAt > OUTPUT_LOAD_MS) {
+      this.channel.post({ t: 'raise', close: true });
       this.outputGone();
-      return;
-    }
-    // A window that never reported is a failed load (a stale build, a blocked
-    // script): close it so the next press opens a fresh one.
-    if (
-      this.outputWindow !== null &&
-      !output.connected &&
-      this.outputOpenedAt > 0 &&
-      performance.now() - this.outputOpenedAt > OUTPUT_LOAD_MS
-    ) {
-      try {
-        this.outputWindow.close();
-      } catch {
-        /* already gone */
-      }
-      this.outputGone();
-      this.store.set({ error: 'The output window did not load. Press "Open output window" again.' });
+      this.store.set({
+        error:
+          'The output window did not connect. If the browser blocked the pop-up, allow pop-ups for this page, then press "Open output window" again.',
+      });
       return;
     }
     // A hidden output window does not render, so it does not report either.
@@ -1050,10 +1061,16 @@ export class ControlEngine {
         // Scheduled by the worker a little ahead: the port sends it on time.
         this.midi.send(msg.bytes, msg.at !== undefined ? msg.at * 1000 : undefined);
         break;
-      case 'stat':
-        this.queueState({ stat: msg, ready: msg.ready });
+      case 'stat': {
+        const input = this.capture.inputLatency();
+        const prev = this.store.get().inputLatency;
+        const changed =
+          (input === null) !== (prev === null) ||
+          (input !== null && prev !== null && (Math.abs(input.ms - prev.ms) >= 0.1 || input.measured !== prev.measured));
+        this.queueState(changed ? { stat: msg, ready: msg.ready, inputLatency: input } : { stat: msg, ready: msg.ready });
         this.checkPerf(msg);
         break;
+      }
       case 'progress':
         this.queueState({ progress: msg.value });
         break;
@@ -1064,7 +1081,7 @@ export class ControlEngine {
         this.store.set({
           analysis: {
             requestedModel: prev?.requestedModel ?? MODEL_FILES[settings.beatModel],
-            requestedGpu: prev?.requestedGpu ?? settings.gpuMode === 'dedicated',
+            requestedGpu: prev?.requestedGpu ?? modelOnGpu(settings),
             backend: msg.backend,
             model: msg.model,
             ...(msg.note ? { note: msg.note } : {}),
@@ -1127,6 +1144,7 @@ export class ControlEngine {
         break;
       case 'ready':
         this.outputSeenAt = performance.now();
+        this.outputOpenedAt = 0;
         this.scenePreviews?.holdStills(true);
         this.store.set({ output: { ...this.store.get().output, open: true, connected: true } });
         this.channel.post(this.snapshot());
@@ -1139,12 +1157,17 @@ export class ControlEngine {
         break;
       case 'fps': {
         this.outputSeenAt = performance.now();
+        this.outputOpenedAt = 0;
         const output = this.store.get().output;
         const webgl = msg.ok !== false;
         const scale = typeof msg.scale === 'number' && Number.isFinite(msg.scale) ? msg.scale : null;
         const gpuTimed = msg.gpuTimed === true;
         const refreshHz = typeof msg.refreshHz === 'number' && Number.isFinite(msg.refreshHz) ? msg.refreshHz : null;
         const gpuTier: GpuTier | undefined = msg.gpuTier ?? output.gpuTier;
+        const ms = (v: unknown): number | null => (typeof v === 'number' && Number.isFinite(v) ? Math.round(v * 10) / 10 : null);
+        const envAgeMs = ms(msg.envAgeMs);
+        const doneMs = ms(msg.doneMs);
+        const frameMs = ms(msg.frameMs);
         if (
           !output.open ||
           !output.connected ||
@@ -1153,9 +1176,14 @@ export class ControlEngine {
           output.scale !== scale ||
           output.gpuTimed !== gpuTimed ||
           output.refreshHz !== refreshHz ||
-          output.gpuTier !== gpuTier
+          output.gpuTier !== gpuTier ||
+          output.envAgeMs !== envAgeMs ||
+          output.doneMs !== doneMs ||
+          output.frameMs !== frameMs
         ) {
-          this.store.set({ output: { open: true, connected: true, fps: msg.value, webgl, scale, gpuTimed, refreshHz, gpuTier } });
+          this.store.set({
+            output: { open: true, connected: true, fps: msg.value, webgl, scale, gpuTimed, refreshHz, gpuTier, envAgeMs, doneMs, frameMs },
+          });
         }
         this.checkPerf();
         this.outputFailed = Array.isArray(msg.failed) ? msg.failed.filter((id) => typeof id === 'string') : [];
@@ -1368,6 +1396,7 @@ export class ControlEngine {
       monitorAudio: state.monitorAudio,
       midiInDeviceId: state.midi.inputId,
       midiOutDeviceId: state.midi.outputId,
+      audioInputId: state.audioInputId,
       bridgeUrl: this.bridgeUrl,
       customScenes: state.customScenes,
       sceneEnabled: state.sceneEnabled,

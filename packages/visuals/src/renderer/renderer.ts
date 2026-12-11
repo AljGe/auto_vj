@@ -90,6 +90,8 @@ interface PendingTransition {
   id: string;
   program: WebGLProgram;
   shader: WebGLShader;
+  /** Part of the warm-up that `warm` waits for. */
+  core: boolean;
 }
 
 interface PendingFrameFence {
@@ -239,7 +241,7 @@ const BLOOM_THRESHOLD = 0.55;
 const BLOOM_KNEE = 0.45;
 const BLOOM_MAX_LEVELS = 8;
 /** Compiles in flight at once when the driver compiles in the background. */
-const PARALLEL_COMPILES = 2;
+const PARALLEL_COMPILES = 4;
 /** Longest a cut waits on a background compile before it is forced (seconds). */
 const COMPILE_HOLD = 0.4;
 /** ACES places scene 0.18 below display 0.18; this pre-gain puts it back. */
@@ -247,8 +249,9 @@ const EXPOSURE_BIAS = 1.46;
 /** Side of each of the four blocks the colour sample reads, px. */
 const COLOR_BLOCK = 16;
 
-/** Core transitions warmed ahead of `warm === true`; rarer transitions compile on demand to avoid mid-show compile spikes. */
+/** Transitions warmed before `warm`; the rest compile in the background after it, or when a cue names them. */
 const CORE_TRANSITIONS: readonly string[] = ['dissolve', 'luma', 'wipe', 'iris', 'cube', 'burn', 'ripple', 'swirl'];
+const LATE_TRANSITIONS = (): string[] => TRANSITION_IDS.filter((id) => !CORE_TRANSITIONS.includes(id));
 
 export class Renderer {
   private readonly gl: WebGL2RenderingContext | null;
@@ -290,11 +293,16 @@ export class Renderer {
   /** Transition programs by id; null after a failed compile (the dissolve stands in). */
   private readonly transitions = new Map<string, Program | null>();
   private transitionQueue: string[] = [...CORE_TRANSITIONS];
+  private lateTransitions: string[] = LATE_TRANSITIONS();
+  /** A shader was compiled or first drawn inside this frame's timed region: its GPU time is not the scene's. */
+  private coldFrame = false;
   private compilingTransition: PendingTransition | null = null;
   private glRendererName = '';
   private prioritySceneIds = new Set<string>();
   private hiZFbo: WebGLFramebuffer | null = null;
   private readonly frameFences: PendingFrameFence[] = [];
+  /** Fence of the frame being timed to GPU completion (`probeFrameDone`). */
+  private doneProbe: PendingFrameFence | null = null;
   private floatTargets = false;
   private bloomFormat = 0;
   private readonly programs = new Map<string, SceneProgram>();
@@ -491,10 +499,12 @@ export class Renderer {
     this.colorFence = null;
     this.hiZFbo = null;
     this.frameFences.length = 0;
+    this.doneProbe = null;
     this.compilingTransition = null;
     this.compiling = 0;
     this.compileQueue = [];
     this.transitionQueue = [...CORE_TRANSITIONS];
+    this.lateTransitions = LATE_TRANSITIONS();
     this.sceneW = 0;
     this.sceneH = 0;
   }
@@ -577,6 +587,24 @@ export class Renderer {
       ? scenes.filter((s) => s.enabled && s.source !== undefined && !this.programs.has(s.id))
       : [];
     this.reorderCompileQueue();
+  }
+
+  /**
+   * A cue was announced: start compiling its scene and transition now, so the
+   * cut does not compile them on the frame it lands.
+   */
+  prepareCue(sceneId: string, fx: string | undefined): void {
+    const gl = this.gl;
+    if (!gl || !this.ok || this.disposed) return;
+    const i = this.compileQueue.findIndex((s) => s.id === sceneId);
+    if (i > 0) this.compileQueue.unshift(...this.compileQueue.splice(i, 1));
+    if (!fx || !TRANSITION_IDS.includes(fx) || this.transitions.has(fx) || this.compilingTransition?.id === fx) return;
+    if (!this.parallel) return;
+    if (this.compilingTransition) {
+      this.lateTransitions = [fx, ...this.lateTransitions.filter((id) => id !== fx)];
+      return;
+    }
+    this.startTransitionCompile(gl, fx, false);
   }
 
   /** Move these scene ids to the front of the compile queue so the active style warms first. */
@@ -1342,7 +1370,8 @@ export class Renderer {
 
   /** True once every enabled scene (and warmed transition) has been compiled or failed. */
   get warm(): boolean {
-    const transitionsDone = !this.warmTransitions || (this.transitionQueue.length === 0 && this.compilingTransition === null);
+    const transitionsDone =
+      !this.warmTransitions || (this.transitionQueue.length === 0 && !this.compilingTransition?.core);
     return this.compileQueue.length === 0 && this.compiling === 0 && transitionsDone;
   }
 
@@ -1369,6 +1398,39 @@ export class Renderer {
       }
     }
     return this.frameFences.length;
+  }
+
+  /**
+   * Time the frame just flushed (started at `startedAt`) to GPU completion;
+   * read the result with `pollFrameDone`. One probe at a time.
+   */
+  probeFrameDone(startedAt: number): void {
+    const gl = this.gl;
+    if (!gl || !this.ok || this.disposed || this.contextLost || this.doneProbe) return;
+    const sync = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0);
+    if (!sync) return;
+    this.doneProbe = { sync, at: startedAt };
+    gl.flush();
+  }
+
+  /**
+   * Milliseconds from the probed frame's start to GPU completion once it has
+   * completed, null while it runs or with no probe. Never blocks.
+   */
+  pollFrameDone(nowMs = performance.now()): number | null {
+    const gl = this.gl;
+    const probe = this.doneProbe;
+    if (!gl || !probe || this.disposed || this.contextLost) return null;
+    const status = gl.clientWaitSync(probe.sync, 0, 0);
+    const done = status === gl.ALREADY_SIGNALED || status === gl.CONDITION_SATISFIED;
+    if (!done && status !== gl.WAIT_FAILED && nowMs - probe.at <= 500) return null;
+    gl.deleteSync(probe.sync);
+    this.doneProbe = null;
+    return done ? nowMs - probe.at : null;
+  }
+
+  get probing(): boolean {
+    return this.doneProbe !== null;
   }
 
   /** Push a fence for the frame just rendered and flush commands immediately for low latency. */
@@ -1414,6 +1476,7 @@ export class Renderer {
     if (f.slotB) for (const image of transitionImages(f.fx)) this.ensureImage(image);
 
     const timer = this.timer!;
+    this.coldFrame = false;
     timer.begin(this.sceneScale);
     const frozenA = this.lowPower && f.slotB ? (this.slots.find((s) => s.serial === f.slotA.serial && s.targets) ?? null) : null;
     const a = frozenA ?? this.renderSlot(gl, f, f.slotA, true, f.slotB ? f.slotB.serial : -1, null);
@@ -1471,7 +1534,7 @@ export class Renderer {
       gl.drawArrays(gl.TRIANGLES, 0, 3);
       gl.disable(gl.BLEND);
     }
-    timer.end();
+    timer.end(!this.coldFrame);
     // Run background shader compilation and image preloading outside the GPU timer
     // and never during an active crossfade, so cuts stay smooth and timings stay clean.
     if (!f.slotB) this.pumpCompiles(gl);
@@ -1575,6 +1638,7 @@ export class Renderer {
     if (this.compilingTransition?.id === key) this.finishTransitionCompile(gl, true);
     let p = this.transitions.get(key);
     if (p === undefined) {
+      this.coldFrame = true;
       p = this.makeProgram(transitionSource(key));
       if (!p) console.error(`autovj: transition "${key}" failed to compile`);
       this.transitions.set(key, p);
@@ -1815,6 +1879,7 @@ export class Renderer {
       }
     }
     this.compiling--;
+    this.coldFrame = true;
     if (!gl.getProgramParameter(program, gl.LINK_STATUS)) {
       const log = (entry.shader && gl.getShaderInfoLog(entry.shader)) || gl.getProgramInfoLog(program);
       console.error(`autovj: scene "${id}" failed to compile`, log);
@@ -1889,7 +1954,7 @@ export class Renderer {
   }
 
   /** Start compiling a transition asynchronously via KHR_parallel_shader_compile. */
-  private startTransitionCompile(gl: WebGL2RenderingContext, id: string): void {
+  private startTransitionCompile(gl: WebGL2RenderingContext, id: string, core: boolean): void {
     const key = TRANSITION_IDS.includes(id) ? id : 'dissolve';
     if (this.transitions.has(key) || !this.vertexShader) return;
     const shader = gl.createShader(gl.FRAGMENT_SHADER);
@@ -1905,7 +1970,7 @@ export class Renderer {
     gl.attachShader(program, this.vertexShader);
     gl.attachShader(program, shader);
     gl.linkProgram(program);
-    this.compilingTransition = { id: key, program, shader };
+    this.compilingTransition = { id: key, program, shader, core };
   }
 
   /** Finish an async transition compile if ready (or force it), and warm its pipeline into warmTarget. */
@@ -1916,6 +1981,7 @@ export class Renderer {
       return false;
     }
     this.compilingTransition = null;
+    this.coldFrame = true;
     if (!gl.getProgramParameter(pending.program, gl.LINK_STATUS)) {
       console.error(`autovj: transition "${pending.id}" failed to compile`, gl.getShaderInfoLog(pending.shader) || gl.getProgramInfoLog(pending.program));
       gl.deleteShader(pending.shader);
@@ -1966,8 +2032,23 @@ export class Renderer {
       while (this.transitionQueue.length > 0 && !this.compilingTransition) {
         const nextId = this.transitionQueue.shift()!;
         if (this.transitions.has(nextId)) continue;
-        this.startTransitionCompile(gl, nextId);
+        this.startTransitionCompile(gl, nextId, true);
         if (!this.parallel && this.compilingTransition) this.finishTransitionCompile(gl, true);
+      }
+    }
+    // The rest only with a background compiler: a blocking one would stall a live frame each time.
+    if (
+      !finishedOne &&
+      this.parallel &&
+      this.warm &&
+      this.eager &&
+      this.warmTransitions &&
+      !this.compilingTransition &&
+      this.lateTransitions.length > 0
+    ) {
+      while (this.lateTransitions.length > 0 && !this.compilingTransition) {
+        const nextId = this.lateTransitions.shift()!;
+        if (!this.transitions.has(nextId)) this.startTransitionCompile(gl, nextId, false);
       }
     }
     const limit = this.parallel ? PARALLEL_COMPILES : 1;
@@ -2093,6 +2174,8 @@ export class Renderer {
     this.colorFence = null;
     for (const f of this.frameFences) gl.deleteSync(f.sync);
     this.frameFences.length = 0;
+    if (this.doneProbe) gl.deleteSync(this.doneProbe.sync);
+    this.doneProbe = null;
     if (this.hiZFbo) gl.deleteFramebuffer(this.hiZFbo);
     this.hiZFbo = null;
     if (this.compilingTransition) {

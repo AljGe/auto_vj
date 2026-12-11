@@ -74,9 +74,17 @@ export type ChannelMessage =
       warm?: boolean;
       /** Auto-detected output GPU tier from the WebGL2 renderer string. */
       gpuTier?: GpuTier;
+      /** Age of the audio envelopes on arrival (control clock), p50 over the second; ms. */
+      envAgeMs?: number;
+      /** Frame start to GPU completion, p50 over the second; ms. */
+      doneMs?: number;
+      /** One display refresh, as measured; ms. */
+      frameMs?: number;
     }
   /** The output window is closing. */
   | { t: 'bye' }
+  /** Ask a connected output window to bring itself to the front, or (`close`) to close. */
+  | { t: 'raise'; close?: boolean }
   | { t: 'shutdown' };
 
 export interface Bus {

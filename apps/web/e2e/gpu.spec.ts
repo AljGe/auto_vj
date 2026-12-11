@@ -11,16 +11,15 @@ function seed(beatModel: string) {
 }
 
 /**
- * Real-time tracking on WebGPU is not checked: the test machine's adapter is
- * SwiftShader (software), about 690 ms a step. Correctness of the GPU path is
- * covered by gpu-parity.spec.ts.
+ * Zero and Live stay on wasm in Dedicated GPU mode: on WebGPU they are
+ * dispatch-bound and fall behind even on a dedicated GPU. Correctness of the
+ * GPU path is covered by gpu-parity.spec.ts and the Large request below.
  */
-test('dedicated GPU mode runs the beat model on WebGPU', async ({ page }) => {
+test('dedicated GPU mode keeps the Zero model on wasm', async ({ page }) => {
   await page.addInitScript(seed('zero'), 'zero');
   await page.goto('/');
   await page.getByRole('button', { name: 'Microphone' }).click();
-  await expect(page.getByTestId('analysis-backend')).toHaveText('beat_this_live_zero on webgpu', { timeout: 30_000 });
-  // Steps are running on it.
+  await expect(page.getByTestId('analysis-backend')).toHaveText('beat_this_live_zero on wasm', { timeout: 30_000 });
   await expect
     .poll(async () => Number(await page.locator('body').getAttribute('data-step-p95')), { timeout: 30_000 })
     .toBeGreaterThan(0);

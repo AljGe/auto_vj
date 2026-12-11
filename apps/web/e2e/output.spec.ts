@@ -41,7 +41,7 @@ test('output window renders non-black, moving frames', async ({ page, context })
   expect(changedRatio(image1, image2)).toBeGreaterThan(0.02);
 });
 
-test('the scene renders at the chosen or adapted scale, the output at native size', async ({ page, context }) => {
+test('the scene renders at the chosen or adapted scale, the output at its tier\'s size', async ({ page, context }) => {
   await page.goto('/?demo=1');
   await expect
     .poll(() => page.evaluate(() => document.body.dataset.source), { timeout: 90_000, intervals: [500] })
@@ -62,15 +62,18 @@ test('the scene renders at the chosen or adapted scale, the output at native siz
   const canvas = () =>
     output.evaluate(() => {
       const c = document.getElementById('show') as HTMLCanvasElement;
-      return { w: c.width, h: c.height, native: Math.round(window.innerWidth * (window.devicePixelRatio || 1)) };
+      // Software rendering composites at most 640x360; every other tier at native size.
+      const cap = document.body.dataset.gpuTier === 'software' ? Math.sqrt((640 * 360) / (innerWidth * innerHeight)) : Infinity;
+      const dpr = Math.min(window.devicePixelRatio || 1, cap);
+      return { w: c.width, h: c.height, native: Math.round(window.innerWidth * dpr) };
     });
   const size = await canvas();
-  expect(size.w).toBe(size.native);
+  expect(Math.abs(size.w - size.native)).toBeLessThanOrEqual(1);
 
   await page.getByLabel('Adaptive resolution').uncheck();
   await page.getByRole('button').filter({ hasText: /^0\.5$/ }).click();
   await expect(sceneScale).toHaveText('0.50', { timeout: 5000 });
-  expect((await canvas()).w).toBe(size.native);
+  expect((await canvas()).w).toBe(size.w);
   await output.waitForTimeout(500);
   const half = luminanceStats(decodePng(await output.screenshot({ path: 'e2e-artifacts/output-scale-0.5.png' })));
   expect(half.mean).toBeGreaterThan(10);

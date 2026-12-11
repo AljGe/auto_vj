@@ -1,5 +1,6 @@
 import { DEFAULT_SHOW_SETTINGS } from '@autovj/core';
 import type { EnvMsg, GridMsg, ModMsg, ShowSettings, StatMsg } from '@autovj/core';
+import type { AudioInput } from '../audio/inputs';
 import type { SceneSpec } from '@autovj/visuals';
 import type { GpuTier } from '../output/gpuProfile';
 import type { PerfWarning } from './perfWatch';
@@ -59,6 +60,9 @@ export interface AppState {
   sourceBusy: boolean;
   fileName: string | null;
   monitorAudio: boolean;
+  /** Audio inputs the Microphone source can use, and the chosen one (null: the browser's default). */
+  audioInputs: AudioInput[];
+  audioInputId: string | null;
   grid: GridMsg | null;
   mod: ModMsg | null;
   /** Control-wall time of the drop the director predicts, from its forecast or its `predrop` sting. */
@@ -108,7 +112,13 @@ export interface AppState {
     refreshHz: number | null;
     /** Auto-detected GPU tier reported by the output window. */
     gpuTier?: GpuTier;
+    /** Envelope age on arrival, frame start to GPU completion and display refresh (ms, p50); missing from older output pages. */
+    envAgeMs?: number | null;
+    doneMs?: number | null;
+    frameMs?: number | null;
   };
+  /** Capture latency before the analysis (ms), measured by the browser or its nominal figure; null when unknown. */
+  inputLatency: { ms: number; measured: boolean } | null;
   midi: {
     enabled: boolean;
     inputs: MidiDevice[];
@@ -130,6 +140,16 @@ export interface AppState {
     model?: string;
     note?: string;
   } | null;
+}
+
+/**
+ * Whether the beat model runs on WebGPU. Only Large does, in Dedicated GPU mode:
+ * Zero and Live are dispatch-bound on WebGPU (on native Windows they fell 33
+ * steps behind on an RTX 3080 and reported beats 200-460 ms late, against
+ * 6-8 ms steps on wasm), so they stay on the CPU in every mode.
+ */
+export function modelOnGpu(settings: Pick<AppSettings, 'gpuMode' | 'beatModel'>): boolean {
+  return settings.gpuMode === 'dedicated' && settings.beatModel === 'large';
 }
 
 /** Output frame-rate caps offered in the HUD (0: off). */
@@ -157,6 +177,8 @@ export const INITIAL_STATE: AppState = {
   sourceBusy: false,
   fileName: null,
   monitorAudio: true,
+  audioInputs: [],
+  audioInputId: null,
   grid: null,
   mod: null,
   predictedDropAt: null,
@@ -177,6 +199,7 @@ export const INITIAL_STATE: AppState = {
   bridge: { url: 'ws://127.0.0.1:8787/ws', connected: false },
   wled: { target: null, deviceBrightness: null, reachable: null, devices: [], scanning: false, error: null },
   output: { open: false, connected: false, fps: 0, webgl: true, scale: null, gpuTimed: false, refreshHz: null },
+  inputLatency: null,
   midi: { enabled: false, inputs: [], outputs: [], inputId: null, outputId: null },
   hudHidden: false,
   blackout: false,

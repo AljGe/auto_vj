@@ -345,7 +345,8 @@ test('a file source is analysed while a full-rate monitor copy plays', async ({ 
       monitorBufferRate: capture.file?.monitorBuffer?.sampleRate as number | undefined,
     };
   });
-  expect(audio.analysisRate).toBe(22050);
+  // Device rate: the capture worklet downsamples to 22.05 kHz itself.
+  expect(audio.analysisRate).toBeGreaterThanOrEqual(44100);
   expect(audio.analysisState).toBe('running');
   expect(audio.monitorRate).toBeGreaterThanOrEqual(44100);
   expect(audio.monitorBufferRate).toBe(audio.monitorRate);

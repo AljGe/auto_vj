@@ -21,12 +21,13 @@
 import { ChannelBus } from '../control/bus';
 import type { ChannelMessage, OutputSettings } from '../control/bus';
 import { loadShowroomVideos } from '../control/showroomVideos';
-import { classifyGpuRenderer, useDedicatedVisuals } from './gpuProfile';
+import { canvasDpr, classifyGpuRenderer, defaultFpsCap, useDedicatedVisuals } from './gpuProfile';
 import { imageLimits, preloadScenes } from './imageCache';
 import { paletteDelta, RenderScaleController, Renderer, ShowState } from '@autovj/visuals';
 import type { SceneSpec } from '@autovj/visuals';
 import type { ModMsg, Palette } from '@autovj/core';
 import { StingLayer } from '../stings/layer';
+import { median } from '../control/latency';
 
 const stage = document.getElementById('stage') as HTMLDivElement;
 const canvas = document.getElementById('show') as HTMLCanvasElement;
@@ -49,7 +50,7 @@ const bus = new ChannelBus();
 /** Direct worker -> output channel for low-latency audio envelopes, beats and cues. */
 const liveBus = new ChannelBus('autovj-live');
 /** Maximum frames allowed in flight on the GPU; caps command-queue latency without blocking rAF. */
-const MAX_GPU_IN_FLIGHT = 2;
+const MAX_GPU_IN_FLIGHT = 1;
 /** Control-page performance.now() minus this page's, in ms. */
 let offsetMs = 0;
 let originOffsetMs: number | null = null;
@@ -77,6 +78,14 @@ let lastGridAt = Number.NEGATIVE_INFINITY;
 let snapshotSeen = false;
 let fpsFrames = 0;
 let fpsSince = performance.now();
+/** Envelope ages and frame start to GPU completion times since the last status message (ms). */
+const envAges: number[] = [];
+const doneTimes: number[] = [];
+const LATENCY_SAMPLES = 512;
+/** Frames timed to GPU completion: one every PROBE_MS, polled every PROBE_POLL_MS. */
+const PROBE_MS = 100;
+const PROBE_POLL_MS = 2;
+let probeAt = 0;
 let helloAt = 0;
 let pingAt = 0;
 let lastSampleAt = 0;
@@ -141,7 +150,7 @@ function patchScenes(patch: Array<Pick<SceneSpec, 'id' | 'enabled' | 'params'>>)
 function applyOutputSettings(s: OutputSettings): void {
   renderScale = s.renderScale;
   renderAuto = s.renderAuto !== false;
-  fpsCap = typeof s.fpsCap === 'number' && s.fpsCap > 0 && Number.isFinite(s.fpsCap) ? s.fpsCap : 0;
+  fpsCap = typeof s.fpsCap === 'number' && s.fpsCap > 0 && Number.isFinite(s.fpsCap) ? s.fpsCap : defaultFpsCap(detectedGpuTier);
   const dedicated = useDedicatedVisuals(detectedGpuTier, s.dedicatedGpu === true);
   if (dedicated !== dedicatedGpu) {
     dedicatedGpu = dedicated;
@@ -198,6 +207,7 @@ function onBusMessage(msg: ChannelMessage): void {
       lastGridAt = performance.now();
       break;
     case 'env':
+      if (envAges.length < LATENCY_SAMPLES) envAges.push(performance.now() + offsetMs - msg.wallTime * 1000);
       state.onEnv(msg);
       break;
     case 'mod':
@@ -205,6 +215,7 @@ function onBusMessage(msg: ChannelMessage): void {
       break;
     case 'cue':
       state.onCue(msg);
+      if (msg.cue.kind === 'cut') renderer.prepareCue(msg.cue.sceneId, msg.cue.fx);
       break;
     case 'scenes':
       setScenes(msg.scenes);
@@ -232,6 +243,10 @@ function onBusMessage(msg: ChannelMessage): void {
       break;
     case 'stingFire':
       stings.fire(msg.id, msg.at, msg.period, msg.meter);
+      break;
+    case 'raise':
+      if (msg.close && !snapshotSeen) window.close();
+      else window.focus();
       break;
     case 'shutdown':
       // The control window went away: go dark and ask again until a new one answers.
@@ -314,9 +329,7 @@ function loop(): void {
   lastFrameAt = now;
   const w = window.innerWidth;
   const h = window.innerHeight;
-  const rawDpr = window.devicePixelRatio || 1;
-  // Cap HiDPI supersampling on integrated GPUs so the native-res composite stays cheap on 4K/Retina displays.
-  const dpr = dedicatedGpu ? rawDpr : Math.min(rawDpr, 1);
+  const dpr = canvasDpr(detectedGpuTier, dedicatedGpu === true, w, h, window.devicePixelRatio || 1);
   if (w !== viewW || h !== viewH || dpr !== viewDpr) {
     viewW = w;
     viewH = h;
@@ -347,6 +360,11 @@ function loop(): void {
     renderer.requestColors();
   }
   renderer.flushFrame(now);
+  if (now - probeAt >= PROBE_MS && !renderer.probing) {
+    probeAt = now;
+    renderer.probeFrameDone(now);
+    window.setTimeout(pollProbe, PROBE_POLL_MS);
+  }
   if (renderer.ok) idle.classList.toggle('visible', now - lastGridAt > 5000);
   fpsFrames++;
   if (now - fpsSince >= 1000) {
@@ -360,13 +378,24 @@ function loop(): void {
       refreshHz: Math.round(1000 / displayMs),
       warm: renderer.warm,
       gpuTier: detectedGpuTier,
+      envAgeMs: median(envAges) ?? undefined,
+      doneMs: median(doneTimes) ?? undefined,
+      frameMs: displayMs,
     });
+    envAges.length = 0;
+    doneTimes.length = 0;
     fpsFrames = 0;
     fpsSince = now;
   }
   requestAnimationFrame(loop);
 }
 requestAnimationFrame(loop);
+
+function pollProbe(): void {
+  const ms = renderer.pollFrameDone();
+  if (ms !== null && doneTimes.length < LATENCY_SAMPLES) doneTimes.push(ms);
+  if (renderer.probing) window.setTimeout(pollProbe, PROBE_POLL_MS);
+}
 
 function tick(): void {
   const now = performance.now();

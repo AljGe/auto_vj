@@ -31,3 +31,28 @@ export function classifyGpuRenderer(renderer: string): GpuTier {
 export function useDedicatedVisuals(tier: GpuTier, dedicatedOverride: boolean): boolean {
   return dedicatedOverride || tier === 'dedicated';
 }
+
+/** Most canvas pixels a tier draws: the composite runs at canvas size, so it is the fixed per-frame cost. */
+const MAX_CANVAS_PIXELS: Record<GpuTier, number> = {
+  dedicated: Number.POSITIVE_INFINITY,
+  integrated: 1920 * 1080,
+  unknown: 1920 * 1080,
+  software: 640 * 360,
+};
+
+/**
+ * Device pixel ratio for the output canvas. Dedicated visuals keep HiDPI; other
+ * tiers draw at most one canvas pixel per CSS pixel and at most their pixel
+ * budget (a 4K projector on integrated graphics composites at 1080p and is
+ * scaled by the browser; software rendering composites at 640x360).
+ */
+export function canvasDpr(tier: GpuTier, dedicated: boolean, cssW: number, cssH: number, rawDpr: number): number {
+  if (dedicated) return rawDpr;
+  const area = Math.max(1, cssW * cssH);
+  return Math.min(rawDpr, 1, Math.sqrt(MAX_CANVAS_PIXELS[tier] / area));
+}
+
+/** Frame-rate cap applied when the user set none: software rendering shares the CPU with the beat model. */
+export function defaultFpsCap(tier: GpuTier): number {
+  return tier === 'software' ? 30 : 0;
+}

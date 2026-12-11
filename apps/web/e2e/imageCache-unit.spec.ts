@@ -1,7 +1,7 @@
 /** Output image cache policy, run in Node by the Playwright runner: limits per GPU mode and the set preloaded. */
 import { expect, test } from '@playwright/test';
 import type { SceneSpec } from '@autovj/visuals';
-import { classifyGpuRenderer, useDedicatedVisuals } from '../src/output/gpuProfile';
+import { canvasDpr, classifyGpuRenderer, defaultFpsCap, useDedicatedVisuals } from '../src/output/gpuProfile';
 import { imageLimits, preloadScenes } from '../src/output/imageCache';
 
 const MiB = 1024 * 1024;
@@ -54,4 +54,25 @@ test('GPU tier classification separates dedicated, integrated, and software rend
   expect(useDedicatedVisuals('software', false)).toBe(false);
   expect(useDedicatedVisuals('unknown', false)).toBe(false);
   expect(useDedicatedVisuals('integrated', true)).toBe(true);
+});
+
+test('the output canvas stays within each tier\'s pixel budget', () => {
+  // Dedicated visuals keep HiDPI.
+  expect(canvasDpr('dedicated', true, 1920, 1080, 2)).toBe(2);
+  expect(canvasDpr('integrated', true, 3840, 2160, 1.5)).toBe(1.5);
+  // Integrated: one pixel per CSS pixel up to 1080p, a 4K output composites at 1080p.
+  expect(canvasDpr('integrated', false, 1920, 1080, 2)).toBe(1);
+  expect(canvasDpr('integrated', false, 3840, 2160, 1)).toBeCloseTo(0.5, 6);
+  expect(canvasDpr('unknown', false, 1280, 720, 1)).toBe(1);
+  // Software rendering: 640x360 whatever the window.
+  expect(canvasDpr('software', false, 1920, 1080, 1)).toBeCloseTo(1 / 3, 6);
+  expect(canvasDpr('software', false, 640, 360, 1)).toBe(1);
+});
+
+test('only software rendering gets a frame-rate cap by default', () => {
+  expect(defaultFpsCap('software')).toBe(30);
+  expect(defaultFpsCap('integrated')).toBe(0);
+  expect(defaultFpsCap('dedicated')).toBe(0);
+  expect(classifyGpuRenderer('ANGLE (Microsoft, Microsoft Basic Render Driver (0x0000008C) Direct3D11 vs_5_0 ps_5_0, D3D11)')).toBe('software');
+  expect(classifyGpuRenderer('ANGLE (Intel, Intel(R) UHD Graphics (0x00009A60) Direct3D11 vs_5_0 ps_5_0, D3D11)')).toBe('integrated');
 });

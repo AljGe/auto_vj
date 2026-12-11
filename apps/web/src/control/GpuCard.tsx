@@ -1,7 +1,7 @@
 /** Dedicated GPU mode and beat model choice; both apply on the next page load. */
 
 import type { ControlEngine } from './engine';
-import { MODEL_FILES } from './store';
+import { MODEL_FILES, modelOnGpu } from './store';
 import type { AppSettings, AppState, BeatModelName } from './store';
 import { Row, Toggle } from './widgets';
 
@@ -16,7 +16,7 @@ export function needsReload(settings: AppSettings, analysis: AppState['analysis'
   if (!analysis) return false;
   return (
     analysis.requestedModel !== MODEL_FILES[settings.beatModel] ||
-    analysis.requestedGpu !== (settings.gpuMode === 'dedicated')
+    analysis.requestedGpu !== modelOnGpu(settings)
   );
 }
 
@@ -77,8 +77,11 @@ export function GpuCard({
       {!dedicated && settings.beatModel === 'large' ? (
         <p className="hint">Without dedicated GPU mode the Large model runs on the CPU and may fall behind (watch Backlog).</p>
       ) : null}
-      {!dedicated && settings.beatModel !== 'large' ? (
-        <p className="hint">Zero and Live run fastest on CPU (wasm); visuals auto-detect your GPU. Turn on Dedicated GPU mode for WebGPU or 1.5x/2x scale.</p>
+      {settings.beatModel !== 'large' ? (
+        <p className="hint">
+          Zero and Live always run on the CPU (wasm), where they are fastest; visuals auto-detect your GPU.
+          {dedicated ? '' : ' Dedicated GPU mode adds 1.5x/2x scale and runs Large on WebGPU.'}
+        </p>
       ) : null}
       {needsReload(settings, analysis) ? (
         <button type="button" className="chip" onClick={() => window.location.reload()}>

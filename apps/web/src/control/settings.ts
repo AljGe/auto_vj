@@ -26,6 +26,8 @@ export interface Persisted {
   monitorAudio: boolean;
   midiInDeviceId: string | null;
   midiOutDeviceId: string | null;
+  /** Audio input for the Microphone source; null: the browser's default. */
+  audioInputId?: string | null;
   bridgeUrl: string;
   customScenes: SceneSpec[];
   sceneEnabled: Record<string, boolean>;
@@ -209,6 +211,7 @@ export function loadPersisted(): Persisted {
       monitorAudio: typeof parsed.monitorAudio === 'boolean' ? parsed.monitorAudio : true,
       midiInDeviceId: str(parsed.midiInDeviceId),
       midiOutDeviceId: str(parsed.midiOutDeviceId),
+      audioInputId: str(parsed.audioInputId),
       bridgeUrl: str(parsed.bridgeUrl) ?? DEFAULT_PERSISTED.bridgeUrl,
       customScenes: loadScenes(parsed.customScenes),
       sceneEnabled,

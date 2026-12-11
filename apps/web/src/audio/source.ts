@@ -1,15 +1,18 @@
+import { StreamResampler } from '@autovj/core';
 import processorSource from './capture-processor.js?raw';
+import { micConstraints, trackInputLatency } from './inputs';
 
 export class UnsupportedBrowserError extends Error {}
 
 export type SourceKind = 'mic' | 'system' | 'file' | 'demo';
 
-const ANALYSIS_RATE = 22050;
 /** Lead between scheduling a file and its first sample, so both contexts can start on it. */
 const FILE_START_LEAD = 0.15;
 /** Monitor/analysis disagreement (seconds) that triggers a re-sync of the monitor. */
 const MONITOR_TOLERANCE = 0.04;
 const MONITOR_CHECK_MS = 2000;
+/** Half the worklet resampler's kernel at 44.1-48 kHz. */
+const RESAMPLER_DELAY_MS = 0.75;
 
 /** Thrown inside a source start that was overtaken by a newer start or a stop. */
 class Superseded extends Error {}
@@ -38,20 +41,21 @@ function outputClock(ctx: AudioContext): { contextTime: number; performanceTime:
 }
 
 /**
- * Owns the 22.05 kHz analysis AudioContext and the capture worklet. Every
- * source feeds the same worklet node, whose port is handed to the analysis
- * worker (so this class never talks to the worklet itself).
+ * Owns the analysis AudioContext and the capture worklet. Every source feeds
+ * the same worklet node, whose port is handed to the analysis worker (so this
+ * class never talks to the worklet itself). The context runs at the device
+ * rate and the worklet downsamples to 22.05 kHz: a 22.05 kHz context would
+ * make the browser resample the microphone stream, which costs about 10 ms of
+ * latency and as much jitter.
  *
  * The analysis context is suspended whenever no source is connected: the
  * worklet then stops posting and the model does not run on silence.
  *
- * File monitoring does not go through the analysis context, which would
- * band-limit the music to 11 kHz. The file is decoded a second time by a
- * device-rate context and both copies are started for the same output-device
- * instant (AudioContext.getOutputTimestamp), so the audience hears the full
- * band at exactly the time the silent analysis copy "plays". Sync calibration
- * therefore means what it always did: the offset between the analysis
- * context's output and the picture.
+ * Files are monitored through a second device-rate context: both copies are
+ * started for the same output-device instant (AudioContext.getOutputTimestamp),
+ * so the audience hears the file at exactly the time the silent analysis copy
+ * "plays". Sync calibration therefore means what it always did: the offset
+ * between the analysis context's output and the picture.
  */
 export class AudioCapture {
   private ctx: AudioContext | null = null;
@@ -77,15 +81,11 @@ export class AudioCapture {
     if (!AudioContextCtor || typeof AudioWorkletNode === 'undefined') {
       throw new UnsupportedBrowserError('this browser has no AudioWorklet support');
     }
-    const ctx = new AudioContextCtor({ sampleRate: ANALYSIS_RATE, latencyHint: 'interactive' });
-    if (ctx.sampleRate !== ANALYSIS_RATE) {
-      await ctx.close();
-      throw new UnsupportedBrowserError(
-        `this browser does not provide a ${ANALYSIS_RATE} Hz AudioContext (got ${ctx.sampleRate} Hz)`,
-      );
-    }
+    // Device rate: the worklet downsamples to the analysis rate itself.
+    const ctx = new AudioContextCtor({ latencyHint: 'interactive' });
     try {
-      this.workletUrl = URL.createObjectURL(new Blob([processorSource], { type: 'text/javascript' }));
+      const resampler = `const StreamResampler = (${StreamResampler.toString()});\n`;
+      this.workletUrl = URL.createObjectURL(new Blob([resampler, processorSource], { type: 'text/javascript' }));
       await ctx.audioWorklet.addModule(this.workletUrl);
     } catch (err) {
       if (this.workletUrl) URL.revokeObjectURL(this.workletUrl);
@@ -114,20 +114,25 @@ export class AudioCapture {
     return node;
   }
 
-  async useMic(): Promise<void> {
+  /** Capture an input device (null: the browser's default), e.g. a line feed through an audio interface. */
+  async useMic(deviceId: string | null = null, deviceLabel = ''): Promise<void> {
     const session = this.begin();
     await this.create();
     if (!navigator.mediaDevices?.getUserMedia) {
       throw new Error('microphone capture needs a secure context (https or localhost)');
     }
-    const stream = await navigator.mediaDevices.getUserMedia({
-      audio: {
-        echoCancellation: false,
-        noiseSuppression: false,
-        autoGainControl: false,
-        channelCount: 1,
-      },
-    });
+    let stream: MediaStream;
+    try {
+      stream = await navigator.mediaDevices.getUserMedia({ audio: micConstraints(deviceId) });
+    } catch (err) {
+      const name = err instanceof Error ? err.name : '';
+      if (deviceId && (name === 'OverconstrainedError' || name === 'NotFoundError')) {
+        throw new Error(
+          `The audio input ${deviceLabel ? `"${deviceLabel}" ` : ''}is not connected. Plug it in or pick another input, then press Microphone again.`,
+        );
+      }
+      throw err;
+    }
     await this.attachStream(stream, session);
   }
 
@@ -207,6 +212,22 @@ export class AudioCapture {
     if (this.monitorGain && this.monitorCtx) {
       this.monitorGain.gain.setTargetAtTime(on ? 1 : 0, this.monitorCtx.currentTime, 0.015);
     }
+  }
+
+  /**
+   * Capture latency before the analysis sees the audio (ms): what the browser
+   * reports for the input track (`measured`: from track stats, not the nominal
+   * setting) plus the worklet resampler. Null with no captured stream: a file
+   * goes straight into the analysis.
+   */
+  inputLatency(): { ms: number; measured: boolean } | null {
+    const ctx = this.ctx;
+    const track = this.mediaStream?.getAudioTracks()[0] ?? null;
+    if (!ctx || !track) return null;
+    const reported = trackInputLatency(track);
+    if (!reported) return null;
+    const resampler = ctx.sampleRate === 22050 ? 0 : RESAMPLER_DELAY_MS;
+    return { ms: reported.ms + resampler, measured: reported.measured };
   }
 
   get sampleRate(): number {

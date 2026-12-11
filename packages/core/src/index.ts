@@ -1,4 +1,5 @@
 export * from './mel/frontend';
+export * from './mel/resampler';
 export * from './model/runner';
 export * from './model/sclm';
 export * from './features/envelopes';

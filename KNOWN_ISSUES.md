@@ -12,7 +12,9 @@ devices in Chromium.
   full-rate file monitor and the 22.05 kHz analysis copy (`getOutputTimestamp()` and
   the 2 s drift re-sync path).
 - Real MIDI ports: timestamped clock out, clock in.
-- Real-GPU frame costs (December 2026 performance pass) were measured only through WSL:
+- Native Windows (ANGLE D3D11) numbers for both GPUs of the test laptop are in
+  "Native Windows pass" under Performance; the bullet below is the earlier WSL pass.
+- Real-GPU frame costs (December 2026 performance pass) were first measured through WSL:
   Chromium -> ANGLE (GL) -> Mesa d3d12 -> an RTX 3080 Laptop GPU and the Intel UHD
   integrated GPU of the same laptop, whole pipeline (scene, bloom, composite) at
   1920x1080, interleaved against the previous build. Native Windows Chrome uses a different
@@ -201,6 +203,31 @@ earlier version that switched its loudness every 100 ms hurt the director far mo
 - Clipping was simulated with `tanh` only, not with real converter clipping or the
   operating system's own processing (Windows audio enhancements, macOS voice isolation),
   which the browser's capture constraints do not turn off.
+
+## Audio input choice
+
+- The Input picker and stereo capture (`channelCount: { ideal: 2 }`, mixed to mono by the
+  capture node) were checked with Chromium's fake audio devices only, which are mono. A
+  real audio interface (stereo line feed, its Windows driver's buffer size, 48 kHz
+  setting) was not tried; whether Chrome on Windows delivers both channels of an
+  interface's input pair is unverified.
+- Chrome uses the interface through WASAPI shared mode, not ASIO; the interface's own
+  low-latency ASIO path does not apply to the browser.
+
+## Latency readout
+
+- Chrome's `track.stats` latency is in milliseconds; `getSettings().latency` is in seconds
+  and nominal (always 10 ms here). Measured on native Windows Chromium 158 with the
+  laptop's Realtek microphone: 10.1-10.9 ms average. Chromium's fake capture device
+  reports meaningless figures (0.2-0.4 ms on Linux, 0.1-2.8 s on Windows), so the e2e test
+  only checks the output-side rows. A real audio interface (MOTU) was not measured.
+- "Sound to reaction" is a model, not an optical measurement. Checked on native Windows
+  Chromium against the benchmark harness's own per-frame timing (fake audio, 1080p,
+  60 Hz): RTX 33 ms in the HUD vs 33.7 ms p50 in the harness, Intel UHD 47 ms vs 42.9 ms.
+  The harness stops at GPU completion; the HUD adds the wait for the next refresh. The
+  frame-done probe polls every 2 ms (clamped to about 4 ms by the browser), so "Frame
+  drawn" reads 1-3 ms high (RTX 8.8 vs 8.1 ms, Intel 22.4 vs 19.4 ms).
+- Scan-out, display processing and the PA are not in the total.
 
 ## Timing
 
@@ -832,11 +859,10 @@ GPU. Budget 20 ms a step.
   transient peak latching in `ShowState`; batched WebGPU KV ring copies; sparse CSR mel
   filterbank; and optimizations in the heaviest scene and transition (`shatter`,
   `glass-drain`, `chomp`, `zoom`) shaders.
-- Still unverified: real audio capture devices, real MIDI hardware, Intel UHD on native
-  Windows D3D11 (this laptop's Windows DXGI/Optimus routes `chrome.exe` to the RTX 3080
-  even with `--force_low_power_gpu`; testing Intel UHD on Windows requires assigning a
-  browser binary to Power Saving in Windows Graphics Settings), macOS Metal, and
-  Linux-native GPU drivers. Compositor presentation and display scan-out delay sit
+- Still unverified: real audio capture devices, real MIDI hardware, macOS Metal, and
+  Linux-native GPU drivers. (Intel UHD on native Windows D3D11 is now measured: Optimus
+  routes `chrome.exe` to the RTX 3080 whatever the power-preference flags say, but
+  `--use-adapter-luid` selects the adapter; see "Native Windows pass".) Compositor presentation and display scan-out delay sit
   outside browser JS timing and remain compensated by `visualOffsetMs` (with the guided
   3-step Sync wizard in `SyncCard.tsx` + 120 BPM `SoundcheckClick` + venue presets; the
   wizard's audio click and dual projector/WLED flash were verified in Playwright, not yet
@@ -860,6 +886,75 @@ GPU. Budget 20 ms a step.
 - `env` goes directly from the analysis worker to the output window over `autovj-live`
   at ~172 Hz against ~60 fps; the mel filterbank is now sparse (CSR), while the FFT is
   still complex-input (< 1 % of budget).
+
+### Native Windows pass (December 2026, second)
+
+Native Windows Chromium 158 driven from WSL, headless (`--headless=new`), 1920x1080,
+`edm128_48000.wav` as a fake microphone, interleaved old/new builds over two rounds.
+Adapters chosen with `--use-adapter-luid`: RTX 3080 Laptop GPU and Intel UHD (Tiger Lake,
+both ANGLE D3D11/FXC), WARP (Microsoft Basic Render Driver) and SwiftShader. Headless
+Chromium has no real display or audio device: compositor, present and scan-out delay, and
+the WASAPI capture path, are not in these numbers.
+
+- Scene GPU time at 1080p, scale 1 (timer queries): RTX every scene 0.2-4.6 ms
+  (`petal-garden` 4.6, `superbloom` 4.5), composite 0.3-0.5 ms. Intel the depthscapes
+  `forest-moon`, `fallen-rex`, `lake-portal`, `road-apparition` 37-39 ms, `ashen-grove`,
+  `meadow-veil`, `petal-garden`, `megalodon`, `rainbow-stag` 32-35 ms, `bloom-3d` 24 ms,
+  `superbloom` 14 ms, composite 1.4 ms; crossfades `chomp` 47, `glass-drain` 36,
+  `shatter` 35 ms. WARP `plasma` 48, `tunnel` 73, `petal-garden` 255, `superbloom` 343 ms,
+  composite at 1080p 15.6 ms; SwiftShader about twice WARP. The depthscapes are still the
+  heaviest scenes on Intel and run at scale 0.5-0.75 there; their shader was not changed.
+- Cold start (fresh profile): 33.5-34.6 s (RTX) and 39.8-43 s (Intel) until warm with two compiles
+  in flight; four cut it to 26.5 s and 30.6 s, eight gained nothing more. A reused
+  profile (Chrome's GPU shader cache) is warm in 2-7 s.
+- Cuts through transitions outside the eight warmed ones compiled on the frame of the
+  cut: on a cold profile 850-1017 ms frames (`chomp`, `egg-hatch`) and 100-233 ms
+  (`glass-drain`, `shatter`), and the GPU timer counted the stall, so even the RTX
+  dropped to scale 0.65. All transitions now compile in the background after warm-up
+  (and on cue arrival); over ten such cuts the longest frame was 17.8 ms (Intel) and
+  17.1 ms (RTX), none over 25 ms. A cut in the first seconds after warm-up, before the
+  background compile reaches its transition, still compiles it then (shorter, as the
+  compile started on the cue), and a frame that compiles is left out of the scale
+  controller's timing.
+- Output window process: the output was opened with an opener and shared the control
+  page's renderer main thread. A 200 ms busy loop each second on the control page froze the
+  output for 200 ms (Intel: 50 fps, longest frame 205 ms); opened with `noopener` the
+  output stayed at 60 fps (longest frame 59 ms, a director cut). Without a window handle a
+  blocked pop-up is reported after 8 s with no output connecting, and the control page
+  can only ask the output to come to the front or close (`raise`) over the channel.
+- GPU frames in flight 2 -> 1, Intel, heavy scene held: modelled input-to-GPU-done latency
+  p95 77-84 -> 56-61 ms (`superbloom`), 65-74 -> 58 ms (`forest-moon`), p50 2-7 ms lower,
+  99th-percentile frame interval 52-77 -> 38-49 ms; no change in frame count. RTX neutral.
+- Analysis context: a 48 kHz -> 22.05 kHz MediaStream path into an AudioContext measured
+  30.2 ms (max 40.2) against 20.0 ms (max 20.7) for 48 -> 48 kHz (impulse between two
+  contexts, headless Chromium, fake audio device). The context now runs at the device
+  rate and the capture worklet downsamples (`StreamResampler`, Kaiser-windowed sinc,
+  74 taps at 48 kHz, 0.75 ms delay). On the three fixtures resampled from their 48 kHz
+  renders it matches scipy `resample_poly` in beat F, downbeat F and the state timeline
+  exactly. In the browser the envelope arrival p95 went from 13-14 ms to 7.3-7.7 ms and the
+  beat lead from 0.5-1.5 ms to 3.6-4.3 ms; the absolute gain on a real microphone through
+  WASAPI was not measured. Visual offsets calibrated before this change are about 10 ms
+  too large; run the Sync wizard again.
+- WebGPU beat model (Dedicated GPU mode): Zero on the RTX took 21.9 ms a step (p95 30) with
+  a backlog of 33 and beats reported 196 ms late; on Intel 30.6 ms and 465 ms late; Live
+  15.9 ms (RTX) and 46.4 ms (Intel). Wasm: 5-8 ms, no backlog. Zero and Live now stay on
+  wasm in every mode; Large still goes to WebGPU in Dedicated mode and is unmeasured
+  there (its ONNX graph is not in the repository).
+- Whole pipeline, final against previous build (director on, previews on, modelled
+  input-to-GPU-done latency without capture and display): Intel p50 42.6/37.6 ->
+  38.6/41.5 ms, p95 91.9/77.2 -> 63.4/66.9 ms, slowest 1 % of frames 71/55 -> 41/50 ms;
+  RTX p95 48.2/49.8 -> 46.3/46.4 ms. WARP: 78 -> 44 ms p50 at a steady 30 fps with the
+  640x360 canvas, falling to 13-16 fps on a heavy scene at scale 0.4 (the old build ran
+  34-38 fps at 0.4 on light scenes and 5 fps on heavy ones).
+- `tools/windows/launch.ps1` was run with `-List` and `-DryRun` only: it found the three
+  adapters and built the same `--use-adapter-luid` values the benchmarks used. A real
+  start, and Chrome, Brave and Edge (not installed here), were not tried. LUIDs come from
+  `HKLM\SOFTWARE\Microsoft\DirectX`, which held stale zero entries next to the current
+  ones on this machine.
+- Not done: `desynchronized` canvas and DirectComposition overlay promotion were not
+  measured (headless has no presentation); the sting overlay above the canvas may keep
+  the canvas from being promoted. The control window's live preview still renders in the
+  same GPU process as the output (one browser can drive only one adapter).
 
 ## Feel features (December 2026)
 

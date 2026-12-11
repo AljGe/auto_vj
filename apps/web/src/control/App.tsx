@@ -392,6 +392,23 @@ export function App({ engine }: { engine: ControlEngine }) {
             ) : (
               <p className="hint">Everything runs locally. No audio leaves this machine.</p>
             )}
+            <Row label="Input">
+              <select
+                data-testid="audio-input"
+                value={state.audioInputId ?? ''}
+                onChange={(e) => engine.selectAudioInput(e.target.value || null)}
+              >
+                <option value="">System default</option>
+                {state.audioInputs.map((d) => (
+                  <option key={d.id} value={d.id}>
+                    {d.label}
+                  </option>
+                ))}
+                {state.audioInputId && !state.audioInputs.some((d) => d.id === state.audioInputId) ? (
+                  <option value={state.audioInputId}>Saved input (not connected)</option>
+                ) : null}
+              </select>
+            </Row>
             <div className="buttons">
               <button type="button" disabled={sourcesDisabled} onClick={() => void engine.startMic()}>
                 Microphone
@@ -422,6 +439,11 @@ export function App({ engine }: { engine: ControlEngine }) {
               System audio: in the browser picker choose the tab that plays the music and tick
               &ldquo;Also share tab audio&rdquo;, or the entire screen and tick &ldquo;Share system
               audio&rdquo; (Windows only). A shared window carries no audio.
+            </p>
+            <p className="hint">
+              Input is what Microphone captures: a line feed from the mixer or controller through
+              an audio interface tracks best (set the interface to 48 kHz). Device names appear
+              after the first start.
             </p>
             <p className="hint">Drag an audio file anywhere on this card to play it.</p>
           </section>
