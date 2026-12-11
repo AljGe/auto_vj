@@ -79,8 +79,12 @@ describe('built-in scenes', () => {
         expect(p.max).toBe(1);
         expect(p.default).toBeGreaterThanOrEqual(0);
         expect(p.default).toBeLessThanOrEqual(1);
-        expect(scene.source).toContain(`uParams[${i}]`);
+        if (!scene.splat) expect(scene.source).toContain(`uParams[${i}]`);
       });
+      if (scene.splat) {
+        expect(scene.splat.url).toMatch(/\.spz$/);
+        continue;
+      }
       expect(scene.source).toContain('void mainImage');
       // iChannel0 is the previous frame, or a fourth image in a scene without feedback.
       const fourthImage = !scene.feedback && (scene.images?.length ?? 0) >= 4;
@@ -90,6 +94,7 @@ describe('built-in scenes', () => {
 
   it('never multiplies a clock by a changing rate', () => {
     for (const scene of BUILT_IN_SCENES) {
+      if (scene.source === undefined) continue;
       expect(scene.source).not.toMatch(/uSceneTime\s*\*\s*\([^)]*u(Energy|Tension|Kick|Mid|Air|Snare)/);
     }
   });
@@ -105,7 +110,10 @@ describe('built-in scenes', () => {
     // exponent; every base must be lifted by max(..., 1e-6) or be a literal.
     const unsafe = /pow\(\s*(?!max\(|10\.0\b)/g;
     const code = (source: string) => source.replace(/\/\*[\s\S]*?\*\/|\/\/[^\n]*/g, '');
-    const sources = [...BUILT_IN_SCENES.map((s) => [s.id, s.source!] as const), ...PASSES];
+    const sources = [
+      ...BUILT_IN_SCENES.filter((s) => s.source !== undefined).map((s) => [s.id, s.source!] as const),
+      ...PASSES,
+    ];
     for (const [id, raw] of sources) {
       const source = code(raw);
       for (const match of source.matchAll(unsafe)) {
@@ -116,7 +124,9 @@ describe('built-in scenes', () => {
   });
 
   it('never squares a signed expression with pow()', () => {
-    for (const scene of BUILT_IN_SCENES) expect(scene.source).not.toMatch(/exp\(\s*-\s*pow\(/);
+    for (const scene of BUILT_IN_SCENES) {
+      if (scene.source !== undefined) expect(scene.source).not.toMatch(/exp\(\s*-\s*pow\(/);
+    }
     for (const [, source] of PASSES) expect(source).not.toMatch(/exp\(\s*-\s*pow\(/);
   });
 
@@ -134,6 +144,8 @@ describe('built-in scenes', () => {
       'starfield-warp',
     ]);
     expect(byId.get('suburb-portal')?.enabled).toBe(true);
+    expect(byId.get('suburb-portal-3d')?.enabled).toBe(true);
+    expect(byId.get('road-apparition-3d')?.enabled).toBe(true);
     expect(byId.get('ridge-omen')?.enabled).toBe(true);
     expect(byId.get('riser-rings')?.styles).toEqual(['warehouse', 'bloom']);
     for (const id of ['hyperbloom', 'superbloom', 'bloom-3d', 'petal-morph', 'petal-garden', 'bloom-vortex', 'bloom-prism', 'bloom-chain']) {

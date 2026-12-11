@@ -1,0 +1,22 @@
+{
+  "id": "megalodon",
+  "format": "spz-v2",
+  "coord": "RUB",
+  "colorSpace": "sRGB",
+  "rawCount": 1179648,
+  "count": 1175470,
+  "bytes": 14169443,
+  "width": 2752,
+  "height": 1536,
+  "focalPx": 2185.27,
+  "fovYDeg": 38.73,
+  "depth": {
+    "q05": 1.483,
+    "q25": 2.47,
+    "q50": 6.866,
+    "q75": 81.573,
+    "q95": 115.8
+  },
+  "focusDepth": 3.558,
+  "inferSeconds": 8.55
+}

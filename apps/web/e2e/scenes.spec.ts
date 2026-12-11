@@ -24,7 +24,8 @@ test('scene thumbnails render, run live on hover and cut on click', async ({ pag
 
   const tiles = page.locator('.tile:not(.off)');
   expect(await tiles.count()).toBeGreaterThan(10);
-  // Every enabled still is drawn within a few seconds of start.
+  // Every enabled still is drawn once its assets load; the 3D splat scenes fetch
+  // ~15 MB each, so the whole set takes longer than the shader-only scenes.
   await expect
     .poll(
       async () => {
@@ -32,7 +33,7 @@ test('scene thumbnails render, run live on hover and cut on click', async ({ pag
         const values = await Promise.all(canvases.map(brightness));
         return values.filter((v) => v > 3).length;
       },
-      { timeout: 30_000, intervals: [1000] },
+      { timeout: 90_000, intervals: [1000] },
     )
     .toBe(await tiles.count());
 

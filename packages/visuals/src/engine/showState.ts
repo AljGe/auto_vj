@@ -34,6 +34,36 @@ export interface SceneVideo {
   burstRate?: number;
 }
 
+export interface SceneSplat {
+  /** Same-origin URL to a compressed Niantic SPZ v2 Gaussian splat scene. */
+  url: string;
+  /** Metric focus distance (meters) the 6-DoF camera pivots around. */
+  focusDepth?: number;
+  /** Vertical field of view of the reference camera in degrees. */
+  fovYDeg?: number;
+  /** Multiplier on orbital / dolly camera amplitude (default 1). */
+  orbit?: number;
+  /** Linear RGB twilight light tint for metric fog, halation and sanctuary glow. */
+  tint?: [number, number, number];
+  /** World-space unit direction from origin toward the scene's light source / sky portal (RUB). */
+  lightDir?: [number, number, number];
+  /** Volumetric laser beam colour (x < 0: rainbow per beam). */
+  laser?: [number, number, number];
+  /** Optional Female Pentimento 3D world actor overlay. */
+  actor?:
+    | 'forest-moon'
+    | 'ashen-grove'
+    | 'fallen-rex'
+    | 'megalodon'
+    | 'rainbow-stag'
+    | 'road-apparition'
+    | 'lake-portal'
+    | 'meadow-veil'
+    | 'barren'
+    | 'suburb'
+    | 'ridge';
+}
+
 export interface SceneSpec {
   id: string;
   name: string;
@@ -44,6 +74,8 @@ export interface SceneSpec {
   enabled: boolean;
   params: SceneParam[];
   source?: string;
+  /** Optional 3D Gaussian Splat (.spz) scene rendered via the WebGL2 SplatPass. */
+  splat?: SceneSplat;
   /** Optional tiny GPU pre-pass executed right before the main shader and bound to `uPrepass`. */
   prepass?: ScenePrepass;
   /**

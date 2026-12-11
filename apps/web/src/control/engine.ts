@@ -1331,14 +1331,14 @@ export class ControlEngine {
   private postScenes(scenes: SceneSpec[]): void {
     let full = scenes.length !== this.sentSceneSources.size;
     for (const scene of scenes) {
-      if (this.sentSceneSources.get(scene.id) !== (scene.source ?? '')) {
+      if (this.sentSceneSources.get(scene.id) !== (scene.source ?? scene.splat?.url ?? '')) {
         full = true;
         break;
       }
     }
     if (full) {
       this.sentSceneSources.clear();
-      for (const scene of scenes) this.sentSceneSources.set(scene.id, scene.source ?? '');
+      for (const scene of scenes) this.sentSceneSources.set(scene.id, scene.source ?? scene.splat?.url ?? '');
       this.channel.post({ t: 'scenes', scenes });
       return;
     }

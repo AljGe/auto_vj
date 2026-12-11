@@ -40,6 +40,7 @@ import {
 import { pickVictim } from './imageCache';
 import type { CachedImage } from './imageCache';
 import { reducePalette } from './sample';
+import { SplatPass } from './splatPass';
 
 export interface RendererOptions {
   /** Total bytes of decoded scene images kept in GPU textures (default 256 MiB). */
@@ -346,10 +347,12 @@ export class Renderer {
   /** Per-slot scratch: the video bound to each channel this frame. */
   private readonly vidEntries: (VideoEntry | undefined)[] = [undefined, undefined, undefined, undefined];
   private readonly colorPixels = new Uint8Array(4 * COLOR_BLOCK * COLOR_BLOCK * 4);
+  private readonly splatPass: SplatPass;
 
   constructor(canvas: HTMLCanvasElement, options: RendererOptions = {}) {
     this.canvas = canvas;
     this.maxImageBytes = options.maxImageBytes ?? 256 * 1024 * 1024;
+    this.splatPass = new SplatPass(Math.max(48 * 1024 * 1024, Math.floor(this.maxImageBytes * 0.5)));
     this.maxImageDim = options.maxImageDim ?? 0;
     this.eager = options.eager !== false;
     if (!this.eager) this.warmTransitions = false;
@@ -471,6 +474,7 @@ export class Renderer {
     this.transitions.clear();
     this.images.clear();
     this.imageBytes = 0;
+    this.splatPass.dropHandles();
     this.clearVideos(false);
     this.bloom = [];
     for (const slot of this.slots) {
@@ -596,6 +600,8 @@ export class Renderer {
   prepareCue(sceneId: string, fx: string | undefined): void {
     const gl = this.gl;
     if (!gl || !this.ok || this.disposed) return;
+    const spec = this.sceneById.get(sceneId);
+    if (spec?.splat) this.splatPass.ensureLoaded(gl, spec.splat.url, this.frameCounter);
     const i = this.compileQueue.findIndex((s) => s.id === sceneId);
     if (i > 0) this.compileQueue.unshift(...this.compileQueue.splice(i, 1));
     if (!fx || !TRANSITION_IDS.includes(fx) || this.transitions.has(fx) || this.compilingTransition?.id === fx) return;
@@ -634,6 +640,7 @@ export class Renderer {
       this.dropImages();
     }
     this.maxImageBytes = maxBytes;
+    this.splatPass.setBudget(Math.max(48 * 1024 * 1024, Math.floor(maxBytes * 0.5)));
     this.evictOverBudget();
   }
 
@@ -672,15 +679,17 @@ export class Renderer {
     this.loadImage(image);
   }
 
-  /** True once every image of the scene has loaded or failed (also with none). */
+  /** True once every image (or splat) of the scene has loaded or failed (also with none). */
   imagesReady(id: string): boolean {
     const spec = this.sceneById.get(id);
+    if (spec?.splat && !this.splatPass.isDone(spec.splat.url)) return false;
     return (spec?.images ?? []).every((image) => this.images.get(sceneImageUrl(image))?.done === true);
   }
 
   /** Delete every cached scene image texture; scenes reload theirs on the next frame. */
   evictImages(): void {
     this.dropImages();
+    this.splatPass.evictAll(this.gl);
     this.activeImageUrls.clear();
     this.clearVideos(true);
   }
@@ -1449,6 +1458,7 @@ export class Renderer {
 
   /** Where a scene's program stands: not started, compiling, ready or failed. */
   sceneStatus(id: string): 'none' | SceneProgram['status'] {
+    if (this.sceneById.get(id)?.splat) return 'ready';
     return this.programs.get(id)?.status ?? 'none';
   }
 
@@ -1698,6 +1708,28 @@ export class Renderer {
           gl.clear(gl.COLOR_BUFFER_BIT);
         }
       }
+    }
+    if (spec?.splat && slot.targets) {
+      const write = slot.targets[1 - slot.write];
+      const actorRef = spec.images?.[0];
+      const actorImg = actorRef !== undefined ? this.images.get(sceneImageUrl(actorRef)) : undefined;
+      this.splatPass.draw(gl, f, state, spec.splat, {
+        destFbo: write.fbo,
+        width: write.w,
+        height: write.h,
+        frameCounter: this.frameCounter,
+        floatTargets: this.floatTargets,
+        renderScale: this.sceneScale,
+        noiseTex: this.noiseTex,
+        blackTex: this.blackTex,
+        actorTex: actorImg?.tex ?? null,
+        actorW: actorImg?.w ?? 0,
+        actorH: actorImg?.h ?? 0,
+        restoreVao: this.vao,
+      });
+      slot.write = 1 - slot.write;
+      slot.last = slot.write;
+      return slot;
     }
     if (!spec || !program || !program.program || !program.locations || !slot.targets) return slot;
 
@@ -2208,6 +2240,7 @@ export class Renderer {
       if (pre.program) gl.deleteProgram(pre.program);
     }
     this.prepassPrograms.clear();
+    this.splatPass.dispose(gl);
     for (const p of this.transitions.values()) if (p) gl.deleteProgram(p.program);
     this.transitions.clear();
     for (const p of [this.composite, this.prefilter, this.down, this.up, this.border, this.copy, this.hiZBase, this.hiZDown]) {

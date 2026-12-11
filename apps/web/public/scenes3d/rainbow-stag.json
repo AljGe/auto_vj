@@ -1,0 +1,22 @@
+{
+  "id": "rainbow-stag",
+  "format": "spz-v2",
+  "coord": "RUB",
+  "colorSpace": "sRGB",
+  "rawCount": 1179648,
+  "count": 1171278,
+  "bytes": 14690921,
+  "width": 2752,
+  "height": 1536,
+  "focalPx": 2185.27,
+  "fovYDeg": 38.73,
+  "depth": {
+    "q05": 2.251,
+    "q25": 5.094,
+    "q50": 30.393,
+    "q75": 113.438,
+    "q95": 167.678
+  },
+  "focusDepth": 5.403,
+  "inferSeconds": 6.7
+}

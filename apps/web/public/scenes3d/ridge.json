@@ -1,0 +1,22 @@
+{
+  "id": "ridge",
+  "format": "spz-v2",
+  "coord": "RUB",
+  "colorSpace": "sRGB",
+  "rawCount": 1179648,
+  "count": 1178462,
+  "bytes": 15344406,
+  "width": 2752,
+  "height": 1536,
+  "focalPx": 2185.27,
+  "fovYDeg": 38.73,
+  "depth": {
+    "q05": 23.414,
+    "q25": 43.449,
+    "q50": 144.61,
+    "q75": 347.479,
+    "q95": 355.641
+  },
+  "focusDepth": 56.194,
+  "inferSeconds": 6.4
+}

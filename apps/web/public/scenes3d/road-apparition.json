@@ -1,0 +1,22 @@
+{
+  "id": "road-apparition",
+  "format": "spz-v2",
+  "coord": "RUB",
+  "colorSpace": "sRGB",
+  "rawCount": 1179648,
+  "count": 1176396,
+  "bytes": 14582415,
+  "width": 1344,
+  "height": 756,
+  "focalPx": 1069.21,
+  "fovYDeg": 38.94,
+  "depth": {
+    "q05": 4.743,
+    "q25": 8.529,
+    "q50": 12.269,
+    "q75": 24.498,
+    "q95": 292.425
+  },
+  "focusDepth": 11.384,
+  "inferSeconds": 6.46
+}

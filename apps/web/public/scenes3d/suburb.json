@@ -1,0 +1,22 @@
+{
+  "id": "suburb",
+  "format": "spz-v2",
+  "coord": "RUB",
+  "colorSpace": "sRGB",
+  "rawCount": 1179648,
+  "count": 1178601,
+  "bytes": 15091643,
+  "width": 1344,
+  "height": 756,
+  "focalPx": 1069.21,
+  "fovYDeg": 38.94,
+  "depth": {
+    "q05": 12.704,
+    "q25": 52.621,
+    "q50": 142.562,
+    "q75": 339.207,
+    "q95": 358.161
+  },
+  "focusDepth": 30.49,
+  "inferSeconds": 7.92
+}

@@ -52,7 +52,7 @@ function params(spec: SceneSpec): number[] {
 }
 
 function sceneKey(spec: SceneSpec): string {
-  return `${spec.source?.length ?? 0}:${hash(spec.source ?? '')}:${spec.params.map((p) => p.default).join(',')}`;
+  return `${spec.source?.length ?? 0}:${hash(spec.source ?? '')}:${spec.splat?.url ?? ''}:${spec.params.map((p) => p.default).join(',')}`;
 }
 
 export class ScenePreviews {
@@ -112,9 +112,12 @@ export class ScenePreviews {
     this.scenes = scenes;
     this.byId = new Map(scenes.map((s) => [s.id, s]));
     for (const id of [...this.stills.keys()]) if (!this.byId.has(id)) this.stills.delete(id);
-    for (const id of [...this.failed]) if (this.byId.get(id)?.source === undefined) this.failed.delete(id);
+    for (const id of [...this.failed]) {
+      const s = this.byId.get(id);
+      if (!s || (s.source === undefined && s.splat === undefined)) this.failed.delete(id);
+    }
     const stale = scenes
-      .filter((s) => s.enabled && s.source !== undefined && this.stills.get(s.id)?.key !== sceneKey(s))
+      .filter((s) => s.enabled && (s.source !== undefined || s.splat !== undefined) && this.stills.get(s.id)?.key !== sceneKey(s))
       .map((s) => s.id);
     this.queue = stale;
     if (this.job && !stale.includes(this.job.id)) this.job = null;
@@ -251,7 +254,7 @@ export class ScenePreviews {
         this.failed.delete(spec.id);
         this.job = null;
         // The still holds the picture now: the thumbnail textures are dead weight.
-        if ((spec.images?.length ?? 0) > 0) renderer.evictImages();
+        if ((spec.images?.length ?? 0) > 0 || spec.splat !== undefined) renderer.evictImages();
         this.paintStill(spec.id);
         return;
       }

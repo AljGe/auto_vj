@@ -1,0 +1,22 @@
+{
+  "id": "ashen-grove",
+  "format": "spz-v2",
+  "coord": "RUB",
+  "colorSpace": "sRGB",
+  "rawCount": 1179648,
+  "count": 1169245,
+  "bytes": 15172315,
+  "width": 2752,
+  "height": 1536,
+  "focalPx": 2185.27,
+  "fovYDeg": 38.73,
+  "depth": {
+    "q05": 3.057,
+    "q25": 19.756,
+    "q50": 62.415,
+    "q75": 102.929,
+    "q95": 156.07
+  },
+  "focusDepth": 7.337,
+  "inferSeconds": 6.9
+}

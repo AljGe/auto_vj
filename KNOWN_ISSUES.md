@@ -627,6 +627,37 @@ earlier version that switched its loudness every 100 ms hurt the director far mo
     pack plate depth into 8-bit `B` (can step on smooth slopes) and consume ~43 MB/scene VRAM;
     moving non-wire scenes to 1920-wide or higher-precision plate depth remains open.
   - Laser/portal HDR highlights remain unmeasured against a formal flash-safety limit.
+- 3D Gaussian Splat Inner Landscape scenes (all 11 scenes: `forest-moon-3d`,
+  `rainbow-stag-3d`, `barren-3d`, `megalodon-3d`, `fallen-rex-3d`, `suburb-portal-3d`,
+  `ridge-omen-3d`, `lake-portal-3d`, `meadow-veil-3d`, `ashen-grove-3d`,
+  `road-apparition-3d`; baked locally via Apple SHARP `tools/landscapes/sharp.py` inside
+  the `comfyui` Docker container on RTX 3080: unpruned ~1.17M valid splats packed as
+  Niantic SPZ v2, 14.17–15.34 MB each, 6.39–8.55 s inference/scene after checkpoint load;
+  two-pass MRT WebGL2 pipeline in `packages/visuals/src/renderer/splatPass.ts`,
+  `spz.ts`, `splatCamera.ts` and `splatFx.ts` with compact 32 B/splat GPU layout
+  (`RGBA32F` pos+alpha, normalized `RGBA16F`/`RG16F` covariances, pre-tonemapped `RGBA8`),
+  tight alpha-cutoff quads, premultiplied `RGBA16F` color + `R16F` inverse-depth MRT
+  (10 B/px), off-thread Blob Web Worker 14-bit AABB counting sort (7.90 ms vs 12.05 ms
+  sync in Node microbenchmark) with double-buffered index VBOs/VAOs, GPU-tier +
+  `renderScale`-driven importance-ordered progressive LOD, 64x2 3D laser/galvo-shadow
+  prepass, and 11 bespoke Female Pentimento 3D actors including unified analytical 3D
+  volumetric laser projections with swirling fog tomography on `fallen-rex-3d` (cross)
+  and `megalodon-3d` (triangle prism), stride-locked clearing-depth Luminous Stag on
+  `forest-moon-3d`, and pine-ridge wildfire/sanctuary/birch 3D lighting on
+  `ashen-grove-3d`): verified in headless Chromium on software WebGL (lavapipe) at
+  960x540 across all 11 scenes (`e2e/splats.spec.ts` passed in 1.8 m with zero
+  console/GL errors, 12.7–93.0% 2-pose frame change) and Vitest unit tests
+  (`packages/visuals/test/spz.test.ts`, 4/4 passed; 82/82 visuals tests), never measured
+  on real dGPU/iGPU hardware (RTX 3080 / Intel UHD) or in motion against real audio.
+  The `suburb` and `road-apparition` source photos were regenerated without utility poles
+  or powerlines (`suburb-clean.jpg`, `road-apparition-clean.jpg`); both 3D splats and both
+  2.5D depthscapes were re-baked from them (Depth Pro 2 depth, LaMa plate, sky matte at
+  1344x756, half the original 2752x1536), and the `suburb-portal-3d` wire-bypass workaround
+  was removed.
+  Real-GPU frame cost and Web Worker sort throughput under browser load remain unmeasured;
+  laser/portal/meteor HDR highlights remain unmeasured against a formal flash-safety limit.
+  Apple SHARP weights (`sharp_2572gikvuh.pt`) carry the Apple Machine Learning Research
+  License (non-commercial).
 
 - Inner landscape shadows behind foreground items (December 2026, seen in the demo at
   Drift 1): `ashen-grove` dark shadows behind the trunks; `fallen-rex` dark
@@ -634,7 +665,12 @@ earlier version that switched its loudness every 100 ms hurt the director far mo
   `lake-portal` a dark (against the sky matte) shadow behind the left tree crown;
   `suburb-portal` odd edges on the last layer against the sky matte, and the cables
   glisten (aliasing?); `road-apparition` fine except the cables in front of the dark wood,
-  which carry sky-matte-coloured shadows (the ones against the sky are fine);
+  which carry sky-matte-coloured shadows (the ones against the sky are fine). Both 2.5D
+  scenes were re-baked from the powerline-free photos (December 2026): the cable artifacts
+  are gone, and the two fixed poses the artifacts were found at — eye (0.05, 0) dolly 0.15
+  and eye (-0.05, 0.03) dolly -0.1 — plus 12 drift poses per scene at 960x540 and 2x
+  treeline crops show no odd sky-matte edges or sky-valued blotches; `plate.py --lift`
+  (0.01-0.05 %) and the default `clamp_far` are applied.
   `rainbow-stag` fine except an outline shadow on the stag itself; `forest-moon` many
   dark shadows behind the trees. Causes, found on 960x540 software WebGL stills at a fixed
   pose (eye 0.05, dolly 0.15), never in motion or on a real GPU:
