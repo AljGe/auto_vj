@@ -57,7 +57,7 @@ export default defineConfig({
   build: {
     target: 'es2022',
     rollupOptions: {
-      input: { index: 'index.html', output: 'output.html' },
+      input: { index: 'index.html', output: 'output.html', stage: 'stage.html', vj: 'vj.html', play: 'play.html' },
     },
   },
   server: { port: 5173, headers: crossOriginHeaders },

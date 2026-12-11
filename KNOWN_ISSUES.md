@@ -1068,3 +1068,21 @@ The correctness items from the audit are fixed; what is left is listed below.
   every `hello`/`ready` and on start.
 - `fitText` still forces one write-then-read layout check per text line on text sting start
   (the inner per-word `getComputedStyle` loop was removed).
+
+## Stage Mode, Bridge Hub, Mobile VJ Remote & Crowd Party App (Phases 1 & 2)
+
+- Verified with Vitest (`apps/bridge/src/qr.test.ts`, `hub.test.ts`, `crowd.test.ts`, `bridge.test.ts`),
+  Playwright (`apps/web/e2e/vj-remote.spec.ts` covering both Stage Mode + `/vj` remote and
+  `/play` crowd soundboard/doodle/shoutout/voting + VJ Crowd moderation across 4 browser pages,
+  plus `stings-unit.spec.ts`), and a native Windows Node v26.12.1 live smoke test of
+  `C:\auto-vj\bridge\dist\cli.js` (detected LAN IPv4 `192.168.1.174`, skipping WSL and Tailscale
+  interfaces, served `/vj`, `/stage`, `/play`, `/api/session`, `/api/vj/auth`, and
+  `launch.ps1 -Gpu dgpu -DryRun` resolved RTX 3080 LUID `0,70798` + native Chromium).
+- Still unverified on real hardware: live iOS/Android phones on `/vj` and `/play` over the
+  flat router LAN (note Windows Firewall requires the Wi-Fi/Ethernet profile to be set to
+  `Private`), live visible `start-party.ps1` launch, multi-guest load/touch-drawing feel on
+  real phone screens, and a real audio interface auto-starting in Stage Mode without a
+  first-time user gesture.
+- Soft phrase-synced crowd voting (`HostLink.checkPhraseVoteNudge`) is gated behind `autoDirector`,
+  a 45 s VJ override grace period, non-pinned style modes, and a `0.45 * influence` probability
+  cap; its musical feel on a live multi-hour set with real guests has not been tuned yet.

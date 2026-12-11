@@ -4,7 +4,7 @@
  */
 
 import { STYLE_IMPORTED } from '@autovj/core';
-import type { CueMsg, DirectorCommand, EnvMsg, GridMsg, ModMsg, StatMsg } from '@autovj/core';
+import type { CueMsg, DirectorCommand, EnvMsg, GridMsg, ModMsg, StatMsg, StrobeSubdivision } from '@autovj/core';
 import { BUILT_IN_SCENES, Renderer, ShowState } from '@autovj/visuals';
 import type { SceneSpec } from '@autovj/visuals';
 import type { WorkerToControl } from '../analysis/protocol';
@@ -17,11 +17,12 @@ import { nextBeatTime } from '../stings/timing';
 import { DEFAULT_STING, STING_LIMITS, normalizeSting } from '../stings/types';
 import type { StingDef } from '../stings/types';
 import { ChannelBus, LocalBus } from './bus';
-import type { ChannelMessage, OutputSettings } from './bus';
+import type { ChannelMessage, OutputSettings, QrOverlayState } from './bus';
 import { useDedicatedVisuals } from '../output/gpuProfile';
 import type { GpuTier } from '../output/gpuProfile';
 import { MidiPorts } from './midi';
 import { PerfWatch } from './perfWatch';
+import { HostLink } from '../remote/hostLink';
 import { previewBudget } from './previewBudget';
 import { ScenePreviews } from './scenePreviews';
 import { loadShowroomVideos } from './showroomVideos';
@@ -84,6 +85,13 @@ export class ControlEngine {
   private previewTimer: number | null = null;
   private bridge: WebSocket | null = null;
   private bridgeUrl = '';
+  private hostLink: HostLink | null = null;
+  private bridgeReconnectTimer: number | null = null;
+  private bridgeAutoReconnect = false;
+  /** Ephemeral crowd doodles & shoutouts merged onto the output sting layer without persisting to localStorage. */
+  private crowdDoodleStings: StingDef[] = [];
+  private crowdTextStings: StingDef[] = [];
+  private crowdStingWeights: Record<string, number> = {};
   private lastGrid: GridMsg | null = null;
   private lastMod: ModMsg | null = null;
   private lastEnv: EnvMsg | null = null;
@@ -229,7 +237,8 @@ export class ControlEngine {
     if (overlay) {
       this.previewLayer?.destroy();
       this.previewLayer = new StingLayer(overlay);
-      this.previewLayer.setStings(this.store.get().stings);
+      this.previewLayer.setStings(this.allOutputStings());
+      this.previewLayer.setWeights(this.crowdStingWeights);
     }
   }
 
@@ -497,6 +506,42 @@ export class ControlEngine {
     this.worker?.postMessage({ type: 'command', cmd });
   }
 
+  /** Fire a manual flash cue on output, preview and bridge. */
+  triggerFlash(amp = 1): void {
+    const clamped = Math.min(1, Math.max(0.1, Number.isFinite(amp) ? amp : 1));
+    const now = performance.now() / 1000;
+    const at = now + this.store.get().settings.visualOffsetMs / 1000;
+    const msg: ChannelMessage = { t: 'cue', type: 'cue', at, cue: { kind: 'flash', amp: clamped } };
+    this.channel.post(msg);
+    this.local.post(msg);
+    this.sendBridge({ t: 'cue', leadMs: Math.round((at - now) * 1000), name: 'flash', detail: clamped.toFixed(2) });
+  }
+
+  /** Toggle a manual tempo-locked strobe override; always respects the flash-safety cap. */
+  setManualStrobe(on: boolean, subdivision: StrobeSubdivision = 1): void {
+    const settings = this.store.get().settings;
+    const maxHz = on ? (settings.flashSafety ? 3 : 8) : 0;
+    const now = performance.now() / 1000;
+    const at = now + settings.visualOffsetMs / 1000;
+    const cue = { kind: 'strobe' as const, on, subdivision, maxHz };
+    const msg: ChannelMessage = { t: 'cue', type: 'cue', at, cue };
+    this.store.set({ manualStrobe: on });
+    this.channel.post(msg);
+    this.local.post(msg);
+    this.sendBridge({
+      t: 'cue',
+      leadMs: Math.round((at - now) * 1000),
+      name: 'strobe',
+      detail: `${on ? 'on' : 'off'}:${subdivision}:${maxHz.toFixed(2)}`,
+    });
+  }
+
+  /** Show or hide the corner QR code overlay on the output window. */
+  setQrOverlay(qr: QrOverlayState): void {
+    this.store.set({ qrOverlay: qr });
+    this.channel.post({ t: 'qrOverlay', qr });
+  }
+
   // --- stings ---------------------------------------------------------------
 
   selectSting(id: string | null): void {
@@ -574,13 +619,103 @@ export class ControlEngine {
     if (state.selectedSting === id) this.store.set({ selectedSting: this.store.get().stings[0]?.id ?? null });
   }
 
-  /**
-   * Play a sting by hand in the preview and the output window. Quantised, it
-   * starts on the next beat of the grid (computed here: the last grid message
-   * is all it takes); otherwise, or without a grid, now.
-   */
-  fireSting(id: string | null = this.store.get().selectedSting, quantise = true): void {
-    if (!id || !this.store.get().stings.some((s) => s.id === id)) return;
+  private allOutputStings(): StingDef[] {
+    return [...this.store.get().stings, ...this.crowdDoodleStings, ...this.crowdTextStings];
+  }
+
+  private pushOutputStings(): void {
+    const all = this.allOutputStings();
+    this.channel.post({ t: 'stings', stings: all });
+    this.previewLayer?.setStings(all);
+  }
+
+  /** Update active crowd doodles in StingLayer rotation and bounded sting probability weights. */
+  setCrowdSync(
+    doodles: ReadonlyArray<{ id: string; svg: string; preset: string }>,
+    weights: Record<string, number>,
+  ): void {
+    const nextDoodles: StingDef[] = [];
+    for (const d of doodles) {
+      const clean = sanitizeSvg(d.svg);
+      if (!clean.ok) continue;
+      const def = normalizeSting({
+        ...DEFAULT_STING,
+        id: `crowd-${d.id}`,
+        name: `Doodle ${d.id.slice(-4)}`,
+        svg: clean.svg,
+        preset: d.preset === 'drift' ? 'drift' : 'draw-on',
+        triggers: ['phrase', 'groove', 'peak'],
+        durBeats: 8,
+        scale: 0.45,
+        colour: 'original',
+        blend: 'plus-lighter',
+        glow: 0.35,
+        probability: 0.55,
+        world: 'any',
+      });
+      if (def) nextDoodles.push(def);
+    }
+    this.crowdDoodleStings = nextDoodles;
+    this.crowdStingWeights = weights;
+    this.pushOutputStings();
+    this.channel.post({ t: 'stingWeights', weights });
+    this.previewLayer?.setWeights(weights);
+  }
+
+  /** Fire an approved crowd kinetic text shoutout quantized to the next beat. */
+  fireCrowdText(id: string, text: string, preset: string): void {
+    const stingId = `crowd-${id}`;
+    const isWhisper = preset === 'whisper' || preset === 'breathe';
+    const def = normalizeSting({
+      ...DEFAULT_STING,
+      id: stingId,
+      name: text.slice(0, 32),
+      svg: '',
+      text,
+      preset: isWhisper ? 'whisper' : 'slam',
+      look: isWhisper ? 'whisper' : 'chrome',
+      font: isWhisper ? 'serif' : 'impact',
+      triggers: ['manual'],
+      durBeats: 8,
+      scale: isWhisper ? 0.5 : 0.65,
+      glow: 0,
+      world: 'any',
+    });
+    if (!def || !def.text) return;
+    this.crowdTextStings = [...this.crowdTextStings.filter((s) => s.id !== stingId), def].slice(-6);
+    this.pushOutputStings();
+    this.fireAnySting(stingId, true);
+  }
+
+  /** Fire an approved crowd neon doodle quantized to the next beat. */
+  fireCrowdDoodle(id: string, svg: string, preset: string): void {
+    const stingId = `crowd-${id}`;
+    if (!this.crowdDoodleStings.some((s) => s.id === stingId)) {
+      const clean = sanitizeSvg(svg);
+      if (!clean.ok) return;
+      const def = normalizeSting({
+        ...DEFAULT_STING,
+        id: stingId,
+        name: `Doodle ${id.slice(-4)}`,
+        svg: clean.svg,
+        preset: preset === 'drift' ? 'drift' : 'draw-on',
+        triggers: ['phrase', 'groove', 'peak'],
+        durBeats: 8,
+        scale: 0.45,
+        colour: 'original',
+        blend: 'plus-lighter',
+        glow: 0.35,
+        probability: 0.55,
+        world: 'any',
+      });
+      if (!def) return;
+      this.crowdDoodleStings = [...this.crowdDoodleStings, def];
+      this.pushOutputStings();
+    }
+    this.fireAnySting(stingId, true);
+  }
+
+  private fireAnySting(id: string, quantise: boolean): void {
     const now = performance.now() / 1000;
     const offsetMs = this.store.get().settings.visualOffsetMs;
     const next = nextBeatTime(now, this.lastGrid, offsetMs);
@@ -591,10 +726,19 @@ export class ControlEngine {
     this.sendBridge({ t: 'cue', leadMs: Math.round((at - now) * 1000), name: 'sting', detail: 'manual' });
   }
 
+  /**
+   * Play a sting by hand in the preview and the output window. Quantised, it
+   * starts on the next beat of the grid (computed here: the last grid message
+   * is all it takes); otherwise, or without a grid, now.
+   */
+  fireSting(id: string | null = this.store.get().selectedSting, quantise = true): void {
+    if (!id || !this.allOutputStings().some((s) => s.id === id)) return;
+    this.fireAnySting(id, quantise);
+  }
+
   private setStings(stings: StingDef[]): void {
     this.store.set({ stings });
-    this.channel.post({ t: 'stings', stings });
-    this.previewLayer?.setStings(stings);
+    this.pushOutputStings();
     this.persist();
   }
 
@@ -705,38 +849,64 @@ export class ControlEngine {
     this.persist();
   }
 
-  connectBridge(): void {
+  connectBridge(options: { autoReconnect?: boolean; stageMode?: boolean; onHostStatus?: (connected: boolean) => void } = {}): void {
     this.disconnectBridge();
-    try {
-      const ws = new WebSocket(this.bridgeUrl);
-      this.bridge = ws;
-      ws.onopen = () => {
-        this.store.set({ bridge: { url: this.bridgeUrl, connected: true } });
-        const settings = this.store.get().settings;
-        this.sendBridge({
-          t: 'wled',
-          offsetMs: settings.wledOffsetMs,
-          brightness: settings.wledBrightness,
-        });
-        void this.refreshWled();
-        this.startWledPoll();
-      };
-      ws.onclose = () => {
-        this.stopWledPoll();
+    this.bridgeAutoReconnect = options.autoReconnect === true;
+    const openDataSocket = (): void => {
+      try {
+        const ws = new WebSocket(this.bridgeUrl);
+        this.bridge = ws;
+        ws.onopen = () => {
+          this.store.set({ bridge: { url: this.bridgeUrl, connected: true } });
+          const settings = this.store.get().settings;
+          this.sendBridge({
+            t: 'wled',
+            offsetMs: settings.wledOffsetMs,
+            brightness: settings.wledBrightness,
+          });
+          void this.refreshWled();
+          this.startWledPoll();
+        };
+        ws.onclose = () => {
+          this.stopWledPoll();
+          if (this.bridge === ws) this.bridge = null;
+          this.store.set({ bridge: { url: this.bridgeUrl, connected: false } });
+          if (this.bridgeAutoReconnect && this.bridgeReconnectTimer === null) {
+            this.bridgeReconnectTimer = window.setTimeout(() => {
+              this.bridgeReconnectTimer = null;
+              if (this.bridgeAutoReconnect) openDataSocket();
+            }, 2000);
+          }
+        };
+        ws.onerror = () => {
+          this.stopWledPoll();
+          this.store.set({ bridge: { url: this.bridgeUrl, connected: false } });
+        };
+      } catch {
         this.store.set({ bridge: { url: this.bridgeUrl, connected: false } });
-      };
-      ws.onerror = () => {
-        this.stopWledPoll();
-        this.store.set({ bridge: { url: this.bridgeUrl, connected: false } });
-      };
-    } catch {
-      this.store.set({ bridge: { url: this.bridgeUrl, connected: false } });
-    }
+      }
+    };
+    openDataSocket();
+    this.hostLink = new HostLink(this, {
+      stageMode: options.stageMode,
+      autoReconnect: options.autoReconnect,
+      onStatus: (connected) => options.onHostStatus?.(connected),
+    });
+    this.hostLink.connect(this.bridgeUrl);
   }
 
   disconnectBridge(): void {
+    this.bridgeAutoReconnect = false;
+    if (this.bridgeReconnectTimer !== null) {
+      window.clearTimeout(this.bridgeReconnectTimer);
+      this.bridgeReconnectTimer = null;
+    }
     this.stopWledPoll();
+    this.hostLink?.dispose();
+    this.hostLink = null;
     if (this.bridge) {
+      this.bridge.onclose = null;
+      this.bridge.onerror = null;
       this.bridge.close();
       this.bridge = null;
     }
@@ -1053,6 +1223,10 @@ export class ControlEngine {
         if (msg.cue.kind === 'sting' && msg.cue.trigger === 'predrop') {
           // One bar ahead of the predicted drop.
           this.store.set({ predictedDropAt: msg.at + msg.cue.period * msg.cue.meter });
+        } else if (msg.cue.kind === 'cut') {
+          this.queueState({ liveScene: msg.cue.sceneId, liveFx: msg.cue.fx ?? '' });
+        } else if (msg.cue.kind === 'blackout') {
+          this.queueState({ blackout: msg.cue.on });
         }
         this.local.post({ ...msg, t: 'cue' });
         this.sendBridge(this.cueForBridge(msg));
@@ -1219,14 +1393,16 @@ export class ControlEngine {
     return {
       t: 'snapshot',
       timeOrigin: performance.timeOrigin,
-      stings: state.stings,
+      stings: this.allOutputStings(),
       stingCounts: this.previewLayer?.counts ?? {},
+      stingWeights: this.crowdStingWeights,
       grid: this.lastGrid,
       mod,
       env,
       scenes: state.scenes,
       settings: OUTPUT_SETTINGS(state.settings),
       visual,
+      qr: state.qrOverlay,
     };
   }
 
@@ -1262,8 +1438,17 @@ export class ControlEngine {
         this.previewFailed = [...(this.previewRenderer?.failedScenes ?? []), ...(this.scenePreviews?.failedScenes ?? [])];
         this.publishFailed();
       }
+      if (!this.previewRenderer) {
+        // Still keep liveScene/liveFx accurate in Stage Mode or with Previews off.
+        if (this.previewTicks % 8 === 0) {
+          const frame = this.preview.frame();
+          const onAir = frame.slotB ? frame.slotB.id : frame.slotA.id;
+          if (onAir !== this.store.get().liveScene) this.store.set({ liveScene: onAir });
+          if (frame.fx !== this.store.get().liveFx) this.store.set({ liveFx: frame.fx });
+        }
+        return;
+      }
       if (document.visibilityState !== 'visible') return;
-      if (!this.previewRenderer) return;
       // The same frame drives the picture and the stings above it, as in the
       // output window.
       const frame = this.preview.frame();

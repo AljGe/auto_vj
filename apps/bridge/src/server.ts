@@ -10,8 +10,11 @@ import { performance } from 'node:perf_hooks';
 import { fileURLToPath } from 'node:url';
 import osc from 'osc';
 import { WebSocketServer, WebSocket } from 'ws';
+import { CrowdEngine, type CrowdHostTrigger, type CrowdSettings } from './crowd.js';
+import { detectLanIpv4, generateSessionPin } from './lan.js';
 import { parseBridgeMessage, type BridgeMessage } from './messages.js';
 import { OscMap } from './oscMap.js';
+import { encodeQr } from './qr.js';
 import { detectWled, WledController, type WledTarget } from './wled.js';
 import { discoverWled, pickWledDevice, type WledDeviceInfo } from './discover.js';
 
@@ -40,14 +43,28 @@ const CROSS_ORIGIN_HEADERS: Record<string, string> = {
 };
 
 export const DEFAULT_HOST = '127.0.0.1';
-/** Largest WebSocket message accepted; real messages are a few hundred bytes. */
+/** Largest WebSocket message accepted on `/ws`; real messages are a few hundred bytes. */
 export const MAX_PAYLOAD_BYTES = 16 * 1024;
+/** Largest control-plane message on `/ws/host` and `/ws/vj` (scene catalog, SVG/shader import). */
+export const MAX_CONTROL_PAYLOAD_BYTES = 512 * 1024;
 const LOOPBACK_NAMES = ['localhost', '127.0.0.1', '[::1]'];
 const DEV_PORTS = [5173, 4173];
 const LOG_INTERVAL_MS = 5000;
 
 /** A WLED target; the controller and the CLI share one shape. */
 export type WledOptions = WledTarget;
+
+export interface SessionInfo {
+  lanHost: string | null;
+  port: number;
+  vjUrl: string;
+  crowdUrl: string;
+  vjQrRows: string[];
+  crowdQrRows: string[];
+  hostConnected: boolean;
+  vjCount: number;
+  crowdCount: number;
+}
 
 export interface BridgeOptions {
   /** Interface to listen on; loopback unless set. */
@@ -58,8 +75,12 @@ export interface BridgeOptions {
   staticDir?: string | null;
   /** Extra origins allowed to open the WebSocket, e.g. `https://vj.example`. */
   allowedOrigins?: string[];
-  /** When set, the WebSocket URL must carry `?token=<value>`. */
+  /** When set, `/ws` and `/api/wled` require `?token=<value>`, and it is also used for `/ws/vj`. */
   token?: string;
+  /** Explicit PIN/token for `/ws/vj` (defaults to `token`, else an auto-generated 6-digit PIN). */
+  vjToken?: string;
+  /** Optional JSON file where approved crowd doodles, bans and settings persist across restarts. */
+  sessionFile?: string | null;
   /** When set, the show is also rendered to a WLED bar over UDP realtime. */
   wled?: WledOptions;
   /** Called when the WLED target changes at runtime, so the caller can persist it. */
@@ -69,6 +90,10 @@ export interface BridgeOptions {
 export interface Bridge {
   host: string;
   port: number;
+  vjToken: string;
+  lanHost: string | null;
+  vjUrl: string;
+  crowdUrl: string;
   close(): Promise<void>;
 }
 
@@ -79,6 +104,17 @@ export function defaultStaticDir(): string {
 export function isLoopbackHost(host: string): boolean {
   const name = host.replace(/^\[|\]$/g, '').toLowerCase();
   return name === 'localhost' || name === '::1' || /^127(\.\d{1,3}){3}$/.test(name);
+}
+
+function isLoopbackRemote(req: http.IncomingMessage): boolean {
+  const remote = req.socket.remoteAddress ?? '';
+  const bare = remote.startsWith('::ffff:') ? remote.slice(7) : remote;
+  return isLoopbackHost(bare);
+}
+
+function rejectUpgrade(socket: import('node:stream').Duplex, status: number, message: string): void {
+  socket.write(`HTTP/1.1 ${status} ${message}\r\nConnection: close\r\n\r\n`);
+  socket.destroy();
 }
 
 /** True when a discovered device is the one a lost target described. */
@@ -185,6 +221,9 @@ export async function startBridge(options: BridgeOptions = {}): Promise<Bridge> 
   const host = options.host ?? DEFAULT_HOST;
   const target = { host: options.oscHost ?? '127.0.0.1', port: options.oscPort ?? 9000 };
   const token = options.token || null;
+  const vjToken = options.vjToken || token || generateSessionPin();
+  const crowd = new CrowdEngine({ sessionFile: options.sessionFile ?? null });
+  await crowd.load();
   const log = throttledLog();
 
   const udp = new osc.UDPPort({
@@ -259,6 +298,37 @@ export async function startBridge(options: BridgeOptions = {}): Promise<Bridge> 
   }
 
   let origins = new Set<string>();
+  let port = 0;
+  let lanHost: string | null = null;
+  let vjUrl = '';
+  let crowdUrl = '';
+  let vjQrRows: string[] = [];
+  let crowdQrRows: string[] = [];
+  let lastHostState: string | null = null;
+  let hostWss!: WebSocketServer;
+  let vjWss!: WebSocketServer;
+  let crowdWss!: WebSocketServer;
+
+  const sessionInfo = (): SessionInfo => ({
+    lanHost,
+    port,
+    vjUrl,
+    crowdUrl,
+    vjQrRows,
+    crowdQrRows,
+    hostConnected: hostWss ? hostWss.clients.size > 0 : false,
+    vjCount: vjWss ? vjWss.clients.size : 0,
+    crowdCount: crowdWss ? crowdWss.clients.size : 0,
+  });
+
+  const STATIC_ALIASES: Record<string, string> = {
+    '/vj': '/vj.html',
+    '/vj/': '/vj.html',
+    '/stage': '/stage.html',
+    '/stage/': '/stage.html',
+    '/play': '/play.html',
+    '/play/': '/play.html',
+  };
 
   const json = (res: http.ServerResponse, status: number, body: unknown): void => {
     res.statusCode = status;
@@ -370,6 +440,31 @@ export async function startBridge(options: BridgeOptions = {}): Promise<Bridge> 
       return;
     }
     const pathname = (req.url ?? '/').split(/[?#]/, 1)[0];
+    if (pathname === '/api/vj/auth' && req.method === 'GET') {
+      let url: URL;
+      try {
+        url = new URL(req.url ?? '/', 'http://localhost');
+      } catch {
+        return json(res, 400, { error: 'bad request' });
+      }
+      const ok = tokenMatches(vjToken, url.searchParams.get('token'));
+      return json(res, ok ? 200 : 401, { ok });
+    }
+    if (pathname === '/api/session' && req.method === 'GET') {
+      let url: URL;
+      try {
+        url = new URL(req.url ?? '/', 'http://localhost');
+      } catch {
+        return json(res, 400, { error: 'bad request' });
+      }
+      const given = url.searchParams.get('token');
+      const tokenOk = token
+        ? tokenMatches(token, given) || tokenMatches(vjToken, given)
+        : tokenMatches(vjToken, given);
+      const authorized = given !== null ? tokenOk : !token && isLoopbackRemote(req);
+      if (!authorized) return json(res, 401, { error: 'unauthorized' });
+      return json(res, 200, sessionInfo());
+    }
     if (pathname.startsWith('/api/wled')) {
       let url: URL;
       try {
@@ -377,7 +472,8 @@ export async function startBridge(options: BridgeOptions = {}): Promise<Bridge> 
       } catch {
         return json(res, 400, { error: 'bad request' });
       }
-      if (token && !tokenMatches(token, url.searchParams.get('token'))) {
+      const given = url.searchParams.get('token');
+      if (token && !tokenMatches(token, given) && !tokenMatches(vjToken, given)) {
         return json(res, 401, { error: 'unauthorized' });
       }
       return handleWledApi(req, res, url);
@@ -392,7 +488,8 @@ export async function startBridge(options: BridgeOptions = {}): Promise<Bridge> 
       return reply(405, 'method not allowed');
     }
     if (!staticDir) return reply(404, 'static files disabled');
-    const filePath = resolveStaticPath(staticDir, req.url ?? '/');
+    const aliasedUrl = STATIC_ALIASES[pathname] ?? (req.url ?? '/');
+    const filePath = resolveStaticPath(staticDir, aliasedUrl);
     if (filePath === 400) return reply(400, 'bad request');
     if (filePath === 403) return reply(403, 'forbidden');
     let st: Stats;
@@ -499,7 +596,6 @@ export async function startBridge(options: BridgeOptions = {}): Promise<Bridge> 
     isListening = true;
     listening.resolve();
   });
-  let port: number;
   try {
     await listening.promise;
     port = (server.address() as AddressInfo).port;
@@ -512,38 +608,100 @@ export async function startBridge(options: BridgeOptions = {}): Promise<Bridge> 
     throw err;
   }
   const loopbackOnly = isLoopbackHost(host);
+  const bareHost = host.replace(/^\[|\]$/g, '');
+  lanHost = loopbackOnly
+    ? detectLanIpv4()
+    : bareHost === '0.0.0.0' || bareHost === '::'
+      ? detectLanIpv4()
+      : bareHost;
+  const publicHost = loopbackOnly
+    ? 'localhost'
+    : lanHost
+      ? (lanHost.includes(':') ? `[${lanHost}]` : lanHost)
+      : 'localhost';
+  vjUrl = `http://${publicHost}:${port}/vj/?token=${encodeURIComponent(vjToken)}`;
+  crowdUrl = `http://${publicHost}:${port}/play`;
+  try {
+    vjQrRows = encodeQr(vjUrl);
+    crowdQrRows = encodeQr(crowdUrl);
+  } catch {
+    vjQrRows = [];
+    crowdQrRows = [];
+  }
 
-  const wss = new WebSocketServer({
-    server,
-    path: '/ws',
-    maxPayload: MAX_PAYLOAD_BYTES,
-    verifyClient: (info, done) => {
-      let given: string | null = null;
-      try {
-        given = new URL(info.req.url ?? '/', 'http://localhost').searchParams.get('token');
-      } catch {
-        // An unparsable target carries no token.
+  const broadcast = (clients: Set<WebSocket>, text: string, exclude?: WebSocket): void => {
+    for (const client of clients) {
+      if (client !== exclude && client.readyState === WebSocket.OPEN) {
+        client.send(text, (err) => {
+          if (err) log(`bridge: relay failed: ${err.message}`);
+        });
       }
+    }
+  };
+
+  const wss = new WebSocketServer({ noServer: true, maxPayload: MAX_PAYLOAD_BYTES });
+  hostWss = new WebSocketServer({ noServer: true, maxPayload: MAX_CONTROL_PAYLOAD_BYTES });
+  vjWss = new WebSocketServer({ noServer: true, maxPayload: MAX_CONTROL_PAYLOAD_BYTES });
+  crowdWss = new WebSocketServer({ noServer: true, maxPayload: MAX_PAYLOAD_BYTES });
+
+  for (const s of [wss, hostWss, vjWss, crowdWss]) {
+    s.on('error', (err) => log(`bridge: WebSocket server error: ${err.message}`));
+  }
+
+  server.on('upgrade', (req, socket, head) => {
+    let url: URL;
+    try {
+      url = new URL(req.url ?? '/', 'http://localhost');
+    } catch {
+      return rejectUpgrade(socket, 400, 'Bad Request');
+    }
+    const given = url.searchParams.get('token');
+    const originHeader = req.headers.origin;
+    const originOk = !originHeader || origins.has(normalizeOrigin(originHeader) ?? '');
+
+    if (url.pathname === '/ws') {
       if (token && !tokenMatches(token, given)) {
-        log(`bridge: rejected WebSocket without a valid token from ${info.req.socket.remoteAddress}`);
-        return done(false, 401, 'Unauthorized');
+        log(`bridge: rejected WebSocket without a valid token from ${req.socket.remoteAddress}`);
+        return rejectUpgrade(socket, 401, 'Unauthorized');
       }
-      // Browsers always send Origin; other clients are trusted only when the
-      // bridge is unreachable from the network or they hold the token.
-      const allowed = info.origin
-        ? origins.has(normalizeOrigin(info.origin) ?? '')
-        : loopbackOnly || token !== null;
+      const allowed = originHeader ? originOk : loopbackOnly || token !== null;
       if (!allowed) {
-        log(`bridge: rejected WebSocket from origin ${JSON.stringify(info.origin ?? null)}`);
-        return done(false, 403, 'Forbidden');
+        log(`bridge: rejected WebSocket from origin ${JSON.stringify(originHeader ?? null)}`);
+        return rejectUpgrade(socket, 403, 'Forbidden');
       }
-      done(true);
-    },
+      return wss.handleUpgrade(req, socket, head, (ws) => wss.emit('connection', ws, req));
+    }
+
+    if (url.pathname === '/ws/host') {
+      const hasToken = token ? tokenMatches(token, given) || tokenMatches(vjToken, given) : tokenMatches(vjToken, given);
+      const local = isLoopbackRemote(req);
+      if (token && !hasToken) return rejectUpgrade(socket, 401, 'Unauthorized');
+      if (!local && !hasToken) return rejectUpgrade(socket, 401, 'Unauthorized');
+      if (originHeader && !originOk) return rejectUpgrade(socket, 403, 'Forbidden');
+      return hostWss.handleUpgrade(req, socket, head, (ws) => hostWss.emit('connection', ws, req));
+    }
+
+    if (url.pathname === '/ws/vj') {
+      if (!tokenMatches(vjToken, given)) {
+        log(`bridge: rejected /ws/vj without valid PIN from ${req.socket.remoteAddress}`);
+        return rejectUpgrade(socket, 401, 'Unauthorized');
+      }
+      if (originHeader && !originOk) {
+        log(`bridge: rejected /ws/vj from origin ${JSON.stringify(originHeader)}`);
+        return rejectUpgrade(socket, 403, 'Forbidden');
+      }
+      return vjWss.handleUpgrade(req, socket, head, (ws) => vjWss.emit('connection', ws, req));
+    }
+
+    if (url.pathname === '/ws/crowd') {
+      if (originHeader && !originOk) return rejectUpgrade(socket, 403, 'Forbidden');
+      return crowdWss.handleUpgrade(req, socket, head, (ws) => crowdWss.emit('connection', ws, req));
+    }
+
+    return rejectUpgrade(socket, 404, 'Not Found');
   });
-  // The WebSocket server re-emits the HTTP server's errors.
-  wss.on('error', (err) => log(`bridge: WebSocket server error: ${err.message}`));
+
   wss.on('connection', (ws) => {
-    // Oversized or malformed frames surface here; unhandled they would throw.
     ws.on('error', (err) => log(`bridge: WebSocket error: ${err.message}`));
     ws.on('message', (data, isBinary) => {
       if (isBinary) return;
@@ -563,13 +721,243 @@ export async function startBridge(options: BridgeOptions = {}): Promise<Bridge> 
         log(`bridge: message failed: ${err instanceof Error ? err.message : String(err)}`);
         return;
       }
-      for (const client of wss.clients) {
-        if (client !== ws && client.readyState === WebSocket.OPEN) {
-          client.send(text, (err) => {
-            if (err) log(`bridge: relay failed: ${err.message}`);
-          });
-        }
+      broadcast(wss.clients, text, ws);
+    });
+  });
+
+  const broadcastSession = (): void => {
+    const payload = JSON.stringify({ t: 'session', ...sessionInfo() });
+    broadcast(vjWss.clients, payload);
+  };
+
+  const crowdGuests = new Map<WebSocket, string | null>();
+  let crowdPushTimer: ReturnType<typeof setTimeout> | null = null;
+
+  const pushCrowdToHost = (): void => {
+    broadcast(hostWss.clients, JSON.stringify({ t: 'crowdSync', sync: crowd.buildHostSync() }));
+  };
+
+  const pushCrowdToVj = (): void => {
+    broadcast(vjWss.clients, JSON.stringify({ t: 'vjCrowd', crowd: crowd.buildVjState(crowdWss.clients.size) }));
+  };
+
+  const pushCrowdToGuests = (): void => {
+    const count = crowdWss.clients.size;
+    for (const client of crowdWss.clients) {
+      if (client.readyState !== WebSocket.OPEN) continue;
+      const guestId = crowdGuests.get(client) ?? null;
+      client.send(JSON.stringify({ t: 'crowdState', state: crowd.buildGuestState(guestId, count) }), (err) => {
+        if (err) log(`bridge: crowd send failed: ${err.message}`);
+      });
+    }
+  };
+
+  const scheduleCrowdGuestPush = (): void => {
+    if (crowdPushTimer || crowdWss.clients.size === 0) return;
+    crowdPushTimer = setTimeout(() => {
+      crowdPushTimer = null;
+      pushCrowdToGuests();
+    }, 350);
+    crowdPushTimer.unref?.();
+  };
+
+  const broadcastCrowdAll = (trigger?: CrowdHostTrigger): void => {
+    if (trigger) broadcast(hostWss.clients, JSON.stringify(trigger));
+    pushCrowdToHost();
+    pushCrowdToVj();
+    pushCrowdToGuests();
+  };
+
+  hostWss.on('connection', (ws) => {
+    ws.on('error', (err) => log(`bridge: host socket error: ${err.message}`));
+    broadcastSession();
+    ws.send(JSON.stringify({ t: 'crowdSync', sync: crowd.buildHostSync() }));
+    if (vjWss.clients.size > 0) ws.send(JSON.stringify({ t: 'vjSync' }));
+    ws.on('message', (data, isBinary) => {
+      if (isBinary) return;
+      const text = data.toString();
+      let msg: BridgeMessage;
+      try {
+        msg = parseBridgeMessage(text);
+      } catch {
+        log('bridge: ignoring invalid host message');
+        return;
       }
+      if (msg.t === 'vjState') {
+        lastHostState = text;
+        broadcast(vjWss.clients, text);
+      } else if (msg.t === 'vjTelemetry' || msg.t === 'vjResult') {
+        broadcast(vjWss.clients, text);
+        if (msg.t === 'vjTelemetry' && typeof msg.telemetry === 'object' && msg.telemetry !== null) {
+          const tel = msg.telemetry as Record<string, unknown>;
+          crowd.updateShowContext({
+            bpm: typeof tel.bpm === 'number' ? tel.bpm : null,
+            state: typeof tel.state === 'string' ? tel.state : null,
+            world: tel.world === 'light' || tel.world === 'dark' ? tel.world : '',
+            style: typeof tel.style === 'string' ? tel.style : '',
+            palette: Array.isArray(tel.palette) ? (tel.palette as [number, number, number][]) : [],
+          });
+          scheduleCrowdGuestPush();
+        }
+      } else if (msg.t === 'crowdContext' && typeof msg.context === 'object' && msg.context !== null) {
+        const ctx = msg.context as Record<string, unknown>;
+        crowd.updateShowContext({
+          ...(Array.isArray(ctx.stings) ? { stings: ctx.stings as Parameters<CrowdEngine['updateShowContext']>[0]['stings'] } : {}),
+          ...(Array.isArray(ctx.styles) ? { styles: ctx.styles as Parameters<CrowdEngine['updateShowContext']>[0]['styles'] } : {}),
+          ...(Array.isArray(ctx.transitions)
+            ? { transitions: ctx.transitions as Parameters<CrowdEngine['updateShowContext']>[0]['transitions'] }
+            : {}),
+        });
+        pushCrowdToVj();
+        pushCrowdToGuests();
+      } else if (msg.t === 'crowdConsumeVote') {
+        const kind = msg.kind === 'style' || msg.kind === 'transition' ? msg.kind : 'all';
+        crowd.clearVotes(kind);
+        broadcastCrowdAll();
+      }
+    });
+    ws.on('close', () => {
+      if (hostWss.clients.size === 0) lastHostState = null;
+      broadcastSession();
+    });
+  });
+
+  vjWss.on('connection', (ws) => {
+    ws.on('error', (err) => log(`bridge: VJ socket error: ${err.message}`));
+    ws.send(JSON.stringify({ t: 'session', ...sessionInfo() }));
+    ws.send(JSON.stringify({ t: 'vjCrowd', crowd: crowd.buildVjState(crowdWss.clients.size) }));
+    if (lastHostState) ws.send(lastHostState);
+    broadcast(hostWss.clients, JSON.stringify({ t: 'vjSync' }));
+    broadcastSession();
+    ws.on('message', (data, isBinary) => {
+      if (isBinary) return;
+      const text = data.toString();
+      let msg: BridgeMessage;
+      try {
+        msg = parseBridgeMessage(text);
+      } catch {
+        return;
+      }
+      if (msg.t === 'ping') {
+        ws.send(JSON.stringify({ t: 'pong', now: Date.now() }));
+        return;
+      }
+      if (msg.t === 'vjCrowdCmd') {
+        const action = typeof msg.action === 'string' ? msg.action : '';
+        let trigger: CrowdHostTrigger | undefined;
+        if (action === 'updateSettings' && typeof msg.patch === 'object' && msg.patch !== null) {
+          crowd.updateSettings(msg.patch as Partial<CrowdSettings>);
+        } else if (action === 'approve' && typeof msg.id === 'string') {
+          trigger = crowd.approveItem(msg.id).trigger;
+        } else if (action === 'fire' && typeof msg.id === 'string') {
+          trigger = crowd.fireItem(msg.id).trigger;
+        } else if (action === 'delete' && typeof msg.id === 'string') {
+          crowd.deleteItem(msg.id);
+        } else if (action === 'ban' && typeof msg.guestId === 'string') {
+          crowd.banGuest(msg.guestId);
+        } else if (action === 'clearVotes') {
+          const kind =
+            msg.kind === 'style' || msg.kind === 'transition' || msg.kind === 'stings' ? msg.kind : 'all';
+          crowd.clearVotes(kind);
+        } else if (action === 'resetSession') {
+          crowd.resetSession();
+        } else {
+          return;
+        }
+        broadcastCrowdAll(trigger);
+        return;
+      }
+      if (msg.t === 'vjCmd') {
+        if (hostWss.clients.size === 0) {
+          ws.send(JSON.stringify({ t: 'vjError', message: 'Host laptop is not connected' }));
+          return;
+        }
+        broadcast(hostWss.clients, text);
+      }
+    });
+    ws.on('close', () => broadcastSession());
+  });
+
+  crowdWss.on('connection', (ws, req) => {
+    ws.on('error', (err) => log(`bridge: crowd socket error: ${err.message}`));
+    let initialGuest: string | null = null;
+    try {
+      initialGuest = new URL(req.url ?? '/', 'http://localhost').searchParams.get('guest');
+    } catch {
+      /* ignore */
+    }
+    crowdGuests.set(ws, initialGuest);
+    ws.send(JSON.stringify({ t: 'crowdState', state: crowd.buildGuestState(initialGuest, crowdWss.clients.size) }));
+    broadcastSession();
+    pushCrowdToVj();
+    ws.on('message', (data, isBinary) => {
+      if (isBinary) return;
+      let msg: BridgeMessage;
+      try {
+        msg = parseBridgeMessage(data.toString());
+      } catch {
+        return;
+      }
+      const guestId = (typeof msg.guestId === 'string' ? msg.guestId : crowdGuests.get(ws)) ?? null;
+      if (typeof msg.guestId === 'string') crowdGuests.set(ws, msg.guestId);
+      const ack = (ok: boolean, message?: string): void => {
+        if (ws.readyState === WebSocket.OPEN) {
+          ws.send(JSON.stringify({ t: 'crowdAck', ok, ...(message ? { message } : {}) }));
+        }
+      };
+
+      switch (msg.t) {
+        case 'hello':
+          ws.send(JSON.stringify({ t: 'crowdState', state: crowd.buildGuestState(guestId, crowdWss.clients.size) }));
+          break;
+        case 'voteSting': {
+          const res = crowd.voteSting(guestId, msg.stingId);
+          ack(res.ok, res.error);
+          if (res.ok) broadcastCrowdAll();
+          break;
+        }
+        case 'triggerSting': {
+          const res = crowd.triggerSting(guestId, msg.stingId);
+          if (!res.ok) return ack(false, res.error);
+          ack(true, 'Queued for next beat');
+          broadcastCrowdAll(res.trigger);
+          break;
+        }
+        case 'submitText': {
+          const res = crowd.submitText(guestId, msg.text);
+          if (!res.ok) return ack(false, res.error);
+          ack(true, res.item.status === 'approved' ? 'Sent to screen' : 'Queued for VJ approval');
+          broadcastCrowdAll(res.trigger);
+          break;
+        }
+        case 'submitDoodle': {
+          const res = crowd.submitDoodle(guestId, msg.strokes);
+          if (!res.ok) return ack(false, res.error);
+          ack(true, res.item.status === 'approved' ? 'Doodle live' : 'Doodle queued for VJ approval');
+          broadcastCrowdAll(res.trigger);
+          break;
+        }
+        case 'voteDoodle': {
+          const res = crowd.voteDoodle(guestId, msg.doodleId);
+          ack(res.ok, res.error);
+          if (res.ok) broadcastCrowdAll();
+          break;
+        }
+        case 'votePhrase': {
+          const kind = msg.kind === 'transition' ? 'transition' : 'style';
+          const res = crowd.votePhrase(guestId, kind, msg.id);
+          ack(res.ok, res.error);
+          if (res.ok) broadcastCrowdAll();
+          break;
+        }
+        default:
+          break;
+      }
+    });
+    ws.on('close', () => {
+      crowdGuests.delete(ws);
+      broadcastSession();
+      pushCrowdToVj();
     });
   });
 
@@ -579,17 +967,27 @@ export async function startBridge(options: BridgeOptions = {}): Promise<Bridge> 
   }, 20);
   phaseTimer.unref?.();
 
+  const closeWss = (s: WebSocketServer): Promise<void> => {
+    for (const client of s.clients) client.terminate();
+    const done = Promise.withResolvers<void>();
+    s.close(() => done.resolve());
+    return done.promise;
+  };
+
   return {
     host,
     port,
+    vjToken,
+    lanHost,
+    vjUrl,
+    crowdUrl,
     async close() {
       clearInterval(phaseTimer);
+      if (crowdPushTimer) clearTimeout(crowdPushTimer);
+      await crowd.flushSave();
       oscMap.close();
       wled.close();
-      for (const client of wss.clients) client.terminate();
-      const wssClosed = Promise.withResolvers<void>();
-      wss.close(() => wssClosed.resolve());
-      await wssClosed.promise;
+      await Promise.all([closeWss(wss), closeWss(hostWss), closeWss(vjWss), closeWss(crowdWss)]);
       const serverClosed = Promise.withResolvers<void>();
       server.close(() => serverClosed.resolve());
       server.closeAllConnections();

@@ -1,6 +1,7 @@
 import { DEFAULT_SHOW_SETTINGS } from '@autovj/core';
 import type { EnvMsg, GridMsg, ModMsg, ShowSettings, StatMsg } from '@autovj/core';
 import type { AudioInput } from '../audio/inputs';
+import type { QrOverlayState } from './bus';
 import type { SceneSpec } from '@autovj/visuals';
 import type { GpuTier } from '../output/gpuProfile';
 import type { PerfWarning } from './perfWatch';
@@ -129,6 +130,10 @@ export interface AppState {
   hudHidden: boolean;
   /** The show is blacked out (the HUD's own toggle or a director cue). */
   blackout: boolean;
+  /** Manual strobe override currently active (still capped by flash safety). */
+  manualStrobe: boolean;
+  /** Corner QR code overlay on the output window. */
+  qrOverlay: QrOverlayState;
   /**
    * What this page load asked the analysis worker for, and (once loaded) what
    * it actually runs, with the reason when the two differ.
@@ -203,6 +208,8 @@ export const INITIAL_STATE: AppState = {
   midi: { enabled: false, inputs: [], outputs: [], inputId: null, outputId: null },
   hudHidden: false,
   blackout: false,
+  manualStrobe: false,
+  qrOverlay: { on: false, url: '' },
   analysis: null,
 };
 

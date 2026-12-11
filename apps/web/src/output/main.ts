@@ -19,7 +19,7 @@
  */
 
 import { ChannelBus } from '../control/bus';
-import type { ChannelMessage, OutputSettings } from '../control/bus';
+import type { ChannelMessage, OutputSettings, QrOverlayState } from '../control/bus';
 import { loadShowroomVideos } from '../control/showroomVideos';
 import { canvasDpr, classifyGpuRenderer, defaultFpsCap, useDedicatedVisuals } from './gpuProfile';
 import { imageLimits, preloadScenes } from './imageCache';
@@ -34,6 +34,49 @@ const canvas = document.getElementById('show') as HTMLCanvasElement;
 const overlay = document.getElementById('stings') as HTMLDivElement;
 const idle = document.getElementById('idle') as HTMLDivElement;
 const hint = document.getElementById('hint') as HTMLDivElement;
+const qrOverlay = document.getElementById('qr-overlay') as HTMLDivElement | null;
+const qrBox = document.getElementById('qr-box') as HTMLDivElement | null;
+const qrLabel = document.getElementById('qr-label') as HTMLDivElement | null;
+const qrUrl = document.getElementById('qr-url') as HTMLDivElement | null;
+
+let lastQrKey = '';
+
+function applyQrOverlay(qr: QrOverlayState | undefined): void {
+  if (!qrOverlay || !qrBox || !qrLabel || !qrUrl) return;
+  if (!qr || !qr.on) {
+    qrOverlay.classList.remove('visible');
+    qrOverlay.setAttribute('aria-hidden', 'true');
+    return;
+  }
+  const key = `${qr.url}|${qr.label ?? ''}|${qr.rows?.length ?? 0}`;
+  if (key !== lastQrKey) {
+    lastQrKey = key;
+    qrLabel.textContent = qr.label || 'Join visuals';
+    qrUrl.textContent = qr.url.replace(/^https?:\/\//, '');
+    qrBox.replaceChildren();
+    if (qr.rows && qr.rows.length > 0) {
+      const n = qr.rows.length;
+      const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+      svg.setAttribute('viewBox', `0 0 ${n} ${n}`);
+      svg.setAttribute('role', 'img');
+      svg.setAttribute('aria-label', qr.url);
+      let d = '';
+      for (let y = 0; y < n; y++) {
+        const row = qr.rows[y];
+        for (let x = 0; x < row.length; x++) {
+          if (row[x] === '1') d += `M${x},${y}h1v1h-1z`;
+        }
+      }
+      const path = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+      path.setAttribute('d', d);
+      path.setAttribute('fill', '#000');
+      svg.appendChild(path);
+      qrBox.appendChild(svg);
+    }
+  }
+  qrOverlay.classList.add('visible');
+  qrOverlay.setAttribute('aria-hidden', 'false');
+}
 
 /** Slack on top of half a round trip before the timeOrigin offset is distrusted (ms). */
 const CLOCK_SLACK_MS = 2;
@@ -186,6 +229,8 @@ function applySnapshot(msg: Extract<ChannelMessage, { t: 'snapshot' }>): void {
   state.restore(msg.visual);
   stings.setStings(Array.isArray(msg.stings) ? msg.stings : []);
   if (msg.stingCounts && typeof msg.stingCounts === 'object') stings.counts = msg.stingCounts;
+  stings.setWeights(msg.stingWeights ?? {});
+  applyQrOverlay(msg.qr);
   snapshotSeen = true;
 }
 
@@ -244,6 +289,12 @@ function onBusMessage(msg: ChannelMessage): void {
     case 'stingFire':
       stings.fire(msg.id, msg.at, msg.period, msg.meter);
       break;
+    case 'stingWeights':
+      stings.setWeights(msg.weights ?? {});
+      break;
+    case 'qrOverlay':
+      applyQrOverlay(msg.qr);
+      break;
     case 'raise':
       if (msg.close && !snapshotSeen) window.close();
       else window.focus();
@@ -253,6 +304,7 @@ function onBusMessage(msg: ChannelMessage): void {
       lastGridAt = Number.NEGATIVE_INFINITY;
       snapshotSeen = false;
       stings.clear();
+      applyQrOverlay(undefined);
       state.restore({ sceneId: 'nebula', blackout: true, strobe: null });
       break;
     default:

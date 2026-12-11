@@ -60,6 +60,58 @@
       #hint.gone {
         opacity: 0;
       }
+      #qr-overlay {
+        position: absolute;
+        right: 28px;
+        bottom: 28px;
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        gap: 8px;
+        padding: 12px;
+        border-radius: 10px;
+        background: rgba(10, 10, 14, 0.84);
+        border: 1px solid rgba(255, 255, 255, 0.16);
+        color: #f0f0f4;
+        font: 12px/1.3 ui-monospace, SFMono-Regular, Menlo, monospace;
+        pointer-events: none;
+        opacity: 0;
+        transform: translateY(8px);
+        transition: opacity 0.25s, transform 0.25s;
+      }
+      #qr-overlay.visible {
+        opacity: 1;
+        transform: translateY(0);
+      }
+      #qr-box {
+        width: 156px;
+        height: 156px;
+        padding: 8px;
+        border-radius: 6px;
+        background: #fff;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+      }
+      #qr-box svg {
+        width: 100%;
+        height: 100%;
+        display: block;
+        shape-rendering: crispEdges;
+      }
+      #qr-label {
+        font-size: 13px;
+        font-weight: 600;
+        letter-spacing: 0.04em;
+      }
+      #qr-url {
+        font-size: 11px;
+        color: #b4b4c0;
+        max-width: 176px;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+      }
     </style>
   </head>
   <body>
@@ -68,6 +120,11 @@
       <div id="stings"></div>
       <div id="idle">auto vj - waiting for the control window</div>
       <div id="hint">Click for fullscreen</div>
+      <div id="qr-overlay" aria-hidden="true">
+        <div id="qr-box"></div>
+        <div id="qr-label"></div>
+        <div id="qr-url"></div>
+      </div>
     </div>
     <script type="module" src="/src/output/main.ts"></script>
   </body>

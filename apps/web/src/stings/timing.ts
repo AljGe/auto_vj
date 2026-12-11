@@ -128,20 +128,35 @@ export type StingCounts = Partial<Record<StingTrigger, number>>;
  */
 export class StingPicker {
   counts: StingCounts = {};
+  /** Optional bounded crowd weights (1.0 .. 2.5) per sting id; empty keeps plain round-robin. */
+  weights: Record<string, number> = {};
 
   /** `world`: the Duality side of the event; stings of the other side are skipped. */
   pick(stings: readonly StingDef[], trigger: StingTrigger, at: number, world?: 'light' | 'dark'): StingDef | null {
     const n = this.counts[trigger] ?? 0;
     this.counts[trigger] = n + 1;
-    const eligible = stings.filter(
-      (s) =>
-        s.enabled &&
-        s.triggers.includes(trigger) &&
-        (!world || s.world === 'any' || s.world === world) &&
-        n % Math.max(1, s.every) === 0 &&
-        (s.probability >= 1 || hashUnit(at, s.id) < s.probability),
-    );
+    const hasWeights = Object.keys(this.weights).length > 0;
+    const weightOf = (id: string): number => {
+      const w = this.weights[id];
+      return typeof w === 'number' && Number.isFinite(w) ? Math.min(2.5, Math.max(1, w)) : 1;
+    };
+    const eligible = stings.filter((s) => {
+      if (!s.enabled || !s.triggers.includes(trigger)) return false;
+      if (world && s.world !== 'any' && s.world !== world) return false;
+      if (n % Math.max(1, s.every) !== 0) return false;
+      const effProb = hasWeights ? Math.min(1, s.probability * (1 + 0.5 * (weightOf(s.id) - 1))) : s.probability;
+      return effProb >= 1 || hashUnit(at, s.id) < effProb;
+    });
     if (eligible.length === 0) return null;
-    return eligible[n % eligible.length];
+    if (!hasWeights) return eligible[n % eligible.length];
+
+    let total = 0;
+    for (const s of eligible) total += weightOf(s.id);
+    let r = hashUnit(at + n * 0.001, trigger) * total;
+    for (const s of eligible) {
+      r -= weightOf(s.id);
+      if (r <= 0) return s;
+    }
+    return eligible[eligible.length - 1];
   }
 }

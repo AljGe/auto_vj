@@ -3,6 +3,7 @@ import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { DEFAULT_HOST, defaultStaticDir, isLoopbackHost, startBridge, type WledOptions } from './server.js';
+import { encodeQr, renderQrTerminal } from './qr.js';
 import { detectWled, type WledDevice, type WledTarget } from './wled.js';
 import { discoverWled, pickWledDevice } from './discover.js';
 
@@ -202,11 +203,14 @@ async function main(): Promise<void> {
   const host = flag('--host') ?? DEFAULT_HOST;
   const target = parseTarget(flag('--osc'));
   const token = flag('--token');
+  const vjToken = flag('--vj-pin');
+  const noQr = process.argv.includes('--no-qr');
   const requestedStatic = flag('--static');
   const staticDir = requestedStatic ?? defaultStaticDir();
   const haveStatic = existsSync(staticDir);
   if (!haveStatic) console.log('Static folder not found; run pnpm build');
   const configFile = process.env.AUTOVJ_CONFIG ?? join(homedir(), '.config', 'autovj', 'bridge.json');
+  const sessionFile = flag('--session-file') ?? join(homedir(), '.config', 'autovj', 'party-session.json');
   let config = await loadConfig(configFile);
   const wledFlag = flag('--wled');
   const wled = wledFlag ? await wledOptions(wledFlag, config.wled) : config.wled;
@@ -225,6 +229,8 @@ async function main(): Promise<void> {
     staticDir: haveStatic ? staticDir : null,
     allowedOrigins: flags('--allow-origin'),
     token,
+    vjToken,
+    sessionFile,
     wled,
     onWledChange: (next) => {
       config = { ...config, wled: next ?? undefined };
@@ -238,14 +244,27 @@ async function main(): Promise<void> {
   process.on('unhandledRejection', (err) => console.error('bridge: unhandled rejection:', err));
 
   const shown = host.includes(':') ? `[${host}]` : host;
-  console.log(`http://${isLoopbackHost(host) ? 'localhost' : shown}:${bridge.port}`);
-  console.log(`OSC -> ${target.host}:${target.port}`);
+  console.log(`HUD    -> http://localhost:${bridge.port}`);
+  console.log(`Stage  -> http://localhost:${bridge.port}/stage`);
+  console.log(`VJ     -> ${bridge.vjUrl}  (PIN: ${bridge.vjToken})`);
+  console.log(`Crowd  -> ${bridge.crowdUrl}`);
+  console.log(`OSC    -> ${target.host}:${target.port}`);
   if (!isLoopbackHost(host)) {
     console.log(
       token
         ? `listening on ${host}: reachable from the network, WebSocket requires ?token=...`
-        : `listening on ${host}: reachable from the network; consider --token <secret>`,
+        : `listening on ${host}: reachable from the network (VJ remote protected by PIN ${bridge.vjToken})`,
     );
+    if (!noQr) {
+      try {
+        console.log('\nScan for VJ Phone:');
+        console.log(renderQrTerminal(encodeQr(bridge.vjUrl)));
+      } catch {
+        // URL exceeded QR v6 length; printed above as text.
+      }
+    }
+  } else {
+    void shown;
   }
   if (!haveStatic) console.log('relay only: serve the app with pnpm dev and point this at its WebSocket');
 

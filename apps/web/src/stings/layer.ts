@@ -260,6 +260,11 @@ export class StingLayer {
     this.setActiveCount(0);
   }
 
+  /** Apply bounded crowd probability weights (1..2.5) to section-triggered picks. */
+  setWeights(weights: Record<string, number>): void {
+    this.picker.weights = weights;
+  }
+
   /** Replace the sting list. SVGs are sanitised and parsed here, once, not at trigger time. */
   setStings(stings: readonly unknown[]): void {
     const next: StingDef[] = [];
