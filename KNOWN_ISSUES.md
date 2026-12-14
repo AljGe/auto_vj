@@ -3,6 +3,20 @@
 State after the review and rework of December 2026. Everything here is either not
 fixed, not implemented, or implemented but never verified outside the test rig.
 
+## Stings scoped to sets (December 2026)
+
+- Stings carry `styles`; the sting cue carries the set on screen. The Extinct pack plays in
+  Extinct Futures and Fossil Record only, its punchlines (Talk to the hand, EPIC FAIL,
+  ...NOT!, Da bomb, Twee) moved from `drop` to `peak`, and section stings share an 8-bar
+  budget. Every built-in went to revision 2, so a browser's saved positions, triggers and
+  probabilities for built-ins are dropped once (on/off is kept).
+- The budget lives in each `StingPicker`: an output window reopened mid-show starts with an
+  empty budget and can play one section sting the control preview holds back.
+- The `/vj` remote's sting tab has no Sets control yet; sets are edited in the HUD only.
+- The comet-dino sprite (replaces the Nyan-like streak) was checked as a still render of its
+  four frames, not animated on the output.
+- Not judged on real audio: how often stings now play per minute on a real set.
+
 ## Windows launcher
 
 - `tools/windows/autovj.ps1` (installed by `pnpm windows:install`) was exercised from

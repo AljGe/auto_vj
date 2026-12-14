@@ -133,8 +133,11 @@ export type Cue =
   | { kind: 'strobe'; on: boolean; subdivision: StrobeSubdivision; maxHz: number }
   | { kind: 'blackout'; on: boolean }
   /** A section event at `CueMsg.at`; period/meter let consumers animate in beats. */
-  /** `world` is set in Duality mode: only stings of that side (or of both) may play. */
-  | { kind: 'sting'; trigger: StingTrigger; period: number; meter: number; world?: World };
+  /**
+   * `world` is set in Duality mode: only stings of that side (or of both) may play.
+   * `style` is the set on screen; stings scoped to other sets are skipped.
+   */
+  | { kind: 'sting'; trigger: StingTrigger; period: number; meter: number; world?: World; style?: string };
 
 export interface CueMsg {
   type: 'cue';

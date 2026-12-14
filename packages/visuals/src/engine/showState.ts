@@ -158,6 +158,8 @@ export interface StingEvent {
   meter: number;
   /** Duality side at the event; absent outside Duality mode. */
   world?: World;
+  /** Style set on screen at the event; absent when the director uses the whole catalog. */
+  style?: string;
 }
 
 export interface FrameState {
@@ -385,6 +387,7 @@ export class ShowState {
   private countinFor: number | null = null;
   private whiteout = 0;
   private world: World | undefined = undefined;
+  private style: string | undefined = undefined;
   private readonly stingListeners = new Set<(event: StingEvent) => void>();
   private lastFrameAt: number | null = null;
   private frameCount = 0;
@@ -482,6 +485,7 @@ export class ShowState {
     this.dropAt = typeof m.dropAt === 'number' && Number.isFinite(m.dropAt) && conf > 0 ? m.dropAt : null;
     this.dropConfTarget = this.dropAt === null ? 0 : conf;
     this.world = m.world === 'light' || m.world === 'dark' ? m.world : undefined;
+    this.style = typeof m.style === 'string' && m.style !== '' ? m.style : undefined;
     const paletteChanged =
       Array.isArray(m.palette) &&
       m.palette.length >= 4 &&
@@ -564,6 +568,7 @@ export class ShowState {
     this.strobeLit = false;
     this.strobeLitAt = Number.NEGATIVE_INFINITY;
     this.world = undefined;
+    this.style = undefined;
     this.sectionTime = 0;
     this.lastFrameAt = null;
     this.sinceDrop = NEVER;
@@ -875,7 +880,7 @@ export class ShowState {
         this.blackoutTarget = cue.on ? 1 : 0;
         break;
       case 'sting': {
-        this.emitSting({ trigger: cue.trigger, at, period: cue.period, meter: cue.meter, world: cue.world });
+        this.emitSting({ trigger: cue.trigger, at, period: cue.period, meter: cue.meter, world: cue.world, style: cue.style });
         break;
       }
     }
@@ -893,11 +898,12 @@ export class ShowState {
     if (dropIn > span || dropIn < 1) return;
     if (this.countinFor !== null && Math.abs(dropAt - this.countinFor) < 0.75 * period) return;
     this.countinFor = dropAt;
-    this.emitSting({ trigger: 'countin', at: dropAt + offset - span * period, period, meter, world: this.world });
+    this.emitSting({ trigger: 'countin', at: dropAt + offset - span * period, period, meter, world: this.world, style: this.style });
   }
 
   private emitSting(event: StingEvent): void {
     if (event.world === undefined) delete event.world;
+    if (typeof event.style !== 'string' || event.style === '') delete event.style;
     this.lastSting = event;
     for (const listener of this.stingListeners) listener(event);
   }

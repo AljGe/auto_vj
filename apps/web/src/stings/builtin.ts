@@ -50,14 +50,21 @@ const DIAMOND = `${HEAD} stroke-width="4">
 <path d="M50 32 68 50 50 68 32 50Z" fill="currentColor" stroke="none"/>
 </svg>`;
 
+/** Revision of every entry here: 2 scoped them to style sets (December 2026). */
+const REV = 2;
+
+/** Sets where loud geometric marks fit; the photographic and botanical sets stay clean. */
+const GRAPHIC = ['extinct', 'fossil-record', 'warehouse', 'light-lab', 'dog-showroom'];
+/** Sets where soft, slow marks fit. */
+const SOFT = ['inner-landscape', 'bloom', 'light-lab'];
+
 function builtin(id: string, name: string, svg: string, patch: Partial<StingDef>): StingDef {
-  return { ...DEFAULT_STING, id, name, svg, builtin: true, ...patch };
+  return { ...DEFAULT_STING, id, name, svg, builtin: true, ...patch, rev: REV };
 }
 
 export const BUILT_IN_STINGS: readonly StingDef[] = [
-  builtin('burst', 'Burst', BURST, { triggers: ['drop'], preset: 'stamp', durBeats: 4, scale: 0.8, glow: 0.6, react: 0.5, world: 'light' }),
+  builtin('burst', 'Burst', BURST, { triggers: ['drop'], preset: 'stamp', durBeats: 4, scale: 0.8, glow: 0.6, react: 0.5, world: 'light', styles: GRAPHIC }),
   builtin('countdown', 'Countdown', '', {
-    rev: 1,
     triggers: ['predrop', 'countin'],
     preset: 'countdown',
     durBeats: 4,
@@ -69,7 +76,7 @@ export const BUILT_IN_STINGS: readonly StingDef[] = [
     look: 'chrome',
     react: 0,
   }),
-  builtin('rings', 'Rings', RINGS, { triggers: ['buildup'], preset: 'draw-on', durBeats: 8, scale: 0.7, tintSlot: 3, react: 0.15 }),
+  builtin('rings', 'Rings', RINGS, { triggers: ['buildup'], preset: 'draw-on', durBeats: 8, scale: 0.7, tintSlot: 3, react: 0.15, styles: SOFT }),
   builtin('prism', 'Prism', PRISM, {
     triggers: ['breakdown'],
     preset: 'drift',
@@ -80,8 +87,9 @@ export const BUILT_IN_STINGS: readonly StingDef[] = [
     tintSlot: 1,
     react: 0,
     world: 'dark',
+    styles: SOFT,
   }),
-  builtin('bolt', 'Bolt', BOLT, { triggers: ['peak'], preset: 'glitch-in', durBeats: 4, scale: 0.6, glow: 0.5, react: 0.4, world: 'light' }),
+  builtin('bolt', 'Bolt', BOLT, { triggers: ['peak'], preset: 'glitch-in', durBeats: 4, scale: 0.6, glow: 0.5, react: 0.4, world: 'light', styles: GRAPHIC }),
   builtin('wave', 'Wave', WAVE, {
     triggers: ['groove'],
     preset: 'draw-on',
@@ -120,8 +128,7 @@ export const BUILT_IN_STINGS: readonly StingDef[] = [
     ] as const
   ).map(([id, name, text]) =>
     builtin(id, name, '', {
-      rev: 1,
-      text,
+        text,
       font: 'serif',
       look: 'whisper',
       triggers: ['breakdown'],
@@ -135,6 +142,7 @@ export const BUILT_IN_STINGS: readonly StingDef[] = [
       tintSlot: 3,
       react: 0,
       world: 'dark',
+      styles: ['inner-landscape'],
     }),
   ),
   // Dealership HUD specs for Dog Showroom (opt-in/manual; the canvas renders the full telemetry HUD).
@@ -147,8 +155,7 @@ export const BUILT_IN_STINGS: readonly StingDef[] = [
     ] as const
   ).map(([id, name, text, trigger, preset, y]) =>
     builtin(id, name, '', {
-      rev: 1,
-      text,
+        text,
       font: 'system',
       look: 'chrome',
       triggers: [trigger],
@@ -163,6 +170,7 @@ export const BUILT_IN_STINGS: readonly StingDef[] = [
       react: 0.35,
       enabled: false,
       world: 'light',
+      styles: ['dog-showroom'],
     }),
   ),
   ...EXTINCT_STINGS,

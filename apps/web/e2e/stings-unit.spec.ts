@@ -368,7 +368,7 @@ test('widen scales the last part huge after a hold; single-part falls back to ro
   expect(one.tracks[0].keyframes.some((f) => f.transform?.startsWith('scale(6'))).toBe(true);
   const twee = EXTINCT_STINGS.find((s) => s.id === 'ext-twee')!;
   const bean = EXTINCT_STINGS.find((s) => s.id === 'ext-bean-mouth')!;
-  expect(twee).toMatchObject({ preset: 'stamp', triggers: ['drop'], world: 'light' });
+  expect(twee).toMatchObject({ preset: 'stamp', triggers: ['peak'], world: 'light' });
   expect(bean).toMatchObject({ preset: 'widen', world: 'light' });
   expect(bean.svg.match(/<g[\s>]/g)?.length ?? 0).toBeGreaterThanOrEqual(2);
 });
@@ -415,9 +415,9 @@ test('streak zips left-to-right and steps sprite parts one at a time; single par
   const single = planSting('streak', 6, { ...OPTS, parts: 1 });
   expect(single.tracks.every((t) => t.target === 'root')).toBe(true);
 
-  const nyan = EXTINCT_STINGS.find((s) => s.id === 'ext-nyan')!;
-  expect(nyan).toMatchObject({ preset: 'streak', world: 'light' });
-  expect(nyan.svg.match(/<g>/g)?.length).toBe(4);
+  const comet = EXTINCT_STINGS.find((s) => s.id === 'ext-comet-dino')!;
+  expect(comet).toMatchObject({ preset: 'streak', world: 'light' });
+  expect(comet.svg.match(/<g>/g)?.length).toBe(4);
 });
 
 test('bounce squashes on every beat; marquee crosses the frame; newspaper spins in and lands', () => {
@@ -467,6 +467,50 @@ test('in Duality mode the picker plays only stings of the side on screen', () =>
   const all = new Set([9, 10, 11, 12, 13, 14].map((at) => picker.pick([light, dark, both], 'drop', at)?.id));
   expect(all).toEqual(new Set(['light', 'dark', 'both']));
   expect(normalizeSting({ id: 'x', world: 'sideways' })!.world).toBe('any');
+});
+
+test('the picker plays only stings of the set on screen; unscoped stings play everywhere', () => {
+  const joke = sting('joke', { styles: ['extinct', 'fossil-record'] });
+  const soft = sting('soft', { styles: ['bloom'] });
+  const any = sting('any', {});
+  const picker = new StingPicker();
+  const bloom = new Set([1, 2, 3, 4].map((at) => picker.pick([joke, soft, any], 'drop', at, undefined, 'bloom')?.id));
+  expect(bloom).toEqual(new Set(['soft', 'any']));
+  const fossil = new Set([5, 6, 7, 8].map((at) => picker.pick([joke, soft, any], 'drop', at, undefined, 'fossil-record')?.id));
+  expect(fossil).toEqual(new Set(['joke', 'any']));
+  // An imported set no sting names: only unscoped stings.
+  expect(new Set([9, 10, 11].map((at) => picker.pick([joke, soft, any], 'drop', at, undefined, 'imported')?.id))).toEqual(new Set(['any']));
+  // No set (All): everything.
+  expect(new Set([12, 13, 14, 15].map((at) => picker.pick([joke, soft, any], 'drop', at)?.id))).toEqual(new Set(['joke', 'soft', 'any']));
+  expect(normalizeSting({ id: 'x', styles: ['bloom', 7, '', 'bloom', 'extinct'] })!.styles).toEqual(['bloom', 'extinct']);
+  expect(normalizeSting({ id: 'y' })!.styles).toEqual([]);
+});
+
+test('section stings play at most once every 8 bars; drops and countdowns are not budgeted', () => {
+  const groove = sting('g', { triggers: ['groove', 'phrase', 'peak'] });
+  const drop = sting('d', { triggers: ['drop'] });
+  const picker = new StingPicker();
+  const period = 0.5;
+  const bar = 4 * period;
+  expect(picker.pick([groove, drop], 'phrase', 100, undefined, undefined, period, 4)?.id).toBe('g');
+  // Two bars later a peak is held back; a drop is not.
+  expect(picker.pick([groove, drop], 'peak', 100 + 2 * bar, undefined, undefined, period, 4)).toBeNull();
+  expect(picker.pick([groove, drop], 'drop', 100 + 2 * bar, undefined, undefined, period, 4)?.id).toBe('d');
+  expect(picker.pick([groove, drop], 'groove', 100 + 7 * bar, undefined, undefined, period, 4)).toBeNull();
+  // The next phrase boundary, 8 bars on, plays.
+  expect(picker.pick([groove, drop], 'phrase', 100 + 8 * bar, undefined, undefined, period, 4)?.id).toBe('g');
+  // A show reset (time going back) does not block.
+  expect(picker.pick([groove, drop], 'phrase', 3, undefined, undefined, period, 4)?.id).toBe('g');
+});
+
+test('jokes stay in Extinct Futures and Fossil Record and never land on the drop', () => {
+  const punchlines = ['ext-hand', 'ext-epic-fail', 'ext-not', 'ext-da-bomb', 'ext-twee'];
+  for (const s of EXTINCT_STINGS) {
+    expect(s.styles, s.id).toEqual(['extinct', 'fossil-record']);
+    if (punchlines.includes(s.id)) expect(s.triggers, s.id).not.toContain('drop');
+  }
+  for (const s of BUILT_IN_STINGS.filter((d) => d.id.startsWith('mantra-'))) expect(s.styles).toEqual(['inner-landscape']);
+  expect(BUILT_IN_STINGS.every((s) => s.rev === 2)).toBe(true);
 });
 
 test('the dark side gets lowercase mantras only; the Extinct pack and the loud marks stay light', () => {

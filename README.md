@@ -601,8 +601,14 @@ form their own set, `imported`, and play on the light side in Duality. Sets with
 A sting is a small SVG animation or a line of text that plays over the picture on a
 section event. The Stings card lists them: enable, **Test** (now), **Fire** (next beat),
 **S** (select for the hotkey), and **edit** for triggers, preset, length in beats, size
-and position, blend, glow, colour, side (Duality mode), kick pulse, every-Nth and
+and position, blend, glow, colour, side (Duality mode), sets, kick pulse, every-Nth and
 probability, and for text stings and the countdown the font and the look.
+
+**Sets** scopes a sting to style sets: it plays only while one of them is on screen
+(none selected: every set). With All, every sting may play. The section stings
+(`groove`, `phrase`, `peak`, `buildup`, `breakdown`) share a budget: at most one every
+8 bars, so the picture is not covered on every section change. `drop`, `predrop`,
+`countin` and `manual` are not budgeted.
 
 **New text sting** makes a phrase into a sting (up to 120 characters; a newline or
 ` / ` breaks a line). The phrase is shown as live text, never parsed as markup, so every
@@ -659,25 +665,29 @@ tracking serif in the lower third on breakdowns, dark side only.
 Built-in stings carry a revision. When a built-in is redesigned its revision goes up, and
 a browser's saved settings for an older revision are dropped except its on/off state
 (this happened to the countdown, the installer, the mantras and the Extinct phrases in
-December 2026).
+December 2026, and then to every built-in when they were scoped to sets).
 
 The **Extinct pack** (`apps/web/src/stings/extinct.ts`, ids `ext-*`) ships enabled:
 dead slang, lost manners, faded affirmations, Web 1.0 lines and 2010s mascots (Talk to
 the hand, EPIC FAIL, As if!, ROFLCOPTER, Much obliged, Live Laugh Love, Under
 construction, Best viewed in 800x600, a visitor counter, a 2010s twee owl/mustache
 stamp, a widening CalArts bean smile, a deflating Corporate Memphis startup wave, a
-sprite-stepped 8-bit Nyan rainbow streak...), a sauropod, a meteor and a tombstone, spread over
-(`slam` on drops and peaks, `chant` and `type-on` on grooves, builds and phrases). The
+sprite-stepped 8-bit comet with a baby dino riding it on a rainbow trail...), a sauropod, a meteor and a tombstone, spread over
+(`slam` on peaks, `chant` and `type-on` on grooves, builds and phrases). The
 fonts are local font stacks only: where a font is not installed (Comic Sans and Papyrus
 usually are not on Linux) the browser's cursive, fantasy or serif fallback is used, and
 `textLength` keeps every line its designed width. **All on** / **All off** above the list
-switches the whole pack. It plays on the light side only in Duality mode; its
+switches the whole pack. It plays only in Extinct Futures and Fossil Record (on the
+light side in Duality mode), and its punchlines play on peaks, never on the drop; its
 pre-drop mark is a 2007 installer, "Installing Extinction_v2.0...", whose bar reaches
 99 % on the drop.
 
 Eight original marks are built in: Burst (drop), Countdown (count-in and pre-drop), Rings (build-up),
 Prism (breakdown), Bolt (peak), Chevrons (manual), and Wave (groove) and Diamond
-(phrase), which start disabled.
+(phrase), which start disabled. Burst and Bolt play in the graphic sets (Extinct Futures,
+Fossil Record, Warehouse, Light Lab, Dog Showroom), Rings and Prism in Inner Landscape,
+Bloom and Light Lab; the mantras play in Inner Landscape and the showroom specs in Dog
+Showroom only.
 
 **Import SVG** takes a file or pasted markup, up to 200 kB and 3000 elements, with a
 `viewBox` (or pixel width and height). The SVG is rebuilt from an allow-list: shapes,

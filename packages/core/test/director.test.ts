@@ -1163,6 +1163,8 @@ describe('duality', () => {
     expect(rig.director.style).toBe('inner-landscape');
     const breakdown = ofKind(rig.cues.slice(grooveEnd), 'sting');
     expect(breakdown.map((s) => [s.trigger, s.world])).toEqual([['breakdown', 'dark']]);
+    // The sting names the set on screen, so overlays scoped to other sets stay off.
+    expect(breakdown[0].style).toBe('inner-landscape');
     // The side change cuts at once, so the sting and the new scene share a time.
     const darkCut = ofKind(rig.cues.slice(grooveEnd), 'cut').find((c) => c.cross === 'dark');
     expect(darkCut?.at).toBe(breakdown[0].at);
@@ -1182,6 +1184,7 @@ describe('duality', () => {
     expect(sideOf(dropCut[0].sceneId)).toBe('light');
     expect(dropCut[0].sceneId.endsWith('-drp')).toBe(true);
     expect(ofKind(rig.cues.slice(beforeDrop), 'sting')[0].world).toBe('light');
+    expect(ofKind(rig.cues.slice(beforeDrop), 'sting')[0].style).toBe(rig.director.style);
 
     // Dark-side crossfades only use transitions made for the dark side.
     const cuts = ofKind(rig.cues, 'cut');

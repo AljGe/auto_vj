@@ -120,6 +120,17 @@ export function hashUnit(at: number, id: string): number {
 
 export type StingCounts = Partial<Record<StingTrigger, number>>;
 
+/** Triggers that share the section budget; drops, their countdowns and manual stings do not. */
+const BUDGETED: ReadonlySet<StingTrigger> = new Set(['groove', 'phrase', 'peak', 'buildup', 'breakdown']);
+/** Bars a budgeted sting keeps the next one away. */
+export const STING_BUDGET_BARS = 8;
+
+/** Whether a sting may play in the style set on screen (`undefined`: no set, every sting may). */
+export function fitsStyle(sting: Pick<StingDef, 'styles'>, style: string | undefined): boolean {
+  if (style === undefined || sting.styles.length === 0) return true;
+  return sting.styles.includes(style);
+}
+
 /**
  * Maps a section event to one sting. Every enabled sting bound to the trigger
  * is a candidate; `every` thins it to each Nth event, `probability` rolls a
@@ -131,10 +142,32 @@ export class StingPicker {
   /** Optional bounded crowd weights (1.0 .. 2.5) per sting id; empty keeps plain round-robin. */
   weights: Record<string, number> = {};
 
-  /** `world`: the Duality side of the event; stings of the other side are skipped. */
-  pick(stings: readonly StingDef[], trigger: StingTrigger, at: number, world?: 'light' | 'dark'): StingDef | null {
+  /** Show-clock time of the last budgeted sting that played. */
+  private lastBudgeted = Number.NEGATIVE_INFINITY;
+
+  /**
+   * `world`: the Duality side of the event; stings of the other side are skipped.
+   * `style`: the set on screen; stings scoped to other sets are skipped.
+   * Section stings (groove, phrase, peak, buildup, breakdown) play at most once
+   * every `STING_BUDGET_BARS` bars; `period`/`meter` size that window.
+   */
+  pick(
+    stings: readonly StingDef[],
+    trigger: StingTrigger,
+    at: number,
+    world?: 'light' | 'dark',
+    style?: string,
+    period = FALLBACK_PERIOD,
+    meter = 4,
+  ): StingDef | null {
     const n = this.counts[trigger] ?? 0;
     this.counts[trigger] = n + 1;
+    const budgeted = BUDGETED.has(trigger);
+    if (budgeted) {
+      const window = STING_BUDGET_BARS * (meter > 0 ? meter : 4) * validPeriod(period);
+      // A small tolerance so phrase boundaries exactly one window apart both play.
+      if (at - this.lastBudgeted < window - 0.5 * validPeriod(period) && at >= this.lastBudgeted) return null;
+    }
     const hasWeights = Object.keys(this.weights).length > 0;
     const weightOf = (id: string): number => {
       const w = this.weights[id];
@@ -143,16 +176,21 @@ export class StingPicker {
     const eligible = stings.filter((s) => {
       if (!s.enabled || !s.triggers.includes(trigger)) return false;
       if (world && s.world !== 'any' && s.world !== world) return false;
+      if (!fitsStyle(s, style)) return false;
       if (n % Math.max(1, s.every) !== 0) return false;
       const effProb = hasWeights ? Math.min(1, s.probability * (1 + 0.5 * (weightOf(s.id) - 1))) : s.probability;
       return effProb >= 1 || hashUnit(at, s.id) < effProb;
     });
     if (eligible.length === 0) return null;
-    if (!hasWeights) return eligible[n % eligible.length];
+    const chosen = hasWeights ? this.weighted(eligible, weightOf, hashUnit(at + n * 0.001, trigger)) : eligible[n % eligible.length];
+    if (budgeted) this.lastBudgeted = at;
+    return chosen;
+  }
 
+  private weighted(eligible: readonly StingDef[], weightOf: (id: string) => number, roll: number): StingDef {
     let total = 0;
     for (const s of eligible) total += weightOf(s.id);
-    let r = hashUnit(at + n * 0.001, trigger) * total;
+    let r = roll * total;
     for (const s of eligible) {
       r -= weightOf(s.id);
       if (r <= 0) return s;

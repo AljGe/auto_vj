@@ -352,22 +352,23 @@ function pixelGrid(rows: readonly string[], palette: Record<string, string>): st
 }
 
 /**
- * 4-frame 8-bit rainbow streak behind a deadpan frosted-pastry pixel cat,
- * with twinkling pixel stars, for the `streak` sprite-stepped preset.
+ * 4-frame 8-bit rainbow streak behind a flickering comet with a baby pixel
+ * dinosaur riding on top, with twinkling pixel stars, for the `streak`
+ * sprite-stepped preset.
  */
-const NYAN_STREAK = (() => {
+const COMET_DINO = (() => {
   const W = 92;
   const H = 34;
   const PAL: Record<string, string> = {
     K: '#161622',
     W: '#ffffff',
     Y: '#fff38a',
-    G: '#9ea4b0',
-    D: '#6c7280',
-    C: '#ff8cb4',
-    T: '#f4c87e',
-    P: '#ff8fe0',
-    S: '#ff1f8e',
+    L: '#7fe05c',
+    M: '#3fa83a',
+    B: '#f6e7a0',
+    O: '#ff9a1f',
+    R: '#ff3b1f',
+    F: '#ffd84a',
     '1': '#ff1e27',
     '2': '#ff9900',
     '3': '#ffee00',
@@ -375,25 +376,19 @@ const NYAN_STREAK = (() => {
     '5': '#1a9cff',
     '6': '#8833ff',
   };
-  const HEAD = [
-    '..KK.......KK..',
-    '.KGDK.....KDGK.',
-    '.KGGKK...KKGGK.',
-    '.KGGGGKKKGGGGK.',
-    'KGGGGGGGGGGGGGK',
-    'KGGGGGGGGGGGGGK',
-    'KGGWKGGGGGWKGGK',
-    'KGGKKGGKGGKKGGK',
-    'KGCCGGGGGGGCCGK',
-    'KGGGGKGKGKGGGGK',
-    '.KGGGGKKKGGGGK.',
-    '..KKKKKKKKKKK..',
+  // Facing right, back spikes in dark green; rows 7-10 carry the tail and swap per frame so it wags.
+  const DINO = [
+    '..........KKKKK.',
+    '.........KLLLLLK',
+    '.........KLLWKLK',
+    '.........KLLLLLK',
+    '........MKLLKKKK',
+    '.......MKLLLLK..',
+    '......MKLLLLLK..',
   ];
   const TAILS = [
-    ['.KK....', 'KGGKK..', '.KKGGKK', '...KKGG'],
-    ['.......', '.KKKK..', 'KGGGGKK', '.KKKKGG'],
-    ['.......', '..KKKK.', 'KKGGGGK', '..KKKK.'],
-    ['...KKGG', '.KKGGKK', 'KGGKK..', '.KK....'],
+    ['.....KKLLBBLLK..', '.KKKKLLLLBBLLK..', 'KLLLLLLLLLLLK...', '.KKKKKLK.KLK....'],
+    ['.K...KKLLBBLLK..', 'KLKKKLLLLBBLLK..', '.KLLLLLLLLLLK...', '..KKKKLK.KLK....'],
   ];
   const STARS: readonly (readonly [number, number])[] = [
     [10, 4],
@@ -405,18 +400,12 @@ const NYAN_STREAK = (() => {
     [66, 30],
     [87, 27],
   ];
-  const SPRINKLES: readonly (readonly [number, number])[] = [
-    [3, 3],
-    [7, 2],
-    [11, 4],
-    [5, 6],
-    [9, 7],
-    [13, 3],
-    [4, 9],
-    [8, 10],
-  ];
   const WAVE = [0, -1, 0, 1];
   const BANDS = ['1', '2', '3', '4', '5', '6'];
+  const flick = (x: number, y: number, f: number) => {
+    const h = Math.sin(x * 12.9898 + y * 78.233 + f * 37.719) * 43758.5453;
+    return h - Math.floor(h);
+  };
 
   const frames: string[] = [];
   for (let f = 0; f < 4; f++) {
@@ -428,7 +417,7 @@ const NYAN_STREAK = (() => {
       for (let r = 0; r < art.length; r++) for (let c = 0; c < art[r].length; c++) put(ox + c, oy + r, art[r][c]);
     };
 
-    // 6-band stepped rainbow streak trailing behind the mascot with a staggered 8-bit tail.
+    // 6-band stepped rainbow streak trailing behind the comet.
     for (let b = 0; b < 6; b++) {
       const startX = 2 + (((b + f) & 1) * 3);
       for (let x = startX; x <= 61; x++) {
@@ -468,51 +457,24 @@ const NYAN_STREAK = (() => {
     });
 
     const by = f === 1 || f === 2 ? -1 : 0;
-    const hy = f === 2 || f === 3 ? -1 : 0;
 
-    // Wagging grey pixel tail.
-    blit(51, 15 + by, TAILS[f]);
-
-    // 4-frame trotting pixel paws underneath the pastry.
-    const stride = [-1, 0, 1, 0][f];
-    for (const [px, alt] of [
-      [58, stride],
-      [63, -stride],
-      [71, stride],
-      [76, -stride],
-    ] as const) {
-      const x0 = px + alt;
-      const y0 = 22 + by;
-      for (let r = 0; r < 3; r++) {
-        put(x0, y0 + r, 'K');
-        put(x0 + 1, y0 + r, r === 2 ? 'K' : 'G');
-        put(x0 + 2, y0 + r, r === 2 ? 'K' : 'G');
-        put(x0 + 3, y0 + r, 'K');
+    // Comet head: a glowing core in layered fire, its rim flickering per frame.
+    const cx = 67;
+    const cy = 17 + by;
+    for (let y = cy - 8; y <= cy + 8; y++) {
+      for (let x = cx - 12; x <= cx + 12; x++) {
+        const d = Math.hypot((x - cx) / 9.5, (y - cy) / 6.2);
+        if (d < 0.42) put(x, y, 'W');
+        else if (d < 0.7) put(x, y, 'F');
+        else if (d < 0.9) put(x, y, 'O');
+        else if (d < 1.0) put(x, y, 'R');
+        else if (d < 1.25 && x > cx - 4 && flick(x, y, f) > 0.62) put(x, y, d < 1.12 ? 'O' : 'R');
       }
     }
 
-    // Frosted sprinkle pastry body (20x13 chamfered rectangle).
-    const ox = 57;
-    const oy = 10 + by;
-    for (let r = 0; r < 13; r++) {
-      for (let c = 0; c < 18; c++) {
-        const corner = (r === 0 || r === 12) && (c === 0 || c === 17);
-        if (corner) continue;
-        const edge =
-          r === 0 ||
-          r === 12 ||
-          c === 0 ||
-          c === 17 ||
-          ((r === 1 || r === 11) && (c === 1 || c === 16));
-        if (edge) put(ox + c, oy + r, 'K');
-        else if (r === 1 || r === 11 || c === 1 || c === 16) put(ox + c, oy + r, 'T');
-        else put(ox + c, oy + r, 'P');
-      }
-    }
-    for (const [sc, sr] of SPRINKLES) put(ox + sc, oy + sr, 'S');
-
-    // Deadpan pixel cat head overlapping the front of the pastry.
-    blit(68, 10 + hy, HEAD);
+    // Baby dinosaur riding the comet, bobbing with it.
+    blit(58, 1 + by, DINO);
+    blit(58, 8 + by, TAILS[f & 1]);
 
     frames.push(`<g>${pixelGrid(buf.map((row) => row.join('')), PAL)}</g>`);
   }
@@ -525,17 +487,20 @@ const two = (a: string, b: string, font: Font, more: Partial<Line> = {}): Line[]
   { text: b, y: 128, size: 52, font, width: 360, ...more },
 ];
 
+/** The sets the jokes belong to: nowhere else on the show. */
+const JOKE_SETS = ['extinct', 'fossil-record'];
+
 function sting(id: string, name: string, svg: string, patch: Partial<StingDef>): StingDef {
-  return { ...DEFAULT_STING, id: `ext-${id}`, name: `Extinct: ${name}`, svg, builtin: true, world: 'light', ...patch };
+  return { ...DEFAULT_STING, id: `ext-${id}`, name: `Extinct: ${name}`, svg, builtin: true, world: 'light', styles: JOKE_SETS, ...patch, rev: REV };
 }
 
 /** A phrase drawn as live text in its own colours, moved word by word on the beat. No glow: a filter over words scaled for a slam is costly. */
 function phrase(id: string, text: string, font: StingFont, look: StingLook, patch: Partial<StingDef>): StingDef {
-  return sting(id, text.replace(/ \/ /g, ' '), '', { ...LOUD, text, font, look, rev: TEXT_REV, glow: 0, react: 0.35, ...patch });
+  return sting(id, text.replace(/ \/ /g, ' '), '', { ...LOUD, text, font, look, glow: 0, react: 0.35, ...patch });
 }
 
-/** Revision of the entries that became text stings (December 2026): older saved settings are dropped. */
-const TEXT_REV = 1;
+/** Revision of every entry here: 1 made text stings, 2 scoped them to their sets and took the punchlines off the drop (December 2026). */
+const REV = 2;
 
 /** Loud full-colour marks: drawn in their own colours, opaque over the picture. */
 const LOUD: Partial<StingDef> = { colour: 'original', blend: 'normal', glow: 0.15 };
@@ -545,7 +510,6 @@ const QUIET: Partial<StingDef> = { colour: 'tint', blend: 'screen', glow: 0.45, 
 export const EXTINCT_STINGS: readonly StingDef[] = [
   // Pre-drop: the bar reaches 99 % on the drop
   sting('installer', 'Installing Extinction_v2.0', INSTALLER, {
-    rev: TEXT_REV,
     triggers: ['predrop', 'countin'],
     preset: 'progress',
     durBeats: 6,
@@ -556,13 +520,13 @@ export const EXTINCT_STINGS: readonly StingDef[] = [
     glow: 0.2,
     react: 0,
   }),
-  // Drops
-  phrase('hand', 'Talk to the hand', 'impact', 'hazard', { triggers: ['drop'], preset: 'slam', durBeats: 8, scale: 1.1 }),
-  phrase('epic-fail', 'EPIC / FAIL', 'impact', 'chrome', { triggers: ['drop'], preset: 'slam', durBeats: 6, scale: 1.05, react: 0.5 }),
-  sting('not', '...NOT!', macro(400, 140, [{ text: '...not!', y: 112, size: 120, font: 'impact', width: 330 }]), { ...LOUD, triggers: ['drop'], preset: 'stamp', durBeats: 4, scale: 1.1, react: 0.6 }),
-  sting('da-bomb', 'Da bomb', BOMB, { ...LOUD, triggers: ['drop'], preset: 'stamp', durBeats: 4, scale: 1.05, react: 0.6 }),
+  // Drops: no punchlines; the jokes play on the peak instead
+  phrase('hand', 'Talk to the hand', 'impact', 'hazard', { triggers: ['peak'], preset: 'slam', durBeats: 8, scale: 1.1 }),
+  phrase('epic-fail', 'EPIC / FAIL', 'impact', 'chrome', { triggers: ['peak'], preset: 'slam', durBeats: 6, scale: 1.05, react: 0.5 }),
+  sting('not', '...NOT!', macro(400, 140, [{ text: '...not!', y: 112, size: 120, font: 'impact', width: 330 }]), { ...LOUD, triggers: ['peak'], preset: 'stamp', durBeats: 4, scale: 1.1, react: 0.6 }),
+  sting('da-bomb', 'Da bomb', BOMB, { ...LOUD, triggers: ['peak'], preset: 'stamp', durBeats: 4, scale: 1.05, react: 0.6 }),
   sting('on-tv', 'As seen on TV', ON_TV, { ...LOUD, triggers: ['drop', 'peak'], preset: 'spin', durBeats: 8, x: 0.82, y: 0.26, scale: 0.42, react: 0.5 }),
-  sting('twee', 'Twee stamp', TWEE_STAMP, { ...LOUD, triggers: ['drop'], preset: 'stamp', durBeats: 6, scale: 0.76, react: 0.55 }),
+  sting('twee', 'Twee stamp', TWEE_STAMP, { ...LOUD, triggers: ['peak'], preset: 'stamp', durBeats: 6, scale: 0.76, react: 0.55 }),
   sting(
     'doge-fossil',
     'such extinct',
@@ -673,7 +637,7 @@ export const EXTINCT_STINGS: readonly StingDef[] = [
   sting('visitor', 'Visitor counter', VISITOR, { ...LOUD, triggers: ['phrase'], preset: 'stamp', durBeats: 8, y: 0.84, scale: 0.6, react: 0 }),
   sting('bean-mouth', 'Bean smile', BEAN_MOUTH, { ...LOUD, triggers: ['peak', 'phrase'], preset: 'widen', durBeats: 6, scale: 0.68, glow: 0, react: 0.2 }),
   sting('memphis-subvert', 'Startup wave', CORPORATE_DEFLATE, { ...LOUD, triggers: ['groove', 'phrase'], preset: 'deflate', durBeats: 6, y: 0.54, scale: 0.72, glow: 0, react: 0.15 }),
-  sting('nyan', 'Nyan streak', NYAN_STREAK, { ...LOUD, triggers: ['peak', 'phrase'], preset: 'streak', durBeats: 6, y: 0.34, scale: 0.92, glow: 0, react: 0.15 }),
+  sting('comet-dino', 'Comet dino', COMET_DINO, { ...LOUD, triggers: ['peak', 'phrase'], preset: 'streak', durBeats: 6, y: 0.34, scale: 0.92, glow: 0, react: 0.15 }),
   sting('where-now', 'Where are they now?', TABLOID, { ...LOUD, triggers: ['phrase'], preset: 'newspaper', durBeats: 8, scale: 0.9, react: 0.1 }),
   sting('one-hit', 'One-hit wonder', wordArt(400, 110, one('One-hit wonder', 'copperplate', 56, { y: 76, weight: 'bold' }), GOLD, '#3a2200'), {
     ...LOUD,

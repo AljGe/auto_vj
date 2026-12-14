@@ -1,4 +1,5 @@
 import { memo, useEffect, useRef, useState } from 'react';
+import { STYLE_SETS } from '@autovj/core';
 import { STING_FONTS, STING_LOOKS } from '../stings/fonts';
 import type { StingFont, StingLook } from '../stings/fonts';
 import { svgElementFrom } from '../stings/sanitize';
@@ -246,6 +247,26 @@ const StingRow = memo(function StingRow({
                   </button>
                 );
               })}
+            </span>
+          </div>
+          <div className="row span">
+            <span title="Style sets this sting plays in; none selected plays in every set">Sets</span>
+            <span className="chips">
+              {STYLE_SETS.map((set_) => {
+                const on = sting.styles.includes(set_.id);
+                return (
+                  <button
+                    key={set_.id}
+                    type="button"
+                    className={on ? 'chip small active' : 'chip small'}
+                    aria-pressed={on}
+                    onClick={() => set({ styles: on ? sting.styles.filter((id) => id !== set_.id) : [...sting.styles, set_.id] })}
+                  >
+                    {set_.name}
+                  </button>
+                );
+              })}
+              {sting.styles.length === 0 ? <em>every set</em> : null}
             </span>
           </div>
           {typed && !sting.builtin ? (

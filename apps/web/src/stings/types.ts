@@ -98,6 +98,8 @@ export interface StingDef {
   every: number;
   /** In Duality mode, plays only on this side; `any` on both. Outside Duality mode it is ignored. */
   world: StingWorld;
+  /** Style set ids it plays in; empty plays in every set. */
+  styles: string[];
 }
 
 export const STING_LIMITS = {
@@ -115,6 +117,8 @@ export const STING_LIMITS = {
   count: 96,
   /** Stings on screen at once. */
   active: 3,
+  /** Style sets one sting can be scoped to. */
+  styles: 8,
   minBeats: 0.5,
   maxBeats: 64,
 } as const;
@@ -140,6 +144,7 @@ export const DEFAULT_STING: Omit<StingDef, 'id' | 'name' | 'svg'> = {
   probability: 1,
   every: 1,
   world: 'any',
+  styles: [],
 };
 
 function num(value: unknown, fallback: number, min: number, max: number): number {
@@ -192,5 +197,8 @@ export function normalizeSting(raw: unknown, base: Omit<StingDef, 'id' | 'name' 
     probability: num(r.probability, base.probability, 0, 1),
     every: Math.round(num(r.every, base.every, 1, 16)),
     world: oneOf(r.world, STING_WORLDS, base.world),
+    styles: Array.isArray(r.styles)
+      ? [...new Set(r.styles.filter((v): v is string => typeof v === 'string' && v.length > 0 && v.length <= 48))].slice(0, STING_LIMITS.styles)
+      : [...base.styles],
   };
 }

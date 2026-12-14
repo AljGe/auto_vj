@@ -305,7 +305,7 @@ export class StingLayer {
 
   /** A section event from `ShowState.onSting`: pick a sting bound to it, if any. */
   onEvent(event: StingEvent): void {
-    const def = this.picker.pick(this.stings, event.trigger, event.at, event.world);
+    const def = this.picker.pick(this.stings, event.trigger, event.at, event.world, event.style, event.period, event.meter);
     if (!def) return;
     if (this.pending.length >= 16) this.pending.shift();
     this.pending.push({ id: def.id, at: event.at, period: event.period, meter: event.meter, trigger: event.trigger });

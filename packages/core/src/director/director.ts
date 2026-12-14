@@ -1184,6 +1184,7 @@ export class ShowDirector {
   private sting(trigger: StingTrigger, at: number, cues: CueMsg[]): void {
     const cue: Cue = { kind: 'sting', trigger, period: this.period, meter: this.meter };
     if (this.duality) cue.world = this.worldValue;
+    if (this.style !== '') cue.style = this.style;
     cues.push({ type: 'cue', at, cue });
   }
 
