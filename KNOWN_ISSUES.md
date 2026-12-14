@@ -3,6 +3,64 @@
 State after the review and rework of December 2026. Everything here is either not
 fixed, not implemented, or implemented but never verified outside the test rig.
 
+## Windows launcher
+
+- `tools/windows/autovj.ps1` (installed by `pnpm windows:install`) was exercised from
+  WSL through Windows PowerShell 5.1: install, start/stop, dev mode, status, logs and
+  the tray process. The tray menu items and the splash form were not clicked by hand,
+  and the shortcut icons were not inspected visually.
+
+## Style cleanup (December 2026)
+
+- The Bloom gradients (Abyss, Ember, Nocturne, Orchid), the lower `blGrad` saturation
+  (`rich(..., 1.1)`), the narrower Bloom Prism split and the Bloom Chain gradient were judged
+  only from lavapipe screenshots of the demo track, not on a real GPU, projector or LED wall.
+  Bloom uses the chosen gradient only (weight 1): at 0.8 the director's palette took over the
+  dark stops and turned Abyss pink and green. The key and state hue drift no longer reach
+  Bloom colours.
+- `blGrad` bands are one-way: each climbs from black through deep and full colour to a white
+  crest over 88 % of its width and drops back over 12 %. Edges use `fwidth` (at least 0.015
+  of a band), band coordinates use signed depth with no petal-symmetry fold, and the scenes
+  no longer darken by AO, depth or vignette after the gradient. Left over: Bloom 3D still
+  jumps to the nearest flower's bands where flowers merge, Petal Garden bands jump at cell
+  edges, and raymarch noise at grazing angles shows as fine streaks on hard edges (Bloom
+  Vortex near rings, where the band density was halved to hide it). Near-miss rays that run
+  out of steps now count as hits in Petal Morph and Bloom Vortex. Checked only in lavapipe
+  stills at 1280x720.
+- With post bloom off, the 3D Bloom scenes have no glow halo at all; if they read too flat on
+  a real display, a small per-scene value (`bloom: 0.2`) is the knob.
+- Several Bloom gradients rotate on every phrase cut (`paletteStep` in the director), not
+  only when Bloom comes back on; the palette fades over the cut.
+- Fossil Record has no live scenes, so its transition kit (page curl, crumpled paper,
+  checkerboard, the Donk family) only plays when a Fossil Record scene is restored.
+- `apps/web/e2e/nextup.spec.ts` fails at HEAD (269094d) as well as with this change: the
+  drop forecast never reaches the HUD within 60 s in the demo run.
+- Dog Showroom: the shader rim light and its slider are gone, post bloom is halved
+  (`bloom: 0.5`), and a grade pulls strongly blue-cyan pixels to grey because the generated
+  clips carry a cyan rim light of their own. That grade also cools down blue garage lights
+  and reflections. Checked in e2e screenshots only; the clips were not watched at speed.
+
+## UI consistency pass (December 2026)
+
+- Every surface (HUD, `/vj`, `/play`, stage, output) reads its colours, type scale and radii
+  from `apps/web/src/shared/tokens.css`; HUD, remote, crowd pad and stage also share
+  `shared/base.css`. Each app stylesheet pulls both in with `@import` at its top: imported
+  from `main.tsx` or linked from the HTML instead, Vite emitted them after the app's own
+  CSS and the base rules won ties (HUD `h2` margin, stage button size).
+- Colour meanings: red (`--live`, `--danger`) on air and destructive, amber caution and
+  buildup, mint selected and active. HUD Blackout and Stop moved from amber to red. Checked
+  in headless Chromium screenshots only, not on a phone, projector or in a dark room.
+- The crowd mode pads on `/vj` ("Crowd live / Crowd muted", "Queue mode / Auto-allow")
+  still swap their label with the state; Blackout, Strobe, Hold scene and Projector QR now
+  keep one label and expose the state through `aria-pressed`.
+- The remote's transport strip has Strobe; the HUD transport has no Strobe button
+  (keyboard or remote only). Not decided whether that is intended.
+- The headless e2e Chromium renders most UI text in a sans-serif fallback although every
+  surface asks for `ui-monospace, …, monospace`; screenshots do not show the real face.
+- The output window keeps stings on the browser's default face (`#stings { font-family:
+  initial }`) now that tokens put monospace on `:root`; stings without a `font-family`
+  would otherwise have changed on the projector.
+
 ## Never verified on real hardware
 
 All checks ran on three synthetic fixtures, software WebGL (lavapipe) and fake audio
@@ -887,7 +945,8 @@ GPU. Budget 20 ms a step.
   CPU, and integrated/software GPUs automatically get low-power protections (frozen Slot A
   crossfades, `dpr <= 1`, 256 MiB / 2048 px cache, stricter `previewBudget`); pausing
   background thumbnail generation while output is connected; non-blocking `gl.fenceSync`
-  queue cap (`MAX_GPU_IN_FLIGHT = 2`); moving async shader/transition warm-up outside
+  queue cap (two frames then; now one on integrated GPUs and two on discrete ones, see
+  "Native Windows pass (December 2026, third)"); moving async shader/transition warm-up outside
   `GpuTimer`, prioritizing active-style scenes and warming only the 8 core transitions
   eagerly; direct mip-level FBO Hi-Z pyramid; 4-tap bilinear bloom upsample and leaner
   composite; skipping bloom when `bloom <= 0.001` and target clears for non-feedback scenes;
@@ -960,7 +1019,9 @@ the WASAPI capture path, are not in these numbers.
   can only ask the output to come to the front or close (`raise`) over the channel.
 - GPU frames in flight 2 -> 1, Intel, heavy scene held: modelled input-to-GPU-done latency
   p95 77-84 -> 56-61 ms (`superbloom`), 65-74 -> 58 ms (`forest-moon`), p50 2-7 ms lower,
-  99th-percentile frame interval 52-77 -> 38-49 ms; no change in frame count. RTX neutral.
+  99th-percentile frame interval 52-77 -> 38-49 ms; no change in frame count. RTX neutral
+  headless; headful at 60 Hz it halved heavy scenes on the RTX (third pass below), so
+  discrete GPUs are back at two.
 - Analysis context: a 48 kHz -> 22.05 kHz MediaStream path into an AudioContext measured
   30.2 ms (max 40.2) against 20.0 ms (max 20.7) for 48 -> 48 kHz (impulse between two
   contexts, headless Chromium, fake audio device). The context now runs at the device
@@ -991,6 +1052,65 @@ the WASAPI capture path, are not in these numbers.
   measured (headless has no presentation); the sting overlay above the canvas may keep
   the canvas from being promoted. The control window's live preview still renders in the
   same GPU process as the output (one browser can drive only one adapter).
+
+### Native Windows pass (December 2026, third: headful, RTX laptop)
+
+Native Windows Chromium 158, headful (a real window and display, unlike the passes above),
+the output fullscreen on the laptop's internal panel (Sharp LQ156M1JW03, 1080p, 60 or
+240 Hz, wired to the Intel GPU, so the RTX's frames reach it through Optimus), RTX 3080
+Laptop through `--use-adapter-luid`, `edm128_48000.wav` as a fake microphone, director off
+and one scene held per 8 s window after 5 s settling. Numbers are the HUD's own (output fps,
+frame start to GPU completion, modelled sound-to-reaction) plus `nvidia-smi` P-states.
+
+- At 60 Hz the RTX spends most of a show in P5/P8 (210-585 MHz core, 405-810 MHz memory
+  against 1545/7001 MHz in P0) at 30-40 % load: with one frame in flight it idles
+  between frames and the driver never boosts. Heavy scenes then take 20-35 ms from frame
+  start to completion and drop to every other refresh: `rainbow-stag` 31-42 fps,
+  `road-apparition-3d` 32-45, `bloom-3d` 40, all at scale 1, because the GPU timer sees
+  each pass within budget. `horizon` holds 60.
+- Two frames in flight on discrete GPUs (`gpuFramesInFlight`), previews on, two
+  interleaved rounds against the previous build at 60 Hz: `rainbow-stag` 37-38 -> 58-60
+  fps, `road-apparition-3d` 34-40 -> 59-60, `bloom-3d` 40 -> 59-60; GPU done p50 27-35 ->
+  17.5-21 ms; P0 samples 19-21 -> 51-54 of about 115. The modelled reaction moved by
+  -13 to +10 ms per scene and round (noisy): about the same latency, up to twice the frames.
+  Integrated and software GPUs keep one.
+- Re-polling the fence every 1 ms instead of waiting a refresh (one frame in flight) was
+  tried and not kept: no consistent gain over two interleaved rounds.
+- 240 Hz panel (the launcher now switches to it): the load alone keeps the RTX in
+  P0/P3, GPU done 4.5-6 ms, output 180-240 fps, modelled sound-to-reaction 15-18 ms against
+  32-57 ms at 60 Hz. Uncapped, the scale controller budgets 4.2 ms and holds
+  `road-apparition-3d` at 0.55-0.85. The new 120 cap holds every measured scene at scale 1
+  and 120 fps for 1-3 ms more (16-21 ms).
+- NVIDIA "Power management mode: Prefer maximum performance" for the driver's Google Chrome
+  profile (which `chrome.exe` of Chromium falls under), set through NVAPI DRS: no
+  measurable change at 60 Hz (the GPU still dropped to P5/P8), none needed at 240 Hz; not
+  shipped, and the profile was put back to the driver default.
+- The HUD's sound-to-reaction model ignored the frame-rate cap (it assumed a frame every
+  refresh); it now waits half the cap's interval. A software-tier default cap that the
+  user did not set is still not counted.
+- The perf warning held a 240 Hz output to 240 fps (185 fps read as slow); it now targets
+  at most 60 fps.
+- Chrome tracing with the `cc` category on the output page halved its frame rate; the
+  `PipelineReporter` presentation times were therefore not used. Scan-out, the Optimus copy
+  to the Intel GPU and the panel itself are still only in the model, not measured
+  optically.
+- Not measured: a projector or external monitor (it may be wired to the RTX directly,
+  without the Optimus copy), the `DXGIWaitableSwapChain` feature (present in this
+  Chromium, it shortens Chrome's own swap-chain queue), the Windows power plan
+  (this laptop runs the vendor's "Smartmanager Balanced"), real audio input, and the
+  Intel GPU in this headful setup.
+- `autovj.ps1` switches the refresh rate only when the internal panel (WMI connection
+  type internal or embedded DisplayPort) is the only active display; run on this laptop
+  (60 -> 240 Hz on start, back on `-Stop`). The tray's watcher that restores the panel when
+  a second display appears, and the tray Stop/Exit paths, were not exercised: no
+  projector was attached.
+- Show day uses an HDMI projector. On this laptop the RTX owns four display outputs and
+  the panel is on the Intel GPU, so HDMI is most likely on the RTX: the output would then
+  skip the Optimus copy measured above, and a display on the RTX may also change its
+  P-states. None of that, nor the 60 Hz results above, was measured with the projector.
+- Chrome with a 240 Hz primary panel next to a 60 Hz projector may pace every window to
+  the panel; the launcher avoids the combination, but a manually set 240 Hz panel can
+  still produce it. Not tested.
 
 ## Feel features (December 2026)
 
