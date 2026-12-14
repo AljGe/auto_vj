@@ -132,6 +132,7 @@ export class ControlEngine {
       settings: persisted.settings,
       customScenes: persisted.customScenes,
       sceneEnabled: persisted.sceneEnabled,
+      sceneRestored: persisted.sceneRestored ?? [],
       stings,
       selectedSting: stings[0]?.id ?? null,
       syncPresets: persisted.syncPresets ?? [],
@@ -486,6 +487,14 @@ export class ControlEngine {
   setSceneEnabled(id: string, enabled: boolean): void {
     const sceneEnabled = { ...this.store.get().sceneEnabled, [id]: enabled };
     this.store.set({ sceneEnabled });
+    this.refreshScenes();
+    this.persist();
+  }
+
+  /** Bring an archived built-in back (false: archive it again). */
+  setSceneRestored(id: string, restored: boolean): void {
+    const rest = this.store.get().sceneRestored.filter((s) => s !== id);
+    this.store.set({ sceneRestored: restored ? [...rest, id] : rest });
     this.refreshScenes();
     this.persist();
   }
@@ -1531,15 +1540,18 @@ export class ControlEngine {
   private refreshScenes(): void {
     const state = this.store.get();
     const all = [...BUILT_IN_SCENES, ...state.customScenes];
-    const scenes: SceneSpec[] = all.map((scene) =>
-      withSavedParams(
+    const scenes: SceneSpec[] = all.map((scene) => {
+      // A saved toggle from before a scene was archived must not bring it back.
+      const archived = scene.archived === true && !state.sceneRestored.includes(scene.id);
+      return withSavedParams(
         {
           ...scene,
-          enabled: !state.failedScenes.includes(scene.id) && (state.sceneEnabled[scene.id] ?? scene.enabled),
+          archived,
+          enabled: !archived && !state.failedScenes.includes(scene.id) && (state.sceneEnabled[scene.id] ?? scene.enabled),
         },
         this.sceneParams[scene.id],
-      ),
-    );
+      );
+    });
     this.store.set({ scenes });
     this.preview.onScenes(scenes);
     this.previewRenderer?.prepare(scenes);
@@ -1625,6 +1637,7 @@ export class ControlEngine {
       bridgeUrl: this.bridgeUrl,
       customScenes: state.customScenes,
       sceneEnabled: state.sceneEnabled,
+      sceneRestored: state.sceneRestored,
       sceneParams: this.sceneParams,
       stings: storedStings(state.stings),
       syncPresets: state.syncPresets,

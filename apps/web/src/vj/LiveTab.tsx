@@ -62,7 +62,7 @@ export function LiveTab({
           className="vj-pad"
           onClick={() => client.send({ action: 'command', cmd: 'nextScene' })}
         >
-          Next Scene
+          Next scene
           <small>{activeScene?.name ?? '--'}</small>
         </button>
 
@@ -71,26 +71,28 @@ export function LiveTab({
           className="vj-pad"
           onClick={() => client.send({ action: 'command', cmd: 'nextStyle' })}
         >
-          Next Style
+          Next style
           <small>{telemetry?.style ? styleName(telemetry.style) : styleName(styleSet)}</small>
         </button>
 
         <button
           type="button"
           className={s.autoDirector ? 'vj-pad' : 'vj-pad warn'}
+          aria-pressed={!s.autoDirector}
           onClick={() => client.send({ action: 'applySettings', patch: { autoDirector: !s.autoDirector } })}
         >
-          {s.autoDirector ? 'Hold Scene' : 'Scene Held'}
+          Hold scene
           <small>{s.autoDirector ? 'Auto director on' : 'Auto director paused'}</small>
         </button>
 
         <button
           type="button"
           className={blackout ? 'vj-pad danger' : 'vj-pad'}
+          aria-pressed={blackout}
           onClick={() => client.send({ action: 'command', cmd: blackout ? 'blackoutOff' : 'blackoutOn' })}
         >
-          {blackout ? 'Blackout On' : 'Blackout'}
-          <small>{blackout ? 'Tap to resume' : 'Toggle dark'}</small>
+          Blackout
+          <small>{blackout ? 'On · tap to resume' : 'Toggle dark'}</small>
         </button>
 
         <button
@@ -105,9 +107,10 @@ export function LiveTab({
         <button
           type="button"
           className={host.manualStrobe ? 'vj-pad warn' : 'vj-pad'}
+          aria-pressed={host.manualStrobe}
           onClick={() => client.send({ action: 'strobe', on: !host.manualStrobe, subdivision: 1 })}
         >
-          {host.manualStrobe ? 'Strobe On' : 'Strobe'}
+          Strobe
           <small>{s.flashSafety ? 'Capped 3 Hz' : 'Capped 8 Hz'}</small>
         </button>
 
@@ -117,23 +120,24 @@ export function LiveTab({
           disabled={!selectedSting}
           onClick={() => client.send({ action: 'fireSting', id: host.selectedSting, quantise: true })}
         >
-          Fire Sting
+          Fire sting
           <small>{selectedSting ? selectedSting.name : 'None selected'}</small>
         </button>
 
         <button
           type="button"
           className={host.qrOverlay.on ? 'vj-pad active' : 'vj-pad'}
+          aria-pressed={host.qrOverlay.on}
           onClick={() => client.send({ action: 'setQrOverlay', on: !host.qrOverlay.on })}
         >
-          {host.qrOverlay.on ? 'QR On Screen' : 'Projector QR'}
-          <small>{host.qrOverlay.on ? 'Tap to hide' : 'Show join code'}</small>
+          Projector QR
+          <small>{host.qrOverlay.on ? 'On screen · tap to hide' : 'Show join code'}</small>
         </button>
       </div>
 
       <section className="vj-section">
         <div className="vj-section-head">
-          <h2>Style Mode</h2>
+          <h2>Style mode</h2>
           {telemetry?.world ? <span className="vj-item-meta">{telemetry.world} side</span> : null}
         </div>
         <div className="vj-chips">
@@ -151,7 +155,7 @@ export function LiveTab({
       </section>
 
       <section className="vj-section">
-        <h2>Show Drive</h2>
+        <h2>Show drive</h2>
         <div className="vj-slider-row">
           <div className="vj-slider-head">
             <span>Intensity</span>
@@ -186,7 +190,7 @@ export function LiveTab({
       {activeScene && activeScene.params.length > 0 ? (
         <section className="vj-section">
           <div className="vj-section-head">
-            <h2>{activeScene.name} Params</h2>
+            <h2>{activeScene.name} params</h2>
             <button
               type="button"
               className="vj-mini"

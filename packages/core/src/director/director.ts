@@ -56,7 +56,7 @@
 import type { BeatFeatures } from '../features/structure';
 import { DEFAULT_DIRECTOR_CONFIG, type DirectorConfig } from './defaults';
 import { modFor, mulberry32, paletteFor } from './palettes';
-import { STYLE_ALL, STYLE_AUTO, STYLE_DUALITY, styleBars, styleOrder, tintPalette, worldFor, worldOf } from './styles';
+import { STYLE_ALL, STYLE_AUTO, STYLE_DUALITY, bloomStops, styleBars, styleOrder, tintPalette, worldFor, worldOf } from './styles';
 import { TRANSITION_DEFAULT, crossingFx, transitionById, transitionPool } from './transitions';
 import type {
   Cue,
@@ -67,6 +67,7 @@ import type {
   DirectorState,
   FeelMsg,
   ModMsg,
+  Palette,
   ShowSettings,
   StingTrigger,
   StrobeSubdivision,
@@ -176,6 +177,8 @@ export class ShowDirector {
   private recentFx: string[] = [];
   private readonly picker: ScenePicker | null;
   private hue: number;
+  /** Phrase cuts so far; picks which operator Bloom gradient is on. */
+  private paletteStep = 0;
 
   private activeSceneId = '';
   private activeTags: DirectorState[] = [];
@@ -660,6 +663,12 @@ export class ShowDirector {
     return ((x % m) + m) % m;
   }
 
+  /** Operator-chosen stops for the set on screen, if it takes them. */
+  private styleStops(): Palette[] | undefined {
+    if (this.style !== 'bloom') return undefined;
+    return bloomStops(this.settings.bloomPalettes, this.settings.bloomCustom, this.paletteStep);
+  }
+
   private modMsg(): ModMsg {
     // The build's look follows the tension, pushed further as the build escalates.
     const drive = this.stateValue === 'BUILDUP' ? this.tension * (0.5 + 0.25 * this.buildStage) : this.tension;
@@ -682,7 +691,7 @@ export class ShowDirector {
       state: this.stateValue,
       tension: this.tension,
       ...m,
-      palette: tintPalette(paletteFor(this.stateValue, hue, this.tension), this.style),
+      palette: tintPalette(paletteFor(this.stateValue, hue, this.tension), this.style, this.styleStops()),
       dropConf: 0,
     };
     if (this.style !== '') msg.style = this.style;
@@ -1117,6 +1126,7 @@ export class ShowDirector {
     else cues.push(this.cutMsg(sceneId, 'hard', 0, at));
     if (s === 'PEAK' && this.settings.intensity >= 0.5) this.flash(0.5, at, cues);
     this.hue = (this.hue + 0.137 + 0.1 * this.rand()) % 1;
+    this.paletteStep++;
   }
 
   /**

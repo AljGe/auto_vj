@@ -31,8 +31,19 @@ fixed, not implemented, or implemented but never verified outside the test rig.
   a real display, a small per-scene value (`bloom: 0.2`) is the knob.
 - Several Bloom gradients rotate on every phrase cut (`paletteStep` in the director), not
   only when Bloom comes back on; the palette fades over the cut.
-- Fossil Record has no live scenes, so its transition kit (page curl, crumpled paper,
-  checkerboard, the Donk family) only plays when a Fossil Record scene is restored.
+- The live sets are Inner Landscape, Extinct Futures, Bloom and Dog Showroom. Fossil
+  Record, Warehouse and Light Lab have no live scenes, so their transition kits (page curl,
+  crumpled paper, checkerboard, the Donk family) and WLED motions only play when one of
+  their scenes is restored. Riser Rings (Bloom) and Deep (Inner Landscape) are archived as
+  off-style for their sets.
+- Per-scene `exposure` trims (19 live scenes) were tuned with `apps/web/e2e/scene-levels.spec.ts`:
+  preview tiles on the synthetic 124 BPM groove, six samples each, lavapipe only. They pull
+  outliers toward a 0.7x-1.4x band around the set's median luma rather than flattening
+  every scene, cutting the in-set spread from 4.3x/17.9x/10.2x to 2.7x/2.4x/2.3x (Extinct
+  Futures, Bloom, Inner Landscape). Not judged on a real GPU, in motion on the output, or
+  on real audio. Hyperbloom (0.2) and Bloom Vortex (0.3) are trimmed hard because their
+  bright cores sit in the tonemap shoulder; Ridge Omen 3D (3) is the darkest splat scene and
+  may read noisy once lifted. The spec reruns all live scenes (~10 min on lavapipe).
 - `apps/web/e2e/nextup.spec.ts` fails at HEAD (269094d) as well as with this change: the
   drop forecast never reaches the HUD within 60 s in the demo run.
 - Dog Showroom: the shader rim light and its slider are gone, post bloom is halved
@@ -397,8 +408,8 @@ earlier version that switched its loudness every 100 ms hurt the director far mo
   simulation of `paletteFor` + `tintPalette` and from software-WebGL stills of one scene
   per set, never in motion or on a real GPU. At 0.4 an Extinct Futures palette could come
   out sage, grey and steel; at 0.6 it stays blue, aqua and green with a pink or lavender
-  accent. Bloom reuses the Extinct Futures stops so the bloom scenes keep the colours
-  they were tuned under. Small sets run longer (Fossil Record 1.5x, Bloom and Warehouse
+  accent. Bloom plays the operator's Bloom gradient (Abyss by default) at weight 1.
+  Small sets run longer (Fossil Record 1.5x, Bloom and Warehouse
   1.2x) so they do not repeat as fast; the multipliers are a guess from the pool sizes,
   not measured on real sets.
 - Transitions (`packages/visuals/src/transitions.ts`, 51 effects) were judged on a

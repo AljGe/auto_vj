@@ -31,6 +31,8 @@ export interface Persisted {
   bridgeUrl: string;
   customScenes: SceneSpec[];
   sceneEnabled: Record<string, boolean>;
+  /** Archived built-ins the operator brought back. */
+  sceneRestored?: string[];
   sceneParams: SceneParamValues;
   /** Built-in stings are stored without their SVG; it comes from the build. */
   stings: StingDef[];
@@ -103,6 +105,15 @@ function loadSettings(raw: unknown): AppSettings {
   settings.transitionsOff = Array.isArray(settings.transitionsOff)
     ? settings.transitionsOff.filter((id): id is string => typeof id === 'string').slice(0, 64)
     : [];
+  const picks = Array.isArray(settings.bloomPalettes)
+    ? settings.bloomPalettes.filter((id): id is string => typeof id === 'string').slice(0, 8)
+    : [];
+  settings.bloomPalettes = picks.length > 0 ? picks : DEFAULT_SETTINGS.bloomPalettes;
+  const custom = settings.bloomCustom as unknown;
+  const unit = (v: unknown) => typeof v === 'number' && Number.isFinite(v) && v >= 0 && v <= 1;
+  if (!Array.isArray(custom) || custom.length !== 4 || !custom.every((c) => Array.isArray(c) && c.length === 3 && c.every(unit))) {
+    settings.bloomCustom = DEFAULT_SETTINGS.bloomCustom;
+  }
   if (![1, 2, 4, 8].includes(settings.manualFxBeats)) settings.manualFxBeats = DEFAULT_SETTINGS.manualFxBeats;
   if (!FPS_CAPS.includes(settings.fpsCap)) settings.fpsCap = DEFAULT_SETTINGS.fpsCap;
   if (!['off', 'dedicated'].includes(settings.gpuMode)) settings.gpuMode = DEFAULT_SETTINGS.gpuMode;
@@ -215,6 +226,9 @@ export function loadPersisted(): Persisted {
       bridgeUrl: str(parsed.bridgeUrl) ?? DEFAULT_PERSISTED.bridgeUrl,
       customScenes: loadScenes(parsed.customScenes),
       sceneEnabled,
+      sceneRestored: Array.isArray(parsed.sceneRestored)
+        ? parsed.sceneRestored.filter((id): id is string => typeof id === 'string')
+        : [],
       // v1 never stored slider values or stings.
       sceneParams: loadSceneParams(parsed.sceneParams),
       stings: Array.isArray(parsed.stings) ? (parsed.stings as StingDef[]) : [],

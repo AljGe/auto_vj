@@ -20,6 +20,13 @@ test('without a completion probe the frame counts as one refresh', () => {
   expect(summarizeLatency({ ...base, doneMs: null }).reactionMs).toBeCloseTo(10 + 3 + 8 + 16, 6);
 });
 
+test('a frame-rate cap below the refresh lengthens the wait for a frame, a cap above it does not', () => {
+  const fast = { ...base, frameMs: 1000 / 240, doneMs: 2 };
+  expect(summarizeLatency({ ...fast, fpsCap: 120 }).reactionMs).toBeCloseTo(10 + 3 + 0.5 * (1000 / 120) + 1000 / 240, 6);
+  expect(summarizeLatency({ ...base, fpsCap: 120 }).reactionMs).toBeCloseTo(10 + 3 + 8 + 16, 6);
+  expect(summarizeLatency({ ...base, fpsCap: 0 }).reactionMs).toBeCloseTo(10 + 3 + 8 + 16, 6);
+});
+
 test('a visual offset longer than the pipeline holds reactions to it', () => {
   const s = summarizeLatency({ ...base, visualOffsetMs: 80 });
   expect(s.reactionMs).toBe(90);

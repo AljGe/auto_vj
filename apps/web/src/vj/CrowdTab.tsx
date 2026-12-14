@@ -25,7 +25,7 @@ export function CrowdTab({ client, crowd }: { client: VjClient; crowd: CrowdVjSt
           className={s.muted ? 'vj-pad danger' : 'vj-pad active'}
           onClick={() => client.sendCrowd({ action: 'updateSettings', patch: { muted: !s.muted } })}
         >
-          {s.muted ? 'Crowd Muted' : 'Crowd Live'}
+          {s.muted ? 'Crowd muted' : 'Crowd live'}
           <small>{s.muted ? 'Tap to unmute' : `${crowd.crowdCount} connected`}</small>
         </button>
 
@@ -39,14 +39,14 @@ export function CrowdTab({ client, crowd }: { client: VjClient; crowd: CrowdVjSt
             })
           }
         >
-          {s.moderation === 'queue' ? 'Queue Mode' : 'Auto-Allow'}
+          {s.moderation === 'queue' ? 'Queue mode' : 'Auto-allow'}
           <small>{s.moderation === 'queue' ? 'Approve before screen' : 'Posts go live at once'}</small>
         </button>
       </div>
 
       <section className="vj-section">
         <div className="vj-section-head">
-          <h2>Crowd Influence</h2>
+          <h2>Crowd influence</h2>
           <span className="vj-item-meta">{Math.round(s.influence * 100)}%</span>
         </div>
         <div className="vj-slider-row">
@@ -67,7 +67,7 @@ export function CrowdTab({ client, crowd }: { client: VjClient; crowd: CrowdVjSt
               ['allowSoundboard', 'Stings'],
               ['allowDoodles', 'Doodles'],
               ['allowText', 'Shoutouts'],
-              ['allowVoting', 'Phrase Vote'],
+              ['allowVoting', 'Phrase vote'],
             ] as const
           ).map(([key, label]) => (
             <button
@@ -84,20 +84,20 @@ export function CrowdTab({ client, crowd }: { client: VjClient; crowd: CrowdVjSt
 
       <section className="vj-section">
         <div className="vj-section-head">
-          <h2>Pending Approval ({crowd.pending.length})</h2>
+          <h2>Pending approval ({crowd.pending.length})</h2>
         </div>
         {crowd.pending.length === 0 ? (
           <span className="vj-item-meta">No pending guest submissions.</span>
         ) : (
           <div className="vj-list">
             {crowd.pending.map((item) => (
-              <div key={item.id} className="vj-item live">
+              <div key={item.id} className="vj-item pending">
                 <div className="vj-item-head">
                   {item.kind === 'doodle' && item.svg ? (
                     <SafeSvg svg={item.svg} className="vj-doodle-thumb" />
                   ) : null}
-                  <div style={{ flex: 1, minWidth: 0 }}>
-                    <div className="vj-item-title" style={{ cursor: 'default' }}>
+                  <div className="vj-item-body">
+                    <div className="vj-item-title static">
                       {item.kind === 'text' ? item.text : `Neon doodle (${item.preset})`}
                     </div>
                     <div className="vj-item-meta">{item.guestId}</div>
@@ -109,7 +109,7 @@ export function CrowdTab({ client, crowd }: { client: VjClient; crowd: CrowdVjSt
                     className="vj-btn primary"
                     onClick={() => client.sendCrowd({ action: 'approve', id: item.id })}
                   >
-                    Approve &amp; Fire
+                    Approve &amp; fire
                   </button>
                   <button
                     type="button"
@@ -136,7 +136,7 @@ export function CrowdTab({ client, crowd }: { client: VjClient; crowd: CrowdVjSt
 
       <section className="vj-section">
         <div className="vj-section-head">
-          <h2>Active Doodles ({crowd.doodles.length})</h2>
+          <h2>Active doodles ({crowd.doodles.length})</h2>
         </div>
         {crowd.doodles.length === 0 ? (
           <span className="vj-item-meta">No approved doodles in rotation.</span>
@@ -146,7 +146,7 @@ export function CrowdTab({ client, crowd }: { client: VjClient; crowd: CrowdVjSt
               <div key={d.id} className="vj-item">
                 <div className="vj-item-head">
                   {d.svg ? <SafeSvg svg={d.svg} className="vj-doodle-thumb" /> : null}
-                  <div style={{ flex: 1, minWidth: 0 }}>
+                  <div className="vj-item-body">
                     <div className="vj-item-meta">
                       {d.votes.length} vote{d.votes.length === 1 ? '' : 's'} · {d.guestId}
                     </div>
@@ -185,12 +185,12 @@ export function CrowdTab({ client, crowd }: { client: VjClient; crowd: CrowdVjSt
 
       {crowd.shoutouts.length > 0 ? (
         <section className="vj-section">
-          <h2>Recent Shoutouts ({crowd.shoutouts.length})</h2>
+          <h2>Recent shoutouts ({crowd.shoutouts.length})</h2>
           <div className="vj-list">
             {crowd.shoutouts.map((item) => (
               <div key={item.id} className="vj-item">
                 <div className="vj-item-head">
-                  <span className="vj-item-title" style={{ cursor: 'default' }}>
+                  <span className="vj-item-title static">
                     {item.text}
                   </span>
                   <div className="vj-item-actions">
@@ -227,7 +227,7 @@ export function CrowdTab({ client, crowd }: { client: VjClient; crowd: CrowdVjSt
 
       <section className="vj-section">
         <div className="vj-section-head">
-          <h2>Live Votes</h2>
+          <h2>Live votes</h2>
           <button
             type="button"
             className="vj-mini"
@@ -267,7 +267,7 @@ export function CrowdTab({ client, crowd }: { client: VjClient; crowd: CrowdVjSt
 
       <section className="vj-section">
         <div className="vj-section-head">
-          <h2>Party Session</h2>
+          <h2>Party session</h2>
           <span className="vj-item-meta">{crowd.bannedCount} banned</span>
         </div>
         <button

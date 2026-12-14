@@ -4,6 +4,7 @@
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>auto-vj output</title>
+    <link rel="stylesheet" href="/src/shared/tokens.css" />
     <style>
       html,
       body {
@@ -26,6 +27,8 @@
       }
       /* No opacity/transform/contain here: stings blend with the canvas beneath. */
       #stings {
+        /* Stings keep the browser's default face, as before the shared tokens. */
+        font-family: initial;
         position: absolute;
         inset: 0;
         overflow: hidden;
@@ -37,8 +40,8 @@
         display: flex;
         align-items: center;
         justify-content: center;
-        color: #8a8a92;
-        font: 16px ui-monospace, monospace;
+        color: var(--muted);
+        font-size: var(--fs-xl);
         pointer-events: none;
         opacity: 0;
         transition: opacity 0.4s;
@@ -51,8 +54,8 @@
         left: 50%;
         bottom: 24px;
         transform: translateX(-50%);
-        color: #6a6a72;
-        font: 12px ui-monospace, monospace;
+        color: var(--muted);
+        font-size: var(--fs-sm);
         pointer-events: none;
         opacity: 0.8;
         transition: opacity 0.6s;
@@ -69,11 +72,12 @@
         align-items: center;
         gap: 8px;
         padding: 12px;
-        border-radius: 10px;
-        background: rgba(10, 10, 14, 0.84);
+        border-radius: var(--radius-xl);
+        background: color-mix(in srgb, var(--bg) 84%, transparent);
         border: 1px solid rgba(255, 255, 255, 0.16);
-        color: #f0f0f4;
-        font: 12px/1.3 ui-monospace, SFMono-Regular, Menlo, monospace;
+        color: var(--fg);
+        font-size: var(--fs-sm);
+        line-height: 1.3;
         pointer-events: none;
         opacity: 0;
         transform: translateY(8px);
@@ -87,7 +91,7 @@
         width: 156px;
         height: 156px;
         padding: 8px;
-        border-radius: 6px;
+        border-radius: var(--radius);
         background: #fff;
         display: flex;
         align-items: center;
@@ -100,13 +104,13 @@
         shape-rendering: crispEdges;
       }
       #qr-label {
-        font-size: 13px;
+        font-size: var(--fs-md);
         font-weight: 600;
         letter-spacing: 0.04em;
       }
       #qr-url {
-        font-size: 11px;
-        color: #b4b4c0;
+        font-size: var(--fs-xs);
+        color: color-mix(in srgb, var(--fg) 75%, transparent);
         max-width: 176px;
         overflow: hidden;
         text-overflow: ellipsis;
@@ -118,7 +122,7 @@
     <div id="stage">
       <canvas id="show"></canvas>
       <div id="stings"></div>
-      <div id="idle">auto vj - waiting for the control window</div>
+      <div id="idle">auto-vj · waiting for the control window</div>
       <div id="hint">Click for fullscreen</div>
       <div id="qr-overlay" aria-hidden="true">
         <div id="qr-box"></div>

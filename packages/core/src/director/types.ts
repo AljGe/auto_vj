@@ -181,6 +181,10 @@ export interface ShowSettings {
   transitionsOff?: string[];
   /** Phrase cuts in GROOVE and PEAK become one-beat transitions instead of hard cuts. */
   phraseFx?: boolean;
+  /** Bloom gradient ids (`BLOOM_PALETTES` or `custom`), taken in turn phrase by phrase. */
+  bloomPalettes?: string[];
+  /** Four 0-1 RGB stops for the `custom` Bloom gradient. */
+  bloomCustom?: Palette[];
 }
 
 export const DEFAULT_SHOW_SETTINGS: ShowSettings = {
@@ -195,6 +199,13 @@ export const DEFAULT_SHOW_SETTINGS: ShowSettings = {
   styleSet: 'duality',
   transitionsOff: [],
   phraseFx: true,
+  bloomPalettes: ['abyss'],
+  bloomCustom: [
+    [0.02, 0.02, 0.03],
+    [0.25, 0.12, 0.2],
+    [0.7, 0.5, 0.45],
+    [0.95, 0.92, 0.88],
+  ],
 };
 
 export interface DirectorBeatInput {

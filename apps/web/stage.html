@@ -4,90 +4,10 @@
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>auto-vj stage host</title>
-    <style>
-      :root {
-        color-scheme: dark;
-        font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-      }
-      body {
-        margin: 0;
-        min-height: 100vh;
-        background: #09090c;
-        color: #e4e4ec;
-        display: flex;
-        align-items: center;
-        justify-content: center;
-        padding: 20px;
-      }
-      main {
-        width: min(520px, 100%);
-        border: 1px solid #24242f;
-        border-radius: 10px;
-        background: #121218;
-        padding: 18px;
-        display: flex;
-        flex-direction: column;
-        gap: 12px;
-      }
-      h1 {
-        margin: 0;
-        font-size: 16px;
-        letter-spacing: 0.14em;
-      }
-      .rows {
-        display: grid;
-        grid-template-columns: 110px 1fr;
-        gap: 6px 10px;
-        font-size: 13px;
-      }
-      .k {
-        color: #8a8a98;
-      }
-      .v {
-        overflow-wrap: anywhere;
-      }
-      .ok {
-        color: #7be0c0;
-      }
-      .warn {
-        color: #e0a35c;
-      }
-      .actions {
-        display: flex;
-        flex-wrap: wrap;
-        gap: 8px;
-        margin-top: 4px;
-      }
-      button,
-      a.btn {
-        background: #1b1b24;
-        color: #e4e4ec;
-        border: 1px solid #303040;
-        border-radius: 6px;
-        padding: 8px 12px;
-        font: inherit;
-        font-size: 12px;
-        cursor: pointer;
-        text-decoration: none;
-      }
-      button:hover,
-      a.btn:hover {
-        border-color: #7be0c0;
-      }
-      #error {
-        color: #e0a35c;
-        font-size: 12px;
-        margin: 0;
-        display: none;
-      }
-      #error.visible {
-        display: block;
-      }
-    </style>
   </head>
   <body>
     <main>
-      <h1>AUTO-VJ STAGE HOST</h1>
+      <h1>auto-vj stage</h1>
       <div class="rows">
         <span class="k">Analysis</span><span class="v" id="s-ready">loading...</span>
         <span class="k">Audio</span><span class="v" id="s-audio">idle</span>

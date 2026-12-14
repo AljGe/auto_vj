@@ -4,6 +4,7 @@
  */
 
 import { ControlEngine } from '../control/engine';
+import './styles.css';
 
 const engine = new ControlEngine();
 

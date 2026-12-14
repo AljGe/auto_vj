@@ -52,6 +52,16 @@ export function canvasDpr(tier: GpuTier, dedicated: boolean, cssW: number, cssH:
   return Math.min(rawDpr, 1, Math.sqrt(MAX_CANVAS_PIXELS[tier] / area));
 }
 
+/**
+ * Frames the output may have on the GPU at once. One keeps an integrated GPU's
+ * command queue, and with it the reaction latency, short. A discrete GPU in a
+ * hybrid laptop idles between frames at one, the driver keeps it at its lowest
+ * clocks and heavy scenes miss every other refresh, so it gets two.
+ */
+export function gpuFramesInFlight(dedicated: boolean): number {
+  return dedicated ? 2 : 1;
+}
+
 /** Frame-rate cap applied when the user set none: software rendering shares the CPU with the beat model. */
 export function defaultFpsCap(tier: GpuTier): number {
   return tier === 'software' ? 30 : 0;

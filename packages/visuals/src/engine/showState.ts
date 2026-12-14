@@ -72,6 +72,12 @@ export interface SceneSpec {
   styles?: string[];
   feedback: boolean;
   enabled: boolean;
+  /** Retired: hidden from the HUD and never picked unless the operator restores it; `enabled` is the state a restore brings back. */
+  archived?: boolean;
+  /** Post bloom multiplier for this scene; 1 when absent, 0 skips the bloom pass. */
+  bloom?: number;
+  /** Linear brightness trim applied before tonemapping, so scenes of a set sit at one level; 1 when absent. */
+  exposure?: number;
   params: SceneParam[];
   source?: string;
   /** Optional 3D Gaussian Splat (.spz) scene rendered via the WebGL2 SplatPass. */
@@ -191,6 +197,8 @@ export interface FrameState {
   contrast: number;
   saturation: number;
   bloom: number;
+  /** Scene brightness trim, blended across a crossfade. */
+  exposure: number;
   /** Continuous beat count (index + phase); never decreases. */
   beatTime: number;
   /** Continuous bar count (index + phase); never decreases. */
@@ -415,6 +423,7 @@ export class ShowState {
       contrast: 1,
       saturation: 1,
       bloom: 0.7,
+      exposure: 1,
       beatTime: 0,
       barTime: 0,
       phrasePhase: 0,
@@ -720,7 +729,12 @@ export class ShowState {
     o.zoom = mod.zoom;
     o.contrast = mod.contrast;
     o.saturation = mod.saturation;
-    o.bloom = mod.bloom;
+    const bloomA = this.sceneMap.get(this.slotA.id)?.bloom ?? 1;
+    const bloomB = this.slotB ? (this.sceneMap.get(this.slotB.id)?.bloom ?? 1) : bloomA;
+    o.bloom = mod.bloom * (bloomA + (bloomB - bloomA) * mix);
+    const expA = this.sceneMap.get(this.slotA.id)?.exposure ?? 1;
+    const expB = this.slotB ? (this.sceneMap.get(this.slotB.id)?.exposure ?? 1) : expA;
+    o.exposure = expA + (expB - expA) * mix;
     o.beatTime = this.beatCount.value;
     o.barTime = this.barCount.value;
     o.phrasePhase = phrasePhase;

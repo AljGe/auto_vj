@@ -80,9 +80,11 @@ describe('built-in scenes', () => {
         expect(p.default).toBeGreaterThanOrEqual(0);
         expect(p.default).toBeLessThanOrEqual(1);
         // A rate reads the frozen copy; every other use reads the live slider.
-        if (!scene.splat) {
+        // The renderer reads dog-reveal's Reverse slider for video scrubbing.
+        if (!scene.splat && !(scene.id === 'dog-reveal' && p.label === 'Reverse')) {
+          const k = p.index ?? i;
           const used =
-            scene.source!.includes(`uParams[${i}]`) || scene.source!.includes(`uRateParams.${'xyzw'[i]}`);
+            scene.source!.includes(`uParams[${k}]`) || scene.source!.includes(`uRateParams.${'xyzw'[k]}`);
           expect(used, `${scene.id} param ${i}`).toBe(true);
         }
       });
@@ -113,9 +115,14 @@ describe('built-in scenes', () => {
     }
   });
 
-  it('covers every director state with at least three scenes', () => {
+  it('covers every director state with at least three live scenes in every live set', () => {
+    const live = BUILT_IN_SCENES.filter((s) => s.enabled && !s.archived);
+    const sets = new Set(live.flatMap((s) => s.styles ?? []));
     for (const state of ['AMBIENT', 'GROOVE', 'BUILDUP', 'DROP', 'COOLDOWN', 'PEAK'] as const) {
-      expect(BUILT_IN_SCENES.filter((s) => s.tags.includes(state)).length).toBeGreaterThanOrEqual(3);
+      expect(live.filter((s) => s.tags.includes(state)).length).toBeGreaterThanOrEqual(3);
+      for (const set of sets) {
+        expect(live.filter((s) => s.styles?.includes(set) && s.tags.includes(state)).length, `${set} ${state}`).toBeGreaterThanOrEqual(1);
+      }
     }
   });
 
@@ -144,33 +151,50 @@ describe('built-in scenes', () => {
     for (const [, source] of PASSES) expect(source).not.toMatch(/exp\(\s*-\s*pow\(/);
   });
 
-  it('ships the cut scenes switched off, and every other scene in one defined set', () => {
+  it('ships the cut scenes switched off, the retired ones archived, and every live scene in one defined set', () => {
     const byId = new Map(BUILT_IN_SCENES.map((s) => [s.id, s]));
-    expect(BUILT_IN_SCENES.filter((s) => !s.enabled).map((s) => s.id).sort()).toEqual([
-      'burst-particles',
-      'corridor',
-      'ink-flow',
-      'kaleido-feedback',
-      'nebula',
-      'omen',
-      'portal',
-      'ridgeline',
-      'starfield-warp',
-    ]);
-    expect(byId.get('suburb-portal')?.enabled).toBe(true);
-    expect(byId.get('suburb-portal-3d')?.enabled).toBe(true);
-    expect(byId.get('road-apparition-3d')?.enabled).toBe(true);
-    expect(byId.get('ridge-omen')?.enabled).toBe(true);
-    expect(byId.get('riser-rings')?.styles).toEqual(['warehouse', 'bloom']);
+    const depthscapes = ['forest-moon', 'rainbow-stag', 'barren', 'megalodon', 'fallen-rex', 'suburb-portal', 'ridge-omen', 'lake-portal', 'meadow-veil', 'ashen-grove', 'road-apparition'];
+    expect(BUILT_IN_SCENES.filter((s) => s.archived).map((s) => s.id).sort()).toEqual(
+      [
+        ...depthscapes,
+        'blocks',
+        'burst-particles',
+        'corridor',
+        'deep',
+        'fracture',
+        'homepage',
+        'ink-flow',
+        'kaleido-feedback',
+        'laser-fans',
+        'memphis',
+        'nebula',
+        'omen',
+        'portal',
+        'ridgeline',
+        'riser-rings',
+        'starfield-warp',
+        'tunnel',
+      ].sort(),
+    );
+    expect(BUILT_IN_SCENES.filter((s) => !s.enabled && !s.archived).map((s) => s.id)).toEqual([]);
+    for (const id of depthscapes) {
+      expect(byId.get(`${id}-3d`)?.enabled, id).toBe(true);
+      expect(byId.get(`${id}-3d`)?.archived, id).toBeFalsy();
+    }
     for (const id of ['hyperbloom', 'superbloom', 'bloom-3d', 'petal-morph', 'petal-garden', 'bloom-vortex', 'bloom-prism', 'bloom-chain']) {
       expect(byId.get(id)?.styles, id).toEqual(['bloom']);
     }
-    for (const id of ['optik', 'plasma']) expect(byId.get(id)?.styles, id).toEqual(['extinct']);
-    expect(byId.get('deep')?.styles).toEqual(['inner-landscape']);
+    for (const id of ['optik', 'plasma', 'meteor-season', 'glass-rex']) expect(byId.get(id)?.styles, id).toEqual(['extinct']);
     for (const scene of BUILT_IN_SCENES) {
-      if (!scene.enabled || scene.id === 'riser-rings') continue;
+      if (!scene.enabled || scene.archived) continue;
       expect(scene.styles, scene.id).toHaveLength(1);
       expect(STYLE_SETS.some((set) => set.id === scene.styles![0]), scene.id).toBe(true);
+      expect(['fossil-record', 'light-lab', 'warehouse'], scene.id).not.toContain(scene.styles![0]);
     }
+  });
+
+  it('keeps post bloom off the 3D Bloom scenes only', () => {
+    const off = BUILT_IN_SCENES.filter((s) => s.bloom === 0).map((s) => s.id).sort();
+    expect(off).toEqual(['bloom-3d', 'bloom-chain', 'bloom-prism', 'bloom-vortex', 'petal-garden', 'petal-morph']);
   });
 });

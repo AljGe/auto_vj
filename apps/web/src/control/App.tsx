@@ -6,10 +6,11 @@ import { detectParams, wrapScene } from '@autovj/visuals';
 import type { SceneSpec } from '@autovj/visuals';
 import type { ControlEngine } from './engine';
 import { StingsCard } from './StingsCard';
-import { FPS_CAPS } from './store';
+import { DEFAULT_SETTINGS, FPS_CAPS } from './store';
 import type { AppState } from './store';
 import { GpuCard } from './GpuCard';
 import { NextUp } from './NextUp';
+import { BloomPalettes } from './BloomPalettes';
 import { ScenesCard } from './ScenesCard';
 import { SyncCard } from './SyncCard';
 import { TransitionsCard } from './TransitionsCard';
@@ -532,6 +533,11 @@ export function App({ engine }: { engine: ControlEngine }) {
                   ))}
                 </span>
               </Group>
+              <BloomPalettes
+                engine={engine}
+                picks={settings.bloomPalettes ?? DEFAULT_SETTINGS.bloomPalettes ?? []}
+                custom={settings.bloomCustom ?? DEFAULT_SETTINGS.bloomCustom ?? []}
+              />
             </div>
             <div>
               <Group label="Cut rate">
@@ -565,6 +571,7 @@ export function App({ engine }: { engine: ControlEngine }) {
           scenes={state.scenes}
           liveScene={state.liveScene}
           failedScenes={state.failedScenes}
+          restored={state.sceneRestored}
           previews={settings.previews}
         >
           {importShader}
@@ -667,7 +674,8 @@ export function App({ engine }: { engine: ControlEngine }) {
             </Group>
             <p className="hint">
               A cap saves GPU and battery and leaves each frame more time, so scenes stay sharper. 30 or 60 divide a
-              60 Hz screen evenly; 24 on 60 Hz alternates two and three refreshes.
+              60 Hz screen evenly; 24 on 60 Hz alternates two and three refreshes. On a 240 Hz screen, 120 keeps heavy
+              scenes sharp while the fast refresh still shortens the wait for the screen.
             </p>
             <p className="hint">Click the output window for fullscreen. Closing it is noticed here.</p>
           </section>

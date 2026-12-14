@@ -1,37 +1,15 @@
-:root {
-  color-scheme: dark;
-  --bg: #0b0b0e;
-  --panel: #14141a;
-  --panel-2: #1b1b23;
-  --line: #26262f;
-  --fg: #e7e7ec;
-  --muted: #8a8a96;
-  --accent: #7be0c0;
-  --warn: #e0a35c;
-  --danger: #e26d6d;
-  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-}
+/* VJ remote: phone layout for the operator. Tokens and element defaults come from src/shared. */
+@import '../shared/tokens.css';
+@import '../shared/base.css';
 
 * {
-  box-sizing: border-box;
   -webkit-tap-highlight-color: transparent;
 }
 
 html,
 body {
-  margin: 0;
-  background: var(--bg);
-  color: var(--fg);
-  font-size: 14px;
+  font-size: var(--fs-lg);
   overscroll-behavior: none;
-}
-
-button,
-input,
-select,
-textarea {
-  font: inherit;
-  color: inherit;
 }
 
 /* Auth gate */
@@ -47,7 +25,7 @@ textarea {
   width: min(360px, 100%);
   background: var(--panel);
   border: 1px solid var(--line);
-  border-radius: 10px;
+  border-radius: var(--radius-xl);
   padding: 20px;
   display: flex;
   flex-direction: column;
@@ -56,23 +34,24 @@ textarea {
 
 .vj-auth-card h1 {
   margin: 0;
-  font-size: 16px;
-  letter-spacing: 0.16em;
+  font-size: var(--fs-2xl);
+  letter-spacing: 0.2em;
+  color: var(--accent);
 }
 
 .vj-auth-hint {
   margin: 0;
-  font-size: 12px;
+  font-size: var(--fs-sm);
   color: var(--muted);
 }
 
 .vj-pin-input {
   width: 100%;
-  background: var(--bg);
+  background: var(--sunken);
   border: 1px solid var(--line);
-  border-radius: 8px;
+  border-radius: var(--radius-lg);
   padding: 14px;
-  font-size: 22px;
+  font-size: var(--fs-3xl);
   letter-spacing: 0.28em;
   text-align: center;
 }
@@ -94,7 +73,7 @@ textarea {
   position: sticky;
   top: 0;
   z-index: 20;
-  background: #0e0e13;
+  background: var(--bar);
   border-bottom: 1px solid var(--line);
   padding: calc(8px + env(safe-area-inset-top, 0px)) 12px 8px;
   display: flex;
@@ -110,53 +89,39 @@ textarea {
 }
 
 .vj-bpm {
-  font-size: 18px;
+  font-size: var(--fs-2xl);
   font-weight: 700;
   color: var(--accent);
   font-variant-numeric: tabular-nums;
 }
 
-.vj-state {
-  font-size: 12px;
+/* Status tags share one shape: pill, uppercase, small. */
+.vj-state,
+.vj-conn {
+  font-size: var(--fs-xs);
   font-weight: 700;
-  padding: 2px 7px;
-  border: 1px solid var(--line);
-  border-radius: 5px;
-  background: var(--panel);
-}
-
-.vj-world {
-  font-size: 11px;
-  color: var(--muted);
   text-transform: uppercase;
-}
-
-.vj-scene-name {
-  margin-left: auto;
-  font-size: 12px;
+  letter-spacing: var(--caps);
+  padding: 2px 9px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-pill);
+  background: var(--panel);
   color: var(--fg);
-  max-width: 48vw;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
 }
 
-.vj-sub-row {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  font-size: 11px;
-  color: var(--muted);
-  font-variant-numeric: tabular-nums;
+.vj-state[data-state='buildup'] {
+  color: var(--warn);
+  border-color: var(--warn);
+}
+
+.vj-state[data-state='peak'],
+.vj-state[data-state='drop'] {
+  color: var(--accent);
+  border-color: var(--accent);
 }
 
 .vj-conn {
-  font-size: 11px;
-  text-transform: uppercase;
-  letter-spacing: 0.04em;
-  padding: 2px 7px;
-  border: 1px solid var(--line);
-  border-radius: 5px;
+  font-weight: 400;
   color: var(--muted);
 }
 
@@ -171,25 +136,55 @@ textarea {
   border-color: var(--warn);
 }
 
+.vj-world {
+  font-size: var(--fs-xs);
+  color: var(--muted);
+  text-transform: uppercase;
+  letter-spacing: var(--caps);
+}
+
+.vj-scene-name {
+  margin-left: auto;
+  font-size: var(--fs-sm);
+  color: var(--fg);
+  max-width: 48vw;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.vj-sub-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  font-size: var(--fs-xs);
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.vj-warn-text {
+  color: var(--warn);
+}
+
 .vj-topbar.stale .vj-bpm,
 .vj-topbar.stale .vj-state,
 .vj-topbar.stale .vj-world,
 .vj-topbar.stale .vj-scene-name,
 .vj-topbar.stale .vj-sub-row {
-  opacity: 0.45;
+  opacity: var(--disabled);
 }
 
 .vj-alert {
-  background: rgba(224, 163, 92, 0.14);
-  border-bottom: 1px solid rgba(224, 163, 92, 0.45);
+  background: var(--warn-soft);
+  border-bottom: 1px solid var(--warn-edge);
   color: var(--warn);
   padding: 6px 12px;
-  font-size: 12px;
+  font-size: var(--fs-sm);
 }
 
 .vj-alert.err {
-  background: rgba(226, 109, 109, 0.16);
-  border-bottom-color: rgba(226, 109, 109, 0.45);
+  background: var(--danger-soft);
+  border-bottom-color: var(--danger-edge);
   color: var(--danger);
 }
 
@@ -203,8 +198,8 @@ textarea {
   border: 1px solid var(--accent);
   color: var(--fg);
   padding: 10px 12px;
-  border-radius: 8px;
-  font-size: 12px;
+  border-radius: var(--radius-lg);
+  font-size: var(--fs-sm);
 }
 
 .vj-notice.err {
@@ -234,7 +229,7 @@ textarea {
   display: flex;
   flex-direction: column;
   gap: 3px;
-  font-size: 10px;
+  font-size: var(--fs-2xs);
   color: var(--muted);
 }
 
@@ -242,7 +237,7 @@ textarea {
   height: 6px;
   background: var(--panel);
   border: 1px solid var(--line);
-  border-radius: 3px;
+  border-radius: var(--radius-sm);
   overflow: hidden;
 }
 
@@ -256,7 +251,7 @@ textarea {
   background: var(--warn);
 }
 
-/* Performance Pads */
+/* Performance pads */
 .vj-pads {
   display: grid;
   grid-template-columns: 1fr 1fr;
@@ -266,11 +261,11 @@ textarea {
 .vj-pad {
   min-height: 54px;
   padding: 10px 12px;
-  border-radius: 8px;
+  border-radius: var(--radius-lg);
   border: 1px solid var(--line);
   background: var(--panel);
   color: var(--fg);
-  font-size: 13px;
+  font-size: var(--fs-md);
   font-weight: 600;
   letter-spacing: 0.04em;
   display: flex;
@@ -278,37 +273,30 @@ textarea {
   align-items: center;
   justify-content: center;
   gap: 2px;
-  cursor: pointer;
   user-select: none;
-  touch-action: manipulation;
 }
 
 .vj-pad small {
-  font-size: 10px;
+  font-size: var(--fs-2xs);
   font-weight: 400;
   color: var(--muted);
 }
 
-.vj-pad:active {
-  background: var(--panel-2);
-  border-color: var(--accent);
-}
-
 .vj-pad.active {
   border-color: var(--accent);
-  background: rgba(123, 224, 192, 0.14);
+  background: var(--accent-soft);
   color: var(--accent);
 }
 
 .vj-pad.danger {
   border-color: var(--danger);
-  background: rgba(226, 109, 109, 0.18);
+  background: var(--danger-soft);
   color: var(--danger);
 }
 
 .vj-pad.warn {
   border-color: var(--warn);
-  background: rgba(224, 163, 92, 0.16);
+  background: var(--warn-soft);
   color: var(--warn);
 }
 
@@ -333,35 +321,26 @@ textarea {
   gap: 8px;
 }
 
-.vj-section h2 {
-  margin: 0;
-  font-size: 12px;
-  text-transform: uppercase;
-  letter-spacing: 0.08em;
-  color: var(--muted);
-}
-
 .vj-chips {
   display: flex;
   flex-wrap: wrap;
   gap: 6px;
 }
 
+/* Chips select or toggle; buttons act. */
 .vj-chip {
-  min-height: 36px;
-  padding: 6px 10px;
-  border-radius: 6px;
+  min-height: var(--touch);
+  padding: 6px 14px;
+  border-radius: var(--radius-pill);
   border: 1px solid var(--line);
   background: var(--panel);
   color: var(--fg);
-  font-size: 12px;
-  cursor: pointer;
-  touch-action: manipulation;
+  font-size: var(--fs-sm);
 }
 
 .vj-chip.active {
   border-color: var(--accent);
-  background: rgba(123, 224, 192, 0.14);
+  background: var(--accent-soft);
   color: var(--accent);
 }
 
@@ -371,24 +350,23 @@ textarea {
 }
 
 .vj-chip.off {
-  opacity: 0.48;
+  opacity: 0.5;
 }
 
 .vj-btn {
-  min-height: 38px;
+  min-height: var(--touch);
   padding: 7px 12px;
-  border-radius: 6px;
+  border-radius: var(--radius);
   border: 1px solid var(--line);
   background: var(--panel-2);
   color: var(--fg);
-  font-size: 12px;
-  cursor: pointer;
-  touch-action: manipulation;
+  font-size: var(--fs-sm);
 }
 
 .vj-btn.primary {
   border-color: var(--accent);
   color: var(--accent);
+  background: var(--accent-soft);
 }
 
 .vj-btn.danger {
@@ -396,9 +374,23 @@ textarea {
   color: var(--danger);
 }
 
-.vj-btn:disabled {
-  opacity: 0.45;
-  cursor: default;
+.vj-mini {
+  min-height: var(--touch);
+  padding: 8px 10px;
+  border-radius: var(--radius);
+  border: 1px solid var(--line);
+  background: var(--sunken);
+  font-size: var(--fs-xs);
+}
+
+.vj-mini.active {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+.vj-mini.danger {
+  border-color: var(--danger);
+  color: var(--danger);
 }
 
 /* Sliders */
@@ -411,7 +403,7 @@ textarea {
 .vj-slider-head {
   display: flex;
   justify-content: space-between;
-  font-size: 12px;
+  font-size: var(--fs-sm);
 }
 
 .vj-slider-head span:last-child {
@@ -421,8 +413,7 @@ textarea {
 
 .vj-slider-row input[type='range'] {
   width: 100%;
-  height: 28px;
-  accent-color: var(--accent);
+  height: var(--touch);
   margin: 0;
 }
 
@@ -432,18 +423,23 @@ textarea {
   align-items: center;
   justify-content: space-between;
   gap: 10px;
-  min-height: 38px;
+  min-height: var(--touch);
 }
 
 .vj-input,
 .vj-select,
 .vj-textarea {
-  background: var(--panel);
+  background: var(--sunken);
   border: 1px solid var(--line);
-  border-radius: 6px;
+  border-radius: var(--radius);
   padding: 8px 10px;
-  font-size: 13px;
+  font-size: var(--fs-md);
   width: 100%;
+}
+
+.vj-input,
+.vj-select {
+  min-height: var(--touch);
 }
 
 .vj-textarea {
@@ -456,15 +452,14 @@ textarea {
   align-items: center;
   justify-content: space-between;
   gap: 10px;
-  min-height: 40px;
-  font-size: 13px;
+  min-height: var(--touch);
+  font-size: var(--fs-md);
   cursor: pointer;
 }
 
 .vj-toggle input[type='checkbox'] {
   width: 20px;
   height: 20px;
-  accent-color: var(--accent);
 }
 
 /* List items (scenes, stings, transitions) */
@@ -476,7 +471,7 @@ textarea {
 
 .vj-item {
   border: 1px solid var(--line);
-  border-radius: 8px;
+  border-radius: var(--radius-lg);
   background: var(--panel);
   padding: 8px 10px;
   display: flex;
@@ -485,7 +480,16 @@ textarea {
 }
 
 .vj-item.live {
+  border-color: var(--live);
+  box-shadow: 0 0 0 1px var(--live);
+}
+
+.vj-item.selected {
   border-color: var(--accent);
+}
+
+.vj-item.pending {
+  border-color: var(--warn);
 }
 
 .vj-item.off {
@@ -498,23 +502,35 @@ textarea {
   gap: 8px;
 }
 
+.vj-item-body {
+  flex: 1;
+  min-width: 0;
+}
+
 .vj-item-title {
   flex: 1;
   min-width: 0;
+  min-height: var(--touch);
+  display: block;
   text-align: left;
   background: none;
   border: none;
-  padding: 4px 0;
-  font-size: 13px;
+  padding: 10px 0;
+  font-size: var(--fs-md);
   font-weight: 600;
-  cursor: pointer;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
+/* The same title, as plain text rather than a button. */
+.vj-item-title.static {
+  min-height: 0;
+  padding: 4px 0;
+}
+
 .vj-item-meta {
-  font-size: 11px;
+  font-size: var(--fs-xs);
   color: var(--muted);
 }
 
@@ -522,26 +538,6 @@ textarea {
   display: flex;
   align-items: center;
   gap: 6px;
-}
-
-.vj-mini {
-  min-height: 32px;
-  padding: 4px 8px;
-  border-radius: 5px;
-  border: 1px solid var(--line);
-  background: var(--bg);
-  font-size: 11px;
-  cursor: pointer;
-}
-
-.vj-mini.active {
-  border-color: var(--accent);
-  color: var(--accent);
-}
-
-.vj-mini.danger {
-  border-color: var(--danger);
-  color: var(--danger);
 }
 
 .vj-expand {
@@ -558,6 +554,10 @@ textarea {
   align-items: center;
 }
 
+.vj-inline.small {
+  font-size: var(--fs-sm);
+}
+
 .vj-grid-2 {
   display: grid;
   grid-template-columns: 1fr 1fr;
@@ -572,16 +572,17 @@ textarea {
   gap: 8px;
   padding: 12px;
   border: 1px solid var(--line);
-  border-radius: 8px;
+  border-radius: var(--radius-lg);
   background: var(--panel);
 }
 
+/* QR codes need a white quiet zone to scan. */
 .vj-qr-frame {
   width: 180px;
   height: 180px;
   padding: 8px;
   background: #fff;
-  border-radius: 6px;
+  border-radius: var(--radius);
 }
 
 .vj-qr-frame svg {
@@ -593,8 +594,8 @@ textarea {
 .vj-doodle-thumb {
   width: 56px;
   height: 56px;
-  border-radius: 6px;
-  background: #07070a;
+  border-radius: var(--radius);
+  background: var(--canvas);
   border: 1px solid var(--line);
   flex-shrink: 0;
   overflow: hidden;
@@ -613,7 +614,7 @@ textarea {
   right: 0;
   bottom: 0;
   z-index: 25;
-  background: #0e0e13;
+  background: var(--bar);
   border-top: 1px solid var(--line);
   display: grid;
   grid-template-columns: repeat(5, 1fr);
@@ -625,11 +626,10 @@ textarea {
   border: none;
   background: transparent;
   color: var(--muted);
-  font-size: 11px;
+  font-size: var(--fs-xs);
   font-weight: 600;
-  letter-spacing: 0.04em;
+  letter-spacing: var(--caps);
   text-transform: uppercase;
-  cursor: pointer;
   border-top: 2px solid transparent;
 }
 
@@ -649,20 +649,20 @@ textarea {
   grid-template-columns: repeat(3, 1fr);
   gap: 6px;
   padding: 6px 10px;
-  background: #0e0e13;
+  background: var(--bar);
   border-top: 1px solid var(--line);
 }
 
 .vj-transport-btn {
   min-height: 48px;
   border: 1px solid var(--line);
-  border-radius: 8px;
+  border-radius: var(--radius-lg);
   background: var(--panel);
   color: var(--fg);
-  font-size: 12px;
+  font-size: var(--fs-sm);
   font-weight: 600;
   text-transform: uppercase;
-  letter-spacing: 0.04em;
+  letter-spacing: var(--caps);
 }
 
 .vj-transport-btn.danger {
@@ -671,7 +671,8 @@ textarea {
 }
 
 .vj-transport-btn.danger.active {
-  background: rgba(226, 109, 109, 0.18);
+  background: var(--danger);
+  color: var(--on-color);
 }
 
 .vj-transport-btn.warn {
@@ -680,7 +681,8 @@ textarea {
 }
 
 .vj-transport-btn.warn.active {
-  background: rgba(224, 163, 92, 0.18);
+  background: var(--warn);
+  color: var(--on-color);
 }
 
 .vj-offline {
@@ -688,70 +690,4 @@ textarea {
   flex-direction: column;
   gap: 8px;
   align-items: flex-start;
-}
-
-.vj-danger {
-  border-top: 1px solid var(--line);
-  padding-top: 10px;
-}
-
-/* Touch targets, disabled states, tap feedback, focus */
-.vj-chip {
-  min-height: 44px;
-}
-
-.vj-btn {
-  min-height: 44px;
-}
-
-.vj-mini {
-  min-height: 44px;
-  padding: 8px 10px;
-}
-
-.vj-input,
-.vj-select {
-  min-height: 44px;
-}
-
-.vj-toggle {
-  min-height: 44px;
-}
-
-.vj-row {
-  min-height: 44px;
-}
-
-.vj-slider-row input[type='range'] {
-  height: 44px;
-}
-
-.vj-item-title {
-  min-height: 44px;
-  padding: 10px 0;
-}
-
-.vj-chip:disabled,
-.vj-mini:disabled,
-.vj-pad:disabled {
-  opacity: 0.45;
-  cursor: default;
-}
-
-.vj-chip:active,
-.vj-btn:active,
-.vj-mini:active,
-.vj-tab:active,
-.vj-item-title:active,
-.vj-transport-btn:active {
-  background: var(--panel-2);
-  border-color: var(--accent);
-}
-
-button:focus-visible,
-input:focus-visible,
-select:focus-visible,
-textarea:focus-visible {
-  outline: 2px solid var(--accent);
-  outline-offset: 2px;
 }

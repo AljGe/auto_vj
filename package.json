@@ -9,6 +9,7 @@
     "dev": "pnpm --filter @autovj/web dev",
     "build": "pnpm --filter @autovj/web build",
     "build:party": "node tools/windows/build-party.mjs",
+    "windows:install": "node tools/windows/install.mjs",
     "preview": "pnpm --filter @autovj/web preview",
     "bridge": "pnpm --filter @autovj/bridge start",
     "typecheck": "pnpm -r typecheck",

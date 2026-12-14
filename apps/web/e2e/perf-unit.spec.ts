@@ -39,6 +39,17 @@ test('the frame-rate cap and a slow display set the target, not 60', () => {
   }
 });
 
+test('a high-refresh screen is held to 60 fps, not its refresh', () => {
+  const w = new PerfWatch();
+  const fast = base({ output: { connected: true, fps: 185, refreshHz: 240, scale: 0.65 } });
+  const slow = base({ output: { connected: true, fps: 45, refreshHz: 240, scale: 0.5 } });
+  for (const t of [0, 5, 10]) expect(w.update(fast, t)).toEqual([]);
+  w.update(slow, 11);
+  const shown = w.update(slow, 16);
+  expect(shown.map((x) => x.id)).toEqual(['output']);
+  expect(shown[0].text).toContain('45 of 60 fps');
+});
+
 test('a model over budget and late beats are explained per model', () => {
   const w = new PerfWatch();
   const large = base({ beatModel: 'large', stat: { stepMsP95: 24.3, leadMsP50: -61, backlog: 0 } });

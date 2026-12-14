@@ -35,7 +35,7 @@ export function SetupTab({
     <>
       <section className="vj-section">
         <div className="vj-section-head">
-          <h2>Audio Source</h2>
+          <h2>Audio source</h2>
           <span className="vj-item-meta">
             {host.source}
             {host.inputLatency ? ` · ${host.inputLatency.ms.toFixed(1)} ms` : ''}
@@ -65,7 +65,7 @@ export function SetupTab({
             disabled={!host.ready || host.sourceBusy}
             onClick={() => client.send({ action: 'startMic' })}
           >
-            Mic / Line-in
+            Mic / line-in
           </button>
           <button
             type="button"
@@ -175,7 +175,7 @@ export function SetupTab({
 
       <section className="vj-section">
         <div className="vj-section-head">
-          <h2>Sync &amp; Offset</h2>
+          <h2>Sync &amp; offset</h2>
           <span className="vj-item-meta">{s.visualOffsetMs} ms</span>
         </div>
 
@@ -218,7 +218,7 @@ export function SetupTab({
           >
             {host.syncClick ? 'Stop 120 BPM click' : 'Start 120 BPM click'}
           </button>
-          <label className="vj-inline" style={{ fontSize: 12 }}>
+          <label className="vj-inline small">
             <input
               type="checkbox"
               checked={syncWithWled}
@@ -481,8 +481,8 @@ export function SetupTab({
         </button>
       </section>
 
-      <section className="vj-section vj-danger">
-        <h2>Danger</h2>
+      <section className="vj-section">
+        <h2>Restart</h2>
         <button
           type="button"
           className="vj-btn"

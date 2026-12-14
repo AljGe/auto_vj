@@ -76,6 +76,8 @@ export interface AppState {
   scenes: SceneSpec[];
   customScenes: SceneSpec[];
   sceneEnabled: Record<string, boolean>;
+  /** Archived built-ins the operator brought back. */
+  sceneRestored: string[];
   /** Ids of scenes whose shader failed to compile, in the preview or the output window. */
   failedScenes: string[];
   /** The scene the preview shows (the incoming one during a crossfade). */
@@ -162,7 +164,7 @@ export function modelOnGpu(settings: Pick<AppSettings, 'gpuMode' | 'beatModel'>)
 }
 
 /** Output frame-rate caps offered in the HUD (0: off). */
-export const FPS_CAPS = [0, 60, 30, 24];
+export const FPS_CAPS = [0, 120, 60, 30, 24];
 
 /** Core's defaults plus the web-only settings, so a field core adds is picked up. */
 export const DEFAULT_SETTINGS: AppSettings = {
@@ -198,6 +200,7 @@ export const INITIAL_STATE: AppState = {
   scenes: [],
   customScenes: [],
   sceneEnabled: {},
+  sceneRestored: [],
   failedScenes: [],
   liveScene: null,
   liveFx: '',

@@ -332,6 +332,7 @@ export class ScenePreviews {
       contrast: 1,
       saturation: 1,
       bloom: 0.7,
+      exposure: 1,
       beatTime: 0,
       barTime: 0,
       phrasePhase: 0,
@@ -429,6 +430,7 @@ export class ScenePreviews {
     f.slotA = slot;
     f.slotB = null;
     f.mix = 1;
+    f.exposure = this.byId.get(slot.id)?.exposure ?? 1;
     f.cam = slot.cam;
     f.flash = 0;
     f.flashBorder = false;

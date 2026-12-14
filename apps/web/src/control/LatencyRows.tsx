@@ -16,6 +16,7 @@ export function LatencyRows({ state }: { state: AppState }) {
     frameMs: live ? (output.frameMs ?? null) : null,
     doneMs: live ? (output.doneMs ?? null) : null,
     visualOffsetMs: settings.visualOffsetMs,
+    fpsCap: settings.fpsCap,
   });
 
   useEffect(() => {

@@ -1,0 +1,65 @@
+/* Design tokens shared by every surface: control HUD, VJ remote, crowd pad, stage and output. */
+:root {
+  color-scheme: dark;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+
+  /* Surfaces, darkest to lightest. */
+  --canvas: #07070a;
+  --bg: #0b0b0e;
+  --bar: #0e0e13;
+  --sunken: #0f0f14;
+  --panel: #14141a;
+  --panel-2: #1b1b23;
+  --line: #26262f;
+  --scrim: rgba(0, 0, 0, 0.72);
+
+  /* Text. */
+  --fg: #e7e7ec;
+  --muted: #8a8a96;
+  --on-color: #0b0b0e;
+
+  /*
+   * Meaning, the same on every surface:
+   * accent = selected, active, healthy; warn = caution, buildup, stale;
+   * danger = destructive (blackout, stop, delete); live = on air.
+   */
+  --accent: #7be0c0;
+  --warn: #e0a35c;
+  --danger: #e26d6d;
+  --live: var(--danger);
+
+  /* Type scale. */
+  --fs-2xs: 10px;
+  --fs-xs: 11px;
+  --fs-sm: 12px;
+  --fs-md: 13px;
+  --fs-lg: 14px;
+  --fs-xl: 16px;
+  --fs-2xl: 18px;
+  --fs-3xl: 22px;
+  /* Letter spacing for small uppercase labels. */
+  --caps: 0.08em;
+
+  /* Corners: buttons and inputs take --radius, cards --radius-lg, chips and status tags --radius-pill. */
+  --radius-sm: 4px;
+  --radius: 6px;
+  --radius-lg: 8px;
+  --radius-xl: 10px;
+  --radius-pill: 999px;
+
+  --disabled: 0.45;
+  --touch: 44px;
+}
+
+/*
+ * Tinted fills. Declared on every element that may override --accent (the crowd pad
+ * follows the show palette), so the tint always matches the colour it is drawn from.
+ */
+:root,
+[data-accent] {
+  --accent-soft: color-mix(in srgb, var(--accent) 14%, transparent);
+  --warn-soft: color-mix(in srgb, var(--warn) 16%, transparent);
+  --warn-edge: color-mix(in srgb, var(--warn) 45%, transparent);
+  --danger-soft: color-mix(in srgb, var(--danger) 16%, transparent);
+  --danger-edge: color-mix(in srgb, var(--danger) 45%, transparent);
+}

@@ -52,11 +52,16 @@ export function PlayApp({ client }: { client: CrowdClient }) {
     <div
       className="play-shell"
       data-world={world || undefined}
+      data-accent=""
       style={{ '--accent': accent } as React.CSSProperties}
     >
       <header className="play-top">
-        <span className="play-bpm">{data?.show.bpm ? `${Math.round(data.show.bpm)} BPM` : 'AUTO-VJ'}</span>
-        {data?.show.state ? <span className="play-pill">{data.show.state}</span> : null}
+        <span className="play-bpm">{data?.show.bpm ? `${Math.round(data.show.bpm)} BPM` : 'auto-vj'}</span>
+        {data?.show.state ? (
+          <span className="play-pill" data-state={data.show.state.toLowerCase()}>
+            {data.show.state}
+          </span>
+        ) : null}
         {world ? <span className="play-pill">{world}</span> : null}
         <span className="play-room">{data ? `${data.crowdCount} in room` : 'connecting...'}</span>
       </header>

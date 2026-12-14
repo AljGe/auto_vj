@@ -1531,7 +1531,7 @@ export class Renderer {
     setUniform1f(gl, p, 'uAnticipation', ant);
     setUniform1f(gl, p, 'uWhiteout', f.whiteout);
     setUniform1f(gl, p, 'uBloom', hasBloom ? f.bloom : 0);
-    setUniform1f(gl, p, 'uExposure', this.exposure * EXPOSURE_BIAS);
+    setUniform1f(gl, p, 'uExposure', this.exposure * EXPOSURE_BIAS * f.exposure);
     setUniform1f(gl, p, 'uSaturation', f.saturation * (1 - 0.3 * ant));
     setUniform1f(gl, p, 'uContrast', f.contrast);
     setUniform1f(gl, p, 'uStrobe', f.strobe);

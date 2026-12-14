@@ -102,6 +102,7 @@ export const ScenesCard = memo(function ScenesCard({
   scenes,
   liveScene,
   failedScenes,
+  restored,
   previews,
   children,
 }: {
@@ -109,6 +110,8 @@ export const ScenesCard = memo(function ScenesCard({
   scenes: SceneSpec[];
   liveScene: string | null;
   failedScenes: string[];
+  /** Archived built-ins the operator brought back. */
+  restored: string[];
   previews: boolean;
   children?: ReactNode;
 }) {
@@ -118,10 +121,12 @@ export const ScenesCard = memo(function ScenesCard({
     (id: string) => setEditing((current) => (current === id ? null : id)),
     [],
   );
-  const styles = useMemo(() => styleOrder(scenes.flatMap(stylesOf)), [scenes]);
-  const shown = filter === ALL ? scenes : scenes.filter((s) => stylesOf(s).includes(filter));
-  const editScene = scenes.find((s) => s.id === editing) ?? null;
-  const enabled = scenes.filter((s) => s.enabled).length;
+  const active = useMemo(() => scenes.filter((s) => !s.archived), [scenes]);
+  const archived = useMemo(() => scenes.filter((s) => s.archived), [scenes]);
+  const styles = useMemo(() => styleOrder(active.flatMap(stylesOf)), [active]);
+  const shown = filter === ALL ? active : active.filter((s) => stylesOf(s).includes(filter));
+  const editScene = active.find((s) => s.id === editing) ?? null;
+  const enabled = active.filter((s) => s.enabled).length;
 
   const editor = editScene ? (
     <li className="scene-edit" key="edit">
@@ -131,6 +136,19 @@ export const ScenesCard = memo(function ScenesCard({
           {editScene.params.length > 0 ? (
             <button type="button" className="chip small" onClick={() => engine.resetSceneParams(editScene.id)}>
               reset sliders
+            </button>
+          ) : null}
+          {restored.includes(editScene.id) ? (
+            <button
+              type="button"
+              className="chip small"
+              title="Hide this scene again; the director stops picking it"
+              onClick={() => {
+                setEditing(null);
+                engine.setSceneRestored(editScene.id, false);
+              }}
+            >
+              archive
             </button>
           ) : null}
           {editScene.id.startsWith('custom-') ? (
@@ -172,7 +190,7 @@ export const ScenesCard = memo(function ScenesCard({
       <div className="card-head">
         <h2>Scenes</h2>
         <span className="hint">
-          {enabled}/{scenes.length} enabled · {previews ? 'hover to preview live · click to cut' : 'click to cut'}
+          {enabled}/{active.length} enabled · {previews ? 'hover to preview live · click to cut' : 'click to cut'}
         </span>
       </div>
       <div className="chips filter">
@@ -181,7 +199,7 @@ export const ScenesCard = memo(function ScenesCard({
           <button
             key={id}
             type="button"
-            className={filter === id ? 'chip filter-chip active' : 'chip filter-chip'}
+            className={filter === id ? 'chip active' : 'chip'}
             aria-pressed={filter === id}
             onClick={() => setFilter(id)}
           >
@@ -203,6 +221,23 @@ export const ScenesCard = memo(function ScenesCard({
           ...(editor && scene.id === editScene?.id ? [editor] : []),
         ])}
       </ul>
+      {archived.length > 0 ? (
+        <details className="archived" data-testid="archived-scenes">
+          <summary>Archived ({archived.length})</summary>
+          <p className="hint">Retired scenes. The director never picks them; restore one to bring it back.</p>
+          <ul className="archived-list">
+            {archived.map((scene) => (
+              <li key={scene.id} data-scene={scene.id}>
+                <span>{scene.name}</span>
+                <span className="hint">{stylesOf(scene).map(styleName).join(', ')}</span>
+                <button type="button" className="chip small" onClick={() => engine.setSceneRestored(scene.id, true)}>
+                  restore
+                </button>
+              </li>
+            ))}
+          </ul>
+        </details>
+      ) : null}
       {children}
     </section>
   );

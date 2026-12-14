@@ -106,9 +106,10 @@ would miss the display refresh (from GPU timer queries where the browser has the
 from frame times), and raises it again between transitions. A 24 or 30 Hz projector is
 recognised after a few seconds and its whole, longer frame is used as the budget. The
 HUD shows the scale in use and the display refresh the output measured under Output.
-**Frame-rate cap** (off, 60, 30, 24) draws fewer frames than the display shows: on a
+**Frame-rate cap** (off, 120, 60, 30, 24) draws fewer frames than the display shows: on a
 laptop it saves GPU and battery and gives every frame more time, so the scale can stay
-higher. **Previews** off stops the control window's live preview and scene
+higher. On a 240 Hz screen, 120 keeps heavy scenes at full scale while the fast refresh
+still keeps the wait for the screen short. **Previews** off stops the control window's live preview and scene
 thumbnails, which otherwise compile and draw scenes on the same GPU as the output.
 The output loads the active style set's images ahead of their first cut. The HUD
 warns when the output, the beat model or the beat timing is falling behind and says
@@ -118,8 +119,10 @@ Shaders compile in the background, four at a time, with the active style set fir
 every transition is compiled after the scenes (the eight most used ones before the output
 reports warm), and a cue starts compiling its transition as soon as it arrives, so a cut
 does not compile on the frame it lands. A frame that did compile a shader is left out of
-the adaptive resolution's GPU timing. The output keeps at most one frame queued on the
-GPU, which on integrated graphics took 16-28 ms off the 95th-percentile latency in tests.
+the adaptive resolution's GPU timing. On integrated graphics the output keeps at most one
+frame queued on the GPU, which took 16-28 ms off the 95th-percentile latency in tests. A
+discrete GPU gets two: at one, a hybrid laptop's GPU idles between frames, the driver keeps
+it at its lowest clocks and heavy scenes drop to every other refresh.
 
 Both settings apply on reload ("Reload to apply"). Without a WebGPU adapter, or when a
 model was never exported, the worker falls back to wasm / the Zero model and the card
@@ -137,6 +140,50 @@ pnpm fixtures       # synthetic tracks + ground truth
 ```
 
 `pnpm build` produces a static app in `apps/web/dist`.
+
+## Windows: one-click launcher
+
+The repo stays in WSL; a small Windows launcher starts it and opens the browser on
+the chosen GPU. Install it once from WSL:
+
+```sh
+pnpm windows:install
+```
+
+That copies the launcher to `%LOCALAPPDATA%\auto-vj` and creates **auto-vj** and
+**auto-vj dev** shortcuts on the Desktop and in the Start Menu. Double-click
+**auto-vj** to build the app, start the bridge in WSL and open the HUD. The tray icon
+opens the HUD, Stage Mode and the VJ remote, shows the logs folder, starts/restarts or
+stops the show. **auto-vj dev** starts Vite with HMR instead (the HUD at
+`http://localhost:5173`), so edits in WSL show up live.
+
+The launcher runs the repo in WSL, so there is nothing to copy after a change: show
+mode rebuilds on every start, dev mode reloads. Logs and PID files live in
+`~/.local/state/autovj/`. The saved WLED target is used automatically; pass
+`-Wled auto` (or a device address) to the script to rescan. `-Lan` binds the bridge
+to `0.0.0.0` for phones on the same network (WSL2 NAT needs mirrored networking or
+the native party bundle for that). The GPU choice is the same as
+`tools/windows/launch.ps1` (`-Gpu dgpu|igpu|cpu`). When the laptop's own panel is the
+only display, it runs at its highest refresh rate during the show (a 240 Hz panel instead
+of 60 Hz cut sound-to-reaction from about 33 to 16 ms on the RTX test laptop). With a
+projector or monitor attached nothing is changed, and plugging one in later puts the
+panel back; so do Stop, Exit and `-Stop`. `-Refresh keep` leaves the display alone, and
+a reboot restores the saved rate anyway. One-shot actions:
+`-Status`, `-Stop`, `-Logs`, `-Open hud|stage|vj`.
+
+### Show day with an HDMI projector
+
+- Use **Extend**, not Duplicate (Win+P): duplicated displays run on one timing, and the
+  output should be fullscreen on the projector alone (click it).
+- Set the projector's own resolution and refresh rate in Windows; if it takes 1080p at
+  120 Hz with low latency, that halves the wait for the screen. Turn on its game or
+  low-latency mode and turn off frame interpolation; then run the Sync wizard, which
+  measures what the projector adds.
+- On a laptop with two GPUs, check which one drives the HDMI port, with the projector
+  connected: `nvidia-smi --query-gpu=display_attached,display_active --format=csv`
+  ("Yes, Enabled" means the discrete GPU drives it directly, the fastest path).
+- Connect the projector before starting auto-vj, or restart the show after connecting it,
+  so the output measures the projector's refresh rate from the start.
 
 ## Windows: choosing the GPU
 
@@ -261,9 +308,9 @@ The bar follows the scenes: the output window samples the rendered frame's colou
 accent) every 500 ms and sends them to the bridge, so the bar matches what is on screen;
 the director's palette is the fallback when the output window is closed or has not
 sampled yet. The stops become the wash, chase and kick colours, crossfaded over one bar;
-the scene's style set picks the motion (warehouse bars, light-lab waves,
-extinct and bloom sparkles, inner-landscape orbits, fossil-record confetti, a stable
-family for imported scenes); and each cut's transition effect leaves a short marker (a
+the scene's style set picks the motion (extinct and bloom sparkles, inner-landscape
+orbits, a stable family for imported scenes; warehouse bars, light-lab waves and
+fossil-record confetti for restored scenes of those sets); and each cut's transition effect leaves a short marker (a
 wipe, a glitch flicker or a flash). On top of that it keeps the beat chase, centre-out kick
 pulse, snare accents, downbeat flash, tension warming and the strobe, blackout, flash
 and sting cues. The WLED card's Device brightness sets the device's master brightness
@@ -383,6 +430,8 @@ run at least a bar (`minBeats` in the transition registry), on phrase cuts and f
 Fire length alike. A set whose whole kit of a pace is switched off falls back to every
 effect of that pace, so unticking all the non-Donk punch effects still lets Donk run
 outside Fossil Record. **All** and imported scenes draw the modern and classic families.
+Warehouse, Light Lab and Fossil Record have no live scenes; their kits play only when one of
+their scenes is restored from the archive.
 The director picks smooth ones for its bar-long cuts and punchy ones for phrase cuts;
 with **Beat transitions on phrase cuts** on (the default), groove and peak phrase cuts
 take a one-beat effect. In the Transitions card, click a name to cut to the next scene
@@ -426,17 +475,22 @@ from the current set and pulls the palette towards the set's own colours.
 
 | Set | Scenes | Look |
 |---|---|---|
-| Inner Landscape | `portal`, `lumen-stag`, `omen`, `deep`, and the depthscapes `forest-moon`, `rainbow-stag`, `barren`, `megalodon`, `fallen-rex`, `suburb-portal`, `ridge-omen`, `lake-portal`, `meadow-veil`, `ashen-grove`, `road-apparition` | biospiritual night photography: sky and water portals, parting celestial veils, light beings, burning ridges and flooded dead groves; still photographs turned into slow 2.5D shots with depth-edge backlight halation and pentimento shimmer (in `forest-moon` a stag of light now and then crosses the clearing) |
-| Extinct Futures | `aero`, `vectorhearts`, `pixel-plaza`, `y2k`, `mercury`, `plasma`, `acid-wave`, `horizon`, `optik` | Frutiger Aero (with caustic water and 2007-style equalizer bars), Vectorhearts / Metro Grunge silhouette dancer, Pixel Plaza (2000s Flash isometric club/icy plaza with BPM-dancing pixel avatars and melody speech bubbles), Y2K chrome, mercury, acid house, outrun, op-art |
-| Bloom | `hyperbloom`, `superbloom`, `bloom-3d`, `petal-morph`, `petal-garden`, `bloom-vortex`, `bloom-prism`, `bloom-chain`, `riser-rings` | iridescent flowers, multi-species morphing 3D petals (`bloom-3d` and `petal-morph`), an infinite floating 3D flower canopy (`petal-garden`), a spiraling floral drop tunnel (`bloom-vortex`), refractive glass-petal prism blooms (`bloom-prism`), a draped oval chain and glowing rings; blue, aqua and green with a pink accent |
-| Fossil Record | `meteor-season`, `memphis`, `homepage`, `glass-rex` | dinosaurs under a meteor shower, Memphis confetti, a Web 1.0 page with a beat hit counter, a box-art T-rex headbanging into the screen glass on every beat |
-| Light Lab | `nebula`, `kaleido-feedback`, `ink-flow`, `ridgeline`, `burst-particles` | abstract; director palette untouched. Every scene in it ships switched off |
-| Warehouse | `tunnel`, `laser-fans`, `fracture`, `blocks`, `riser-rings` | club geometry in red, amber and UV |
+| Inner Landscape | `lumen-stag`, `deep`, and the 3D splats `forest-moon-3d`, `rainbow-stag-3d`, `barren-3d`, `megalodon-3d`, `fallen-rex-3d`, `suburb-portal-3d`, `ridge-omen-3d`, `lake-portal-3d`, `meadow-veil-3d`, `ashen-grove-3d`, `road-apparition-3d` | biospiritual night photography: sky and water portals, parting celestial veils, light beings, burning ridges and flooded dead groves, as 3D Gaussian splats of the landscape photos |
+| Extinct Futures | `aero`, `vectorhearts`, `pixel-plaza`, `y2k`, `mercury`, `plasma`, `acid-wave`, `horizon`, `optik`, `meteor-season`, `glass-rex` | Frutiger Aero (with caustic water and 2007-style equalizer bars), Vectorhearts / Metro Grunge silhouette dancer, Pixel Plaza (2000s Flash isometric club/icy plaza with BPM-dancing pixel avatars and melody speech bubbles), Y2K chrome, mercury, acid house, outrun, op-art, dinosaurs under a meteor shower and a box-art T-rex headbanging into the screen glass |
+| Bloom | `hyperbloom`, `superbloom`, `bloom-3d`, `petal-morph`, `petal-garden`, `bloom-vortex`, `bloom-prism`, `bloom-chain`, `riser-rings` | iridescent flowers, multi-species morphing 3D petals (`bloom-3d` and `petal-morph`), an infinite floating 3D flower canopy (`petal-garden`), a spiraling floral drop tunnel (`bloom-vortex`), glass-petal prism blooms (`bloom-prism`), a draped oval chain and glowing rings. The 3D scenes skip the post bloom (`bloom: 0` on the scene) and share one self-luminous gradient without shading or shadows: black, deep, full-colour and white bands, each a smooth ramp with hard edges between them. Colours come from the **Bloom colours** chips in the Show card: Abyss (default), Ember, Nocturne, Orchid and a four-stop Custom gradient; with several selected the director takes them in turn, one per phrase |
+| Dog Showroom | `dog-reveal`, `dog-stance`, `dog-headlights`, `dog-cold-start`, `dog-profile` | car-commercial shots of a street dog in a parking garage: clean footage with beat-locked camera moves, speed ramps and faint spec badges (the **HUD** slider); no rim light, half the post bloom, and the clips' own cyan rim light is greyed out |
 
-Nine scenes ship switched off: `nebula`, `kaleido-feedback`, `ink-flow`, `ridgeline`,
-`starfield-warp`, `burst-particles` and `corridor` (the generic first-generation ones),
-plus `portal` and `omen` (replaced by the depthscapes). They stay in the code and in the
-Scenes card, and switching one back on restores its set.
+**Archived scenes** (`archived: true`) are hidden from the Scenes card, the VJ remote and
+the director, even if a saved toggle had switched them on. They are listed under
+**Archived** at the bottom of the Scenes card; **restore** brings one back (saved), and
+**archive** in its slider panel hides it again. Archived: the flat 2.5D depthscapes
+(`forest-moon`, `rainbow-stag`, `barren`, `megalodon`, `fallen-rex`, `suburb-portal`,
+`ridge-omen`, `lake-portal`, `meadow-veil`, `ashen-grove`, `road-apparition`; replaced by
+their 3D splats), `portal` and `omen`, `memphis` and `homepage`, and every Light Lab and
+Warehouse scene (`nebula`, `kaleido-feedback`, `ink-flow`, `ridgeline`, `burst-particles`,
+`starfield-warp`, `corridor`, `tunnel`, `laser-fans`, `fracture`, `blocks`). The Fossil
+Record, Light Lab and Warehouse sets have no live scenes and drop out of the cycle; restoring
+a scene of one brings its set back.
 
 **Depthscapes** are photographs with a depth map (`apps/web/public/landscapes/`), drawn by
 one shared shader in `scenes/inner.ts`: layered parallax from a camera that drifts
@@ -520,7 +574,7 @@ land (`ridge`).
 **Style** in the Show card: **Duality** (the default) swings between the two sides of
 the Extinct show with the music. Breakdowns and cooldowns are the **dark side** (Inner
 Landscape); grooves, drops and peaks the **light side** (Extinct Futures, Bloom and
-Fossil Record, taking turns on each return). A build stays on the side it began on, so a build
+Dog Showroom, taking turns on each return). A build stays on the side it began on, so a build
 out of a breakdown rises in the dark and its drop snaps to the light. A change of side
 cuts at once with its crossing, so the sting, the palette and the scene change together;
 other section cuts wait for the bar line. On the dark side the

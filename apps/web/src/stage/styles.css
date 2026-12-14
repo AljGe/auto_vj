@@ -1,0 +1,86 @@
+/* Stage host page: status rows and launch buttons. */
+@import '../shared/tokens.css';
+@import '../shared/base.css';
+
+body {
+  min-height: 100vh;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 20px;
+}
+
+main {
+  width: min(520px, 100%);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-xl);
+  background: var(--panel);
+  padding: 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+h1 {
+  margin: 0;
+  font-size: var(--fs-2xl);
+  letter-spacing: 0.2em;
+  color: var(--accent);
+}
+
+.rows {
+  display: grid;
+  grid-template-columns: 110px 1fr;
+  gap: 6px 10px;
+  font-size: var(--fs-md);
+}
+
+.k {
+  color: var(--muted);
+}
+
+.v {
+  overflow-wrap: anywhere;
+}
+
+.ok {
+  color: var(--accent);
+}
+
+.warn {
+  color: var(--warn);
+}
+
+.actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 4px;
+}
+
+button,
+a.btn {
+  background: var(--panel-2);
+  color: var(--fg);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  padding: 8px 12px;
+  font-size: var(--fs-sm);
+  text-decoration: none;
+}
+
+button:hover,
+a.btn:hover {
+  border-color: var(--accent);
+}
+
+#error {
+  color: var(--danger);
+  font-size: var(--fs-sm);
+  margin: 0;
+  display: none;
+}
+
+#error.visible {
+  display: block;
+}

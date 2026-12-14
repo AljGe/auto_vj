@@ -60,7 +60,7 @@ export function buildVjState(state: AppState, stageMode: boolean): VjStateSnapsh
     audioInputId: state.audioInputId,
     inputLatency: state.inputLatency,
     settings: state.settings,
-    scenes: state.scenes.map((s) => ({
+    scenes: state.scenes.filter((s) => !s.archived).map((s) => ({
       id: s.id,
       name: s.name,
       tags: s.tags,

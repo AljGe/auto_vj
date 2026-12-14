@@ -78,7 +78,7 @@ test('Stage Mode host + output window controlled remotely by /vj phone app', asy
     // Enter real PIN -> connects and receives live telemetry.
     await vjPage.getByPlaceholder('PIN').fill('246810');
     await vjPage.getByRole('button', { name: 'Connect' }).click();
-    await expect(vjPage.locator('.vj-pads').getByRole('button', { name: /Next Scene/ })).toBeVisible({ timeout: 15_000 });
+    await expect(vjPage.locator('.vj-pads').getByRole('button', { name: /Next scene/ })).toBeVisible({ timeout: 15_000 });
     await expect(vjPage.locator('.vj-bpm')).not.toHaveText('-- BPM', { timeout: 15_000 });
 
     // Toggle Projector QR overlay from VJ phone -> appears with SVG path on output window.
@@ -92,14 +92,18 @@ test('Stage Mode host + output window controlled remotely by /vj phone app', asy
     await outputPage.screenshot({ path: path.join(distDir, '..', 'e2e-artifacts', 'output-qr-overlay.png') });
 
     // Hide QR overlay again.
-    await vjPage.getByRole('button', { name: /QR On Screen/ }).click();
+    await vjPage.getByRole('button', { name: /^Projector QR/, pressed: true }).click();
     await expect(outputPage.locator('#qr-overlay')).not.toHaveClass(/visible/, { timeout: 10_000 });
 
     // Toggle blackout from VJ phone -> reflected in stage host & VJ UI.
     await vjPage.locator('.vj-pads').getByRole('button', { name: /^Blackout/ }).click();
-    await expect(vjPage.locator('.vj-pads').getByRole('button', { name: /Blackout On/ })).toBeVisible({ timeout: 10_000 });
-    await vjPage.locator('.vj-pads').getByRole('button', { name: /Blackout On/ }).click();
-    await expect(vjPage.locator('.vj-pads').getByRole('button', { name: /^Blackout\b/ })).toBeVisible({ timeout: 10_000 });
+    await expect(vjPage.locator('.vj-pads').getByRole('button', { name: /^Blackout/, pressed: true })).toBeVisible({
+      timeout: 10_000,
+    });
+    await vjPage.locator('.vj-pads').getByRole('button', { name: /^Blackout/, pressed: true }).click();
+    await expect(vjPage.locator('.vj-pads').getByRole('button', { name: /^Blackout/, pressed: false })).toBeVisible({
+      timeout: 10_000,
+    });
 
     // Scenes tab: cut to a specific scene from VJ phone.
     await vjPage.getByRole('button', { name: 'Scenes', exact: true }).click();
@@ -115,7 +119,7 @@ test('Stage Mode host + output window controlled remotely by /vj phone app', asy
 
     // Setup tab renders Audio / Output / Sync / WLED / Session QR cleanly.
     await vjPage.getByRole('button', { name: 'Setup', exact: true }).click();
-    await expect(vjPage.getByRole('heading', { name: 'Audio Source' })).toBeVisible();
+    await expect(vjPage.getByRole('heading', { name: 'Audio source' })).toBeVisible();
     await expect(vjPage.locator('.vj-qr-frame svg path')).toBeVisible();
     await vjPage.screenshot({ path: path.join(distDir, '..', 'e2e-artifacts', 'vj-mobile-setup.png') });
   } finally {
@@ -144,7 +148,7 @@ test('Crowd /play app + VJ Crowd moderation tab flow end-to-end', async ({ brows
 
     const vjPage = await vjContext.newPage();
     await vjPage.goto(`${origin}/vj/?token=987654`);
-    await expect(vjPage.locator('.vj-pads').getByRole('button', { name: /Next Scene/ })).toBeVisible({ timeout: 15_000 });
+    await expect(vjPage.locator('.vj-pads').getByRole('button', { name: /Next scene/ })).toBeVisible({ timeout: 15_000 });
 
     const guestPage = await guestContext.newPage();
     await guestPage.goto(`${origin}/play`);
@@ -187,10 +191,10 @@ test('Crowd /play app + VJ Crowd moderation tab flow end-to-end', async ({ brows
 
     // Approve both pending items (doodle + shoutout).
     await vjPage.getByRole('button', { name: 'Approve & Fire' }).first().click();
-    await expect(vjPage.getByRole('heading', { name: /Pending Approval \(1\)/ })).toBeVisible({ timeout: 5_000 });
+    await expect(vjPage.getByRole('heading', { name: /Pending approval \(1\)/ })).toBeVisible({ timeout: 5_000 });
     await vjPage.getByRole('button', { name: 'Approve & Fire' }).first().click();
-    await expect(vjPage.getByRole('heading', { name: /Pending Approval \(0\)/ })).toBeVisible({ timeout: 5_000 });
-    await expect(vjPage.getByRole('heading', { name: /Active Doodles \(1\)/ })).toBeVisible({ timeout: 5_000 });
+    await expect(vjPage.getByRole('heading', { name: /Pending approval \(0\)/ })).toBeVisible({ timeout: 5_000 });
+    await expect(vjPage.getByRole('heading', { name: /Active doodles \(1\)/ })).toBeVisible({ timeout: 5_000 });
 
     // Guest sees approved doodle in the gallery with sanitized SVG.
     await guestPage.getByRole('button', { name: 'Doodles', exact: true }).click();
@@ -203,7 +207,7 @@ test('Crowd /play app + VJ Crowd moderation tab flow end-to-end', async ({ brows
     await expect(guestPage.getByRole('heading', { name: /Crowd doodles \(0\)/ })).toBeVisible({ timeout: 10_000 });
 
     // VJ mutes crowd -> guest sees paused banner.
-    await vjPage.getByRole('button', { name: /Crowd Live/ }).click();
+    await vjPage.getByRole('button', { name: /Crowd live/ }).click();
     await expect(guestPage.getByText('Crowd interaction is paused by the VJ.')).toBeVisible({ timeout: 10_000 });
   } finally {
     await guestContext.close();
@@ -232,7 +236,7 @@ test('VJ remote uses the host offset ranges', async ({ browser }) => {
 
     const vjPage = await phoneContext.newPage();
     await vjPage.goto(`${origin}/vj/?token=135790`);
-    await expect(vjPage.locator('.vj-pads').getByRole('button', { name: /Next Scene/ })).toBeVisible({ timeout: 15_000 });
+    await expect(vjPage.locator('.vj-pads').getByRole('button', { name: /Next scene/ })).toBeVisible({ timeout: 15_000 });
     await vjPage.getByRole('button', { name: 'Setup', exact: true }).click();
     const slider = vjPage.locator('input[type=range]').first();
     await expect(slider).toHaveValue('300', { timeout: 10_000 });
@@ -269,7 +273,7 @@ test('the offline remote offers Change PIN', async ({ browser }) => {
 
     const vjPage = await phoneContext.newPage();
     await vjPage.goto(`${origin}/vj/?token=112233`);
-    await expect(vjPage.locator('.vj-pads').getByRole('button', { name: /Next Scene/ })).toBeVisible({
+    await expect(vjPage.locator('.vj-pads').getByRole('button', { name: /Next scene/ })).toBeVisible({
       timeout: 15_000,
     });
 
@@ -323,7 +327,7 @@ test('the mobile transport strip survives a tab change and every control meets t
 
     const vjPage = await phoneContext.newPage();
     await vjPage.goto(`${origin}/vj/?token=445566`);
-    await expect(vjPage.locator('.vj-pads').getByRole('button', { name: /Next Scene/ })).toBeVisible({
+    await expect(vjPage.locator('.vj-pads').getByRole('button', { name: /Next scene/ })).toBeVisible({
       timeout: 15_000,
     });
 
@@ -334,9 +338,9 @@ test('the mobile transport strip survives a tab change and every control meets t
     const stripBlackout = strip.getByRole('button', { name: /Blackout/ });
     await expect(stripBlackout).toHaveAttribute('aria-pressed', 'false');
     await stripBlackout.click();
-    await expect(strip.getByRole('button', { name: 'Blackout On' })).toBeVisible({ timeout: 10_000 });
-    await strip.getByRole('button', { name: 'Blackout On' }).click();
-    await expect(strip.getByRole('button', { name: /^Blackout$/ })).toBeVisible({ timeout: 10_000 });
+    await expect(stripBlackout).toHaveAttribute('aria-pressed', 'true', { timeout: 10_000 });
+    await stripBlackout.click();
+    await expect(stripBlackout).toHaveAttribute('aria-pressed', 'false', { timeout: 10_000 });
 
     // Every rendered touch control clears the 44 px minimum.
     for (const selector of ['.vj-chip', '.vj-btn', '.vj-mini', '.vj-transport-btn']) {

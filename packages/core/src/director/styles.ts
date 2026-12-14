@@ -62,12 +62,12 @@ export const STYLE_SETS: readonly StyleSet[] = [
     name: 'Bloom',
     blurb: 'Iridescent flowers, morphing 3D petals, floating gardens, floral vortices, prism blooms and flower chains',
     palette: [
-      [0.03, 0.42, 0.95],
-      [0.18, 0.85, 0.88],
-      [0.58, 0.95, 0.32],
-      [0.96, 0.62, 0.95],
+      [0.01, 0.03, 0.08],
+      [0.04, 0.26, 0.33],
+      [0.42, 0.7, 0.66],
+      [0.8, 0.86, 0.9],
     ],
-    weight: 0.6,
+    weight: 1,
     bars: 1.2,
     world: 'light',
   },
@@ -120,6 +120,80 @@ export const STYLE_SETS: readonly StyleSet[] = [
   },
 ];
 
+export type PaletteStops = [Palette, Palette, Palette, Palette];
+
+/** Operator-selectable Bloom gradients; `custom` uses `ShowSettings.bloomCustom`. */
+export const BLOOM_PALETTES: readonly { id: string; name: string; stops: PaletteStops }[] = [
+  {
+    id: 'abyss',
+    name: 'Abyss',
+    stops: [
+      [0.01, 0.03, 0.08],
+      [0.04, 0.26, 0.33],
+      [0.42, 0.7, 0.66],
+      [0.8, 0.86, 0.9],
+    ],
+  },
+  {
+    id: 'ember',
+    name: 'Ember',
+    stops: [
+      [0.16, 0.02, 0.03],
+      [0.55, 0.18, 0.06],
+      [0.95, 0.55, 0.16],
+      [1.0, 0.86, 0.58],
+    ],
+  },
+  {
+    id: 'nocturne',
+    name: 'Nocturne',
+    stops: [
+      [0.03, 0.03, 0.12],
+      [0.22, 0.08, 0.36],
+      [0.72, 0.38, 0.5],
+      [0.98, 0.9, 0.8],
+    ],
+  },
+  {
+    id: 'orchid',
+    name: 'Orchid',
+    stops: [
+      [0.1, 0.02, 0.1],
+      [0.36, 0.08, 0.32],
+      [0.78, 0.42, 0.8],
+      [0.98, 0.8, 0.86],
+    ],
+  },
+];
+export const PALETTE_CUSTOM = 'custom';
+export const DEFAULT_BLOOM_PALETTES = ['abyss'];
+
+/**
+ * The Bloom stops for the `step`-th phrase: the operator's picks in turn,
+ * `custom` meaning `custom`. Unknown ids are skipped; nothing usable gives the
+ * set's own stops.
+ */
+export function bloomStops(picks: readonly string[] | undefined, custom: readonly Palette[] | undefined, step: number): PaletteStops | undefined {
+  const usable: PaletteStops[] = [];
+  for (const id of picks ?? DEFAULT_BLOOM_PALETTES) {
+    if (id === PALETTE_CUSTOM) {
+      if (custom && custom.length >= 4 && custom.slice(0, 4).every(validColor)) {
+        usable.push(custom.slice(0, 4).map((c) => [c[0], c[1], c[2]]) as PaletteStops);
+      }
+      continue;
+    }
+    const preset = BLOOM_PALETTES.find((p) => p.id === id);
+    if (preset) usable.push(preset.stops);
+  }
+  if (usable.length === 0) return undefined;
+  const i = ((Math.floor(step) % usable.length) + usable.length) % usable.length;
+  return usable[i];
+}
+
+function validColor(c: readonly number[]): boolean {
+  return c.length >= 3 && c.slice(0, 3).every((v) => Number.isFinite(v) && v >= 0 && v <= 1);
+}
+
 export function styleSetById(id: string): StyleSet | undefined {
   return STYLE_SETS.find((s) => s.id === id);
 }
@@ -150,10 +224,10 @@ export function styleBars(styleId: string): number {
   return styleSetById(styleId)?.bars ?? 1;
 }
 
-/** The director palette pulled towards a set's own stops. */
-export function tintPalette(palette: Palette[], styleId: string): Palette[] {
+/** The director palette pulled towards a set's own stops, or `override` in their place. */
+export function tintPalette(palette: Palette[], styleId: string, override?: readonly Palette[]): Palette[] {
   const set = styleSetById(styleId);
-  const stops = set?.palette;
+  const stops = override ?? set?.palette;
   if (!set || set.weight <= 0 || !stops) return palette;
   const w = set.weight;
   return palette.map((c, i) => {

@@ -1,21 +1,23 @@
 /**
  * Dog Showroom: five car-commercial shots of a scruffy, brave mixed-breed
  * street dog in a rain-slicked underground parking garage, driven by beat-locked
- * camera choreography, 0.4x -> 1.8x drop speed-ramps, cyan/amber edge rim
- * lighting, and a toggleable dealership telemetry HUD.
+ * camera choreography, 0.4x -> 1.8x drop speed-ramps and optional dealership
+ * spec badges. The footage stays clean: no rim light, colour split, speed blur
+ * or scan lines, and half the post bloom.
  */
 
 import type { SceneImage, SceneSpec } from '../engine/showState';
 import { COMMON, param } from './lib';
 
 const HUD_IMAGE: SceneImage = 'showroom/hud-specs.png';
+const HUD_PARAM = { ...param('HUD', 0.35), index: 3 };
 
 /**
  * Shared showroom shader body. Define `SR_MODE` (0..4) before including:
  *   0 = 3/4 Reveal (orbital gimbal)
- *   1 = Stance & Paws (low-angle lateral dolly + ground-clearance laser)
+ *   1 = Stance & Paws (low-angle lateral dolly + floor sheen)
  *   2 = Headlights & Grille (85mm macro push-in + eye-glint flare)
- *   3 = Cold Start (slow-mo droplet spark burst + drop shutter ramp)
+ *   3 = Cold Start (slow-mo droplet sparks + gentle shake on drops)
  *   4 = Aero Profile (horizontal side track + aerodynamic flow ribbons)
  */
 const SHOWROOM_BODY = `${COMMON}
@@ -41,34 +43,10 @@ float srRamp() {
   return clamp(max(dropSurge, kickRamp), 0.0, 1.0);
 }
 
-// Soft rim luminance gradient (kept gentle to avoid harsh edge-lit sharpening).
-float srEdge(vec2 uv, vec2 texel) {
-  float l = luma(srSample(uv));
-  float lx = luma(srSample(uv + vec2(texel.x * 2.0, 0.0)));
-  float ly = luma(srSample(uv + vec2(0.0, texel.y * 2.0)));
-  return smoothstep(0.08, 0.45, length(vec2(lx - l, ly - l)) * 2.8);
-}
-
-// Thin 1px hairline box edge helper in centered coordinates.
-float srBoxFrame(vec2 q, vec2 halfSize, float px) {
-  vec2 d = abs(q) - halfSize;
-  float dist = abs(max(d.x, d.y));
-  return smoothstep(1.8 * px, 0.4 * px, dist) * step(d.x, 2.0 * px) * step(d.y, 2.0 * px);
-}
-
 // Returns vec4(rgb, alpha) so dark HUD pill backings stay readable over bright reflections.
-vec4 srTelemetry(vec2 suv, vec2 p, float px, float ramp, vec3 cyan, vec3 amber, vec3 white) {
+vec4 srTelemetry(vec2 suv, float ramp, vec3 amber) {
   vec3 hud = vec3(0.0);
   float alpha = 0.0;
-  float asp = iResolution.x / max(iResolution.y, 1.0);
-  // Subtle framing brackets in the outer corners (inset to clear composite uZoom).
-  vec2 corner = abs(p) - vec2(0.42 * asp, 0.41);
-  float bx = smoothstep(2.0 * px, 0.5 * px, abs(corner.y)) * step(-0.04, corner.x) * step(corner.x, 0.002);
-  float by = smoothstep(2.0 * px, 0.5 * px, abs(corner.x)) * step(-0.04, corner.y) * step(corner.y, 0.002);
-  float brk = max(bx, by);
-  hud += mix(cyan, white, 0.5) * brk * (0.45 + 0.35 * ramp);
-  alpha = max(alpha, brk * 0.65);
-
   // Dealership spec badges from iChannel2 (hud-specs.png), slightly inset to stay clear of uZoom.
   if (iChannelResolution[2].x > 1.0) {
     vec2 huv = srCoverUv(suv * iResolution.xy, iChannelResolution[2].xy) * 1.06 + 0.5;
@@ -87,31 +65,12 @@ vec4 srTelemetry(vec2 suv, vec2 p, float px, float ramp, vec3 cyan, vec3 amber, 
     }
   }
 
-  // Bottom-center speed-ramp / treat-boost telemetry meter (0.4x -> 1.8x).
-  float barW = 0.24;
-  float barY = -0.405;
-  vec2 mp = p - vec2(0.0, barY);
-  if (abs(mp.x) < barW * 0.55 && abs(mp.y) < 0.03) {
-    float seg = floor((mp.x / barW + 0.5) * 16.0);
-    float inSeg = step(0.0, seg) * step(seg, 15.0);
-    float cell = fract((mp.x / barW + 0.5) * 16.0);
-    float gap = smoothstep(0.12, 0.22, cell) * smoothstep(0.88, 0.78, cell);
-    float height = smoothstep(0.008, 0.004, abs(mp.y));
-    float fillLevel = clamp(0.22 + 0.25 * uEnergy + 0.55 * ramp, 0.0, 1.0);
-    float lit = step((seg + 0.5) / 16.0, fillLevel);
-    vec3 speedCol = mix(cyan, amber, smoothstep(0.45, 0.9, seg / 15.0));
-    float segMask = inSeg * gap * height;
-    float frameMask = srBoxFrame(mp, vec2(barW * 0.52, 0.015), px);
-    hud += speedCol * segMask * mix(0.22, 1.25 + 0.6 * ramp, lit) + white * 0.28 * frameMask;
-    alpha = max(alpha, clamp(segMask * 0.85 + frameMask * 0.5, 0.0, 1.0));
-  }
   return vec4(hud, alpha);
 }
 
 void mainImage(out vec4 outColor, in vec2 fragCoord) {
   vec2 p = centered(fragCoord);
   vec2 suv = fragCoord / iResolution.xy;
-  float px = 1.0 / max(iResolution.y, 1.0);
   vec3 cyan = mix(vec3(0.10, 0.78, 0.95), rich(uPalette[1], 0.8), 0.45);
   vec3 amber = mix(vec3(1.00, 0.62, 0.16), rich(uPalette[2], 0.8), 0.45);
   vec3 white = mix(vec3(0.92, 0.96, 1.00), uPalette[3], 0.25);
@@ -126,7 +85,6 @@ void mainImage(out vec4 outColor, in vec2 fragCoord) {
   float ramp = srRamp();
   float motion = uParams[0];
   float fxAmt = uParams[1];
-  float rimAmt = SR_MODE == 0 ? (0.06 * fxAmt + 0.06 * uParams[2]) : (0.22 * uParams[2]);
   float hudAmt = uParams[3];
 
   vec2 c = srCoverUv(fragCoord, iChannelResolution[1].xy);
@@ -156,10 +114,10 @@ void mainImage(out vec4 outColor, in vec2 fragCoord) {
   } else if (SR_MODE == 3) {
     // Shot 4: Cold Start / Engine Roar — slow-mo shake & drop shutter surge.
     float roar = ramp * (0.4 + 0.9 * fxAmt);
-    vec2 micro = (hash22(vec2(floor(uSceneTime * 36.0), uCam.z * 31.0)) - 0.5) * 0.014 * roar;
+    vec2 micro = (hash22(vec2(floor(uSceneTime * 36.0), uCam.z * 31.0)) - 0.5) * 0.005 * roar;
     pan = vec2(0.022 * sin(t * 1.1), 0.012 * cos(t * 0.9)) * motion + micro;
     zoom = 1.06 + 0.045 * roar + 0.02 * uKickPulse;
-    tilt = 0.02 * sin(uBeatTime * PI * 0.5) * roar;
+    tilt = 0.008 * sin(uBeatTime * PI * 0.5) * roar;
   } else {
     // Shot 5: Aerodynamic Profile — horizontal side tracking glide.
     float glide = sin(uBarTime * TAU / 8.0 + uCam.x * TAU);
@@ -169,34 +127,15 @@ void mainImage(out vec4 outColor, in vec2 fragCoord) {
   }
 
   vec2 uv = rot(tilt) * c / zoom + 0.5 + pan;
-  vec2 texel = 1.0 / max(iChannelResolution[1].xy, vec2(1.0));
 
-  // Optical shutter split appears only during high-speed whips; slow-mo stays razor clean.
-  float ca = 0.0045 * pow(max(ramp, 1e-6), 1.4) * fxAmt;
-  vec2 caDir = normalize(c + vec2(1e-4, 0.0)) * ca;
-  vec3 col;
-  col.r = srSample(uv + caDir).r;
-  col.g = srSample(uv).g;
-  col.b = srSample(uv - caDir).b;
-
-  // Radial speed-blur during fast orbital whips & drop surges.
-  if (SR_MODE == 0 && ramp > 0.22) {
-    vec2 radial = (uv - 0.5) * 0.014 * ramp * (0.45 + 0.55 * fxAmt);
-    vec3 blurSum = col;
-    for (int k = 1; k <= 3; k++) {
-      blurSum += srSample(uv - radial * float(k) * 0.45);
-    }
-    col = mix(col, blurSum * 0.25, clamp(ramp * 0.45 * (0.4 + 0.6 * fxAmt), 0.0, 0.45));
-  }
+  vec3 col = srSample(uv);
 
   // Natural studio grade without harsh contrast crush.
   col = pow(max(col, vec3(1e-6)), vec3(1.03)) * (0.98 + 0.10 * uEnergy);
-
-  // Restraint rim glow on silhouettes so footage fur texture stays natural.
-  float edge = srEdge(uv, texel);
-  float sideSplit = smoothstep(-0.35, 0.35, c.x);
-  vec3 rimCol = mix(amber, cyan, sideSplit);
-  col += rimCol * edge * rimAmt * (0.25 + 0.35 * uBeat + 0.55 * ramp);
+  // The clips carry a cyan rim light; pull strongly blue-cyan pixels towards a neutral grey.
+  float l = luma(col);
+  float cool = smoothstep(0.02, 0.12, col.b - max(col.r, l));
+  col = mix(col, vec3(l) * vec3(1.0, 0.99, 0.97), 0.75 * cool);
 
   // Mode-specific garage lighting touches (restrained to let the dog footage lead):
   float floorMask = smoothstep(0.02, -0.35, c.y);
@@ -207,9 +146,6 @@ void mainImage(out vec4 outColor, in vec2 fragCoord) {
   } else if (SR_MODE == 1) {
     float streak = 0.5 + 0.5 * sin(c.x * 16.0 - uBeatTime * PI * 0.5 + 2.0 * gnoise(c * 9.0));
     col += cyan * floorMask * pow(max(streak, 1e-6), 4.0) * fxAmt * (0.12 + 0.2 * uKickPulse);
-    float scanY = -0.27 + 0.09 * (0.5 + 0.5 * sin(uBeatTime * PI * 0.5));
-    float scanLine = exp(-abs(c.y - scanY) * 160.0) * smoothstep(0.75, 0.1, abs(c.x));
-    col += mix(cyan, white, 0.4) * scanLine * fxAmt * (0.18 + 0.35 * uBeat);
   } else if (SR_MODE == 2) {
     vec2 eyeL = vec2(-0.085, 0.11);
     vec2 eyeR = vec2(0.085, 0.11);
@@ -246,7 +182,7 @@ void mainImage(out vec4 outColor, in vec2 fragCoord) {
 
   // Dealership HUD & telemetry overlay.
   if (hudAmt > 0.01) {
-    vec4 hud = srTelemetry(suv, p, px, ramp, cyan, amber, white);
+    vec4 hud = srTelemetry(suv, ramp, amber);
     col = mix(col, hud.rgb * 1.1, clamp(hud.a * hudAmt, 0.0, 1.0));
   }
 
@@ -271,6 +207,7 @@ function showroomScene(
     styles: ['dog-showroom'],
     feedback: false,
     enabled: true,
+    bloom: 0.5,
     params,
     images: [image, HUD_IMAGE],
     source: `#define SR_MODE ${mode}\n${SHOWROOM_BODY}`,
@@ -280,42 +217,42 @@ function showroomScene(
 export const SHOWROOM_SCENES: SceneSpec[] = [
   showroomScene(
     'dog-reveal',
-    'Showroom: 3/4 Reveal',
+    '3/4 Reveal',
     0,
     'showroom/dog-reveal.jpg',
     ['AMBIENT', 'GROOVE', 'BUILDUP', 'DROP', 'COOLDOWN', 'PEAK'],
-    [param('Beat Ramp', 0.8), param('FX / Echo', 0.3), param('Reverse', 0.55), param('HUD', 0.85)],
+    [param('Ramp', 0.8), param('Echo', 0.2), param('Reverse', 0.55), HUD_PARAM],
   ),
   showroomScene(
     'dog-stance',
-    'Showroom: Stance & Paws',
+    'Stance & Paws',
     1,
     'showroom/dog-stance.jpg',
     ['GROOVE', 'BUILDUP', 'PEAK'],
-    [param('Dolly', 0.55), param('Floor Sheen', 0.35), param('Rim Glow', 0.25), param('HUD', 0.85)],
+    [param('Dolly', 0.55), param('Sheen', 0.2), HUD_PARAM],
   ),
   showroomScene(
     'dog-headlights',
-    'Showroom: Headlights',
+    'Headlights',
     2,
     'showroom/dog-headlights.jpg',
     ['AMBIENT', 'BUILDUP', 'DROP', 'COOLDOWN'],
-    [param('Push-In', 0.6), param('Eye Glint', 0.35), param('Rim Glow', 0.25), param('HUD', 0.85)],
+    [param('Push', 0.6), param('Glint', 0.2), HUD_PARAM],
   ),
   showroomScene(
     'dog-cold-start',
-    'Showroom: Cold Start',
+    'Cold Start',
     3,
     'showroom/dog-cold-start.jpg',
     ['DROP', 'PEAK', 'GROOVE'],
-    [param('Sparks', 0.4), param('Shutter', 0.45), param('Rim Glow', 0.3), param('HUD', 0.85)],
+    [param('Sparks', 0.25), param('Shutter', 0.45), HUD_PARAM],
   ),
   showroomScene(
     'dog-profile',
-    'Showroom: Aero Profile',
+    'Aero Profile',
     4,
     'showroom/dog-profile.jpg',
     ['GROOVE', 'BUILDUP', 'PEAK', 'COOLDOWN'],
-    [param('Track', 0.55), param('Aero Lines', 0.35), param('Rim Glow', 0.25), param('HUD', 0.85)],
+    [param('Track', 0.55), param('Lines', 0.2), HUD_PARAM],
   ),
 ];

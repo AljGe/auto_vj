@@ -216,6 +216,7 @@ describe('SPZ v2 decoder and counting sort', () => {
       contrast: 1,
       saturation: 1,
       bloom: 0.5,
+      exposure: 1,
       beatTime: 40.5,
       barTime: 10.125,
       phrasePhase: 0.25,

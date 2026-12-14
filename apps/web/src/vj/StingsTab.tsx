@@ -53,7 +53,7 @@ export function StingsTab({ client, host }: { client: VjClient; host: VjStateSna
   return (
     <>
       <section className="vj-section">
-        <h2>New Text Sting</h2>
+        <h2>New text sting</h2>
         <div className="vj-inline">
           <input
             className="vj-input"
@@ -132,7 +132,7 @@ export function StingsTab({ client, host }: { client: VjClient; host: VjStateSna
           const isOpen = editing === s.id;
           const isSelected = host.selectedSting === s.id;
           return (
-            <div key={s.id} className={['vj-item', isSelected ? 'live' : '', s.enabled ? '' : 'off'].filter(Boolean).join(' ')}>
+            <div key={s.id} className={['vj-item', isSelected ? 'selected' : '', s.enabled ? '' : 'off'].filter(Boolean).join(' ')}>
               <div className="vj-item-head">
                 <button
                   type="button"

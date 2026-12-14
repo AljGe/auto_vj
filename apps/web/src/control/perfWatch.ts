@@ -9,6 +9,8 @@ export const STEP_BUDGET_MS = 20;
 const HOLD_S = 4;
 /** Output below this share of its target frame rate counts as slow. */
 const SLOW_FPS_SHARE = 0.85;
+/** Highest target the warning holds the output to: above it adaptive resolution trades sharpness for frames. */
+const SMOOTH_FPS = 60;
 /** Beats announced later than this (ms after they sound) are flagged. */
 const LATE_LEAD_MS = -20;
 
@@ -46,7 +48,7 @@ function candidates(i: PerfInput): PerfWarning[] {
   const out: PerfWarning[] = [];
   const o = i.output;
   if (o.connected && o.refreshHz !== null && o.refreshHz > 0) {
-    const target = i.fpsCap > 0 ? Math.min(i.fpsCap, o.refreshHz) : o.refreshHz;
+    const target = Math.min(i.fpsCap > 0 ? i.fpsCap : o.refreshHz, o.refreshHz, SMOOTH_FPS);
     if (o.fps < target * SLOW_FPS_SHARE) {
       const atFloor = o.scale !== null && o.scale <= 0.5 + 1e-6;
       const advice = !i.renderAuto

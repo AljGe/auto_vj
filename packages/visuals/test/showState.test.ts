@@ -229,6 +229,35 @@ describe('ShowState', () => {
     expect(done.mix).toBe(1);
   });
 
+  it('scales post bloom by the scene, blending across a crossfade', () => {
+    const r = rig();
+    r.state.onScenes([...SCENES, { ...SCENES[1], id: 'flat', bloom: 0 }]);
+    r.frame(10);
+    r.state.onCue({ type: 'cue', at: 10, cue: { kind: 'cut', sceneId: 'a', transition: 'hard', xfadeMs: 0 } });
+    const full = r.frame(10.01).bloom;
+    expect(full).toBeGreaterThan(0.1);
+    r.state.onCue({ type: 'cue', at: 10.1, cue: { kind: 'cut', sceneId: 'flat', transition: 'xfade', xfadeMs: 400 } });
+    r.frame(10.1);
+    const middle = r.frame(10.3);
+    expect(middle.bloom).toBeGreaterThan(0.2 * full);
+    expect(middle.bloom).toBeLessThan(0.8 * full);
+    expect(r.frame(10.55).bloom).toBe(0);
+  });
+
+  it('trims exposure by the scene, blending across a crossfade', () => {
+    const r = rig();
+    r.state.onScenes([...SCENES, { ...SCENES[1], id: 'bright', exposure: 2 }]);
+    r.frame(10);
+    r.state.onCue({ type: 'cue', at: 10, cue: { kind: 'cut', sceneId: 'a', transition: 'hard', xfadeMs: 0 } });
+    expect(r.frame(10.01).exposure).toBe(1);
+    r.state.onCue({ type: 'cue', at: 10.1, cue: { kind: 'cut', sceneId: 'bright', transition: 'xfade', xfadeMs: 400 } });
+    r.frame(10.1);
+    const middle = r.frame(10.3).exposure;
+    expect(middle).toBeGreaterThan(1.2);
+    expect(middle).toBeLessThan(1.8);
+    expect(r.frame(10.55).exposure).toBe(2);
+  });
+
   it('carries the transition effect while slot B runs, and none after', () => {
     const r = rig();
     r.frame(10);

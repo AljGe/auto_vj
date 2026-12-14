@@ -21,7 +21,7 @@
 import { ChannelBus } from '../control/bus';
 import type { ChannelMessage, OutputSettings, QrOverlayState } from '../control/bus';
 import { loadShowroomVideos } from '../control/showroomVideos';
-import { canvasDpr, classifyGpuRenderer, defaultFpsCap, useDedicatedVisuals } from './gpuProfile';
+import { canvasDpr, classifyGpuRenderer, defaultFpsCap, gpuFramesInFlight, useDedicatedVisuals } from './gpuProfile';
 import { imageLimits, preloadScenes } from './imageCache';
 import { paletteDelta, RenderScaleController, Renderer, ShowState } from '@autovj/visuals';
 import type { SceneSpec } from '@autovj/visuals';
@@ -92,8 +92,6 @@ const SAMPLE_EPSILON = 0.02;
 const bus = new ChannelBus();
 /** Direct worker -> output channel for low-latency audio envelopes, beats and cues. */
 const liveBus = new ChannelBus('autovj-live');
-/** Maximum frames allowed in flight on the GPU; caps command-queue latency without blocking rAF. */
-const MAX_GPU_IN_FLIGHT = 1;
 /** Control-page performance.now() minus this page's, in ms. */
 let offsetMs = 0;
 let originOffsetMs: number | null = null;
@@ -382,9 +380,8 @@ function loop(): void {
     requestAnimationFrame(loop);
     return;
   }
-  // Never queue more than MAX_GPU_IN_FLIGHT frames ahead on the GPU: prevents
-  // 50-150 ms of command-buffer lag on integrated GPUs while keeping 60 fps on dedicated GPUs.
-  if (renderer.gpuInFlight(now) >= MAX_GPU_IN_FLIGHT) {
+  // Integrated GPUs otherwise queue 50-150 ms of frames; see gpuFramesInFlight.
+  if (renderer.gpuInFlight(now) >= gpuFramesInFlight(dedicatedGpu === true)) {
     requestAnimationFrame(loop);
     return;
   }

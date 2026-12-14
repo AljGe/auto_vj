@@ -25,7 +25,7 @@ export function VjApp({ client }: { client: VjClient }) {
             client.connect(pinInput);
           }}
         >
-          <h1>AUTO-VJ REMOTE</h1>
+          <h1>auto-vj remote</h1>
           <p className="vj-auth-hint">Enter the PIN shown on the host laptop.</p>
           <input
             className="vj-pin-input"
@@ -84,18 +84,20 @@ export function VjApp({ client }: { client: VjClient }) {
       <header className={state.status === 'connected' ? 'vj-topbar' : 'vj-topbar stale'}>
         <div className="vj-top-row">
           <span className="vj-bpm">{bpmText} BPM</span>
-          <span className="vj-state">{stateText}</span>
+          <span className="vj-state" data-state={tel?.state?.toLowerCase()}>
+            {stateText}
+          </span>
           {tel?.world ? <span className="vj-world">{tel.world}</span> : null}
           <span className="vj-scene-name">{sceneName}</span>
           <span className={`vj-conn ${state.status}`}>
-            {state.status === 'connected' ? 'live' : state.status === 'connecting' ? 'connecting' : 'offline'}
+            {state.status === 'connected' ? 'online' : state.status === 'connecting' ? 'connecting' : 'offline'}
           </span>
         </div>
         <div className="vj-sub-row">
           <span>{phraseText}</span>
           <span>{outputText}</span>
-          {tel?.backlog ? <span style={{ color: 'var(--warn)' }}>backlog {tel.backlog}</span> : null}
-          {host && host.source !== 'none' ? <span>{host.source}</span> : <span style={{ color: 'var(--warn)' }}>no audio</span>}
+          {tel?.backlog ? <span className="vj-warn-text">backlog {tel.backlog}</span> : null}
+          {host && host.source !== 'none' ? <span>{host.source}</span> : <span className="vj-warn-text">no audio</span>}
         </div>
       </header>
 
@@ -153,7 +155,7 @@ export function VjApp({ client }: { client: VjClient }) {
             className="vj-transport-btn"
             onClick={() => client.send({ action: 'command', cmd: 'nextScene' })}
           >
-            Next Scene
+            Next scene
           </button>
           <button
             type="button"
@@ -161,7 +163,7 @@ export function VjApp({ client }: { client: VjClient }) {
             aria-pressed={blackout}
             onClick={() => client.send({ action: 'command', cmd: blackout ? 'blackoutOff' : 'blackoutOn' })}
           >
-            {blackout ? 'Blackout On' : 'Blackout'}
+            Blackout
           </button>
           <button
             type="button"
@@ -169,7 +171,7 @@ export function VjApp({ client }: { client: VjClient }) {
             aria-pressed={host.manualStrobe}
             onClick={() => client.send({ action: 'strobe', on: !host.manualStrobe, subdivision: 1 })}
           >
-            {host.manualStrobe ? 'Strobe On' : 'Strobe'}
+            Strobe
           </button>
         </div>
       ) : null}

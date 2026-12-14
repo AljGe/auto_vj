@@ -1,7 +1,7 @@
 /** Output image cache policy, run in Node by the Playwright runner: limits per GPU mode and the set preloaded. */
 import { expect, test } from '@playwright/test';
 import type { SceneSpec } from '@autovj/visuals';
-import { canvasDpr, classifyGpuRenderer, defaultFpsCap, useDedicatedVisuals } from '../src/output/gpuProfile';
+import { canvasDpr, classifyGpuRenderer, defaultFpsCap, gpuFramesInFlight, useDedicatedVisuals } from '../src/output/gpuProfile';
 import { imageLimits, preloadScenes } from '../src/output/imageCache';
 
 const MiB = 1024 * 1024;
@@ -67,6 +67,11 @@ test('the output canvas stays within each tier\'s pixel budget', () => {
   // Software rendering: 640x360 whatever the window.
   expect(canvasDpr('software', false, 1920, 1080, 1)).toBeCloseTo(1 / 3, 6);
   expect(canvasDpr('software', false, 640, 360, 1)).toBe(1);
+});
+
+test('a discrete GPU may have two frames on the GPU, integrated and software one', () => {
+  expect(gpuFramesInFlight(true)).toBe(2);
+  expect(gpuFramesInFlight(false)).toBe(1);
 });
 
 test('only software rendering gets a frame-rate cap by default', () => {

@@ -2,10 +2,10 @@ import { describe, expect, it } from 'vitest';
 import { ShowDirector, type CatalogScene } from '../src/director/director';
 import { DEFAULT_DIRECTOR_CONFIG } from '../src/director/defaults';
 import { modFor, paletteFor } from '../src/director/palettes';
-import { STYLE_IMPORTED, STYLE_SETS, styleBars, styleOrder, tintPalette, worldOf } from '../src/director/styles';
+import { BLOOM_PALETTES, DEFAULT_BLOOM_PALETTES, STYLE_IMPORTED, STYLE_SETS, bloomStops, styleBars, styleOrder, tintPalette, worldOf } from '../src/director/styles';
 import { TRANSITIONS, transitionById, transitionPool, type TransitionDef } from '../src/director/transitions';
 import { DEFAULT_SHOW_SETTINGS, DIRECTOR_STATES, type BeatFeatures, type Cue, type CueMsg } from '../src/director/types';
-import type { DirectorState, ShowSettings } from '../src/director/types';
+import type { DirectorState, Palette, ShowSettings } from '../src/director/types';
 
 const PERIOD = 60 / 128;
 const METER = 4;
@@ -1512,10 +1512,44 @@ describe('transition kits', () => {
     }
   });
 
-  it('puts Bloom on the light side with the Extinct Futures colours', () => {
+  it('puts Bloom on the light side with its own deep default gradient', () => {
     const bloom = STYLE_SETS.find((s) => s.id === 'bloom')!;
     expect(worldOf('bloom')).toBe('light');
-    expect(bloom.weight).toBe(0.6);
-    expect(bloom.palette).toEqual(STYLE_SETS.find((s) => s.id === 'extinct')!.palette);
+    expect(bloom.weight).toBe(1);
+    expect(bloom.palette).toEqual(BLOOM_PALETTES.find((p) => p.id === DEFAULT_BLOOM_PALETTES[0])!.stops);
+    expect(bloom.palette).not.toEqual(STYLE_SETS.find((s) => s.id === 'extinct')!.palette);
+  });
+
+  it('takes the operator Bloom gradients in turn and ignores unusable picks', () => {
+    const [abyss, ember] = [BLOOM_PALETTES[0].stops, BLOOM_PALETTES[1].stops];
+    const custom: Palette[] = [[0, 0, 0], [0.2, 0.1, 0], [0.5, 0.3, 0.1], [1, 1, 1]];
+    expect(bloomStops(undefined, undefined, 3)).toEqual(abyss);
+    expect(bloomStops(['abyss', 'ember'], undefined, 0)).toEqual(abyss);
+    expect(bloomStops(['abyss', 'ember'], undefined, 1)).toEqual(ember);
+    expect(bloomStops(['abyss', 'ember'], undefined, 2)).toEqual(abyss);
+    expect(bloomStops(['custom'], custom, 5)).toEqual(custom);
+    expect(bloomStops(['custom'], [[2, 0, 0], [0, 0, 0], [0, 0, 0], [0, 0, 0]], 0)).toBeUndefined();
+    expect(bloomStops(['nope', 'custom'], undefined, 0)).toBeUndefined();
+    expect(bloomStops([], undefined, 0)).toBeUndefined();
+    const tinted = tintPalette([[1, 1, 1], [1, 1, 1], [1, 1, 1], [1, 1, 1]], 'bloom', custom);
+    expect(tinted[0][0]).toBeCloseTo(0);
+  });
+
+  it('rotates the chosen Bloom gradients phrase by phrase while Bloom is on', () => {
+    const bloomScenes = [1, 2, 3].map((n): CatalogScene => ({ id: `bloom-${n}`, tags: ['GROOVE', 'AMBIENT'], styles: ['bloom'] }));
+    // Stop 1 red is 0.55 for Ember and 0.04 for Abyss.
+    const seen = (picks: string[]) => {
+      const rig = new Rig({ scenes: bloomScenes, settings: { styleSet: 'bloom', bloomPalettes: picks } });
+      const names = new Set<string>();
+      for (let i = 0; i < 64 * METER; i++) {
+        const res = rig.beat();
+        rig.kick();
+        if (res.mod) names.add(res.mod.palette[1][0] > 0.3 ? 'ember' : 'abyss');
+      }
+      return names;
+    };
+    expect([...seen(['ember'])]).toEqual(['ember']);
+    expect([...seen(['abyss'])]).toEqual(['abyss']);
+    expect(seen(['ember', 'abyss']).size).toBe(2);
   });
 });

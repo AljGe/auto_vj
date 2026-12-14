@@ -1930,17 +1930,17 @@ void actor(vec2 base, vec2 uv, inout vec3 col, inout float near) {
 }`;
 
 export const DEPTHSCAPE_SCENES: SceneSpec[] = [
-  depthscape('forest-moon', 'Moon Forest', [0.53, 0.55, 0.12], [0.8, 0.9, 1.0], [0.62, 0.82, 1.0], { actor: MOON_STAG, actorImage: STAG_IMAGE, drift: 0.32, lasers: 0.45 }),
-  depthscape('rainbow-stag', 'Rainbow Stag', [0.52, 0.5, 0.42], [0.75, 0.45, 1.0], [0.95, 0.25, 1.0], { drift: 0.36, reflectY: 0.28 }),
-  depthscape('barren', 'Barren Rainbow', [0.52, 0.74, 0.04], [1.0, 0.92, 0.8], [-1, 0, 0], { drift: 0.34 }),
-  depthscape('megalodon', 'Beached Megalodon', [0.74, 0.97, 0.03], [0.45, 1.0, 0.6], [0.25, 1.0, 0.35], { beams: 0.58, drift: 0.36 }),
-  depthscape('fallen-rex', 'Fallen Rex', [0.56, 0.97, 0.08], [0.75, 0.88, 1.0], [0.25, 1.0, 0.35], { beams: 0.61, drift: 0.36 }),
-  depthscape('suburb-portal', 'Suburb Portal', [0.433, 0.43, 0.04], [1.0, 0.93, 0.8], [0.9, 0.95, 1.0], { actor: SUBURB_PORTAL, tags: ['AMBIENT', 'BUILDUP', 'COOLDOWN', 'GROOVE'], lasers: 0.25, matte: true, drift: 0.28 }, 'suburb'),
-  depthscape('ridge-omen', 'Ridge Omen', [0.5, 0.45, 0.3], [1.0, 0.45, 0.14], [1.0, 0.5, 0.2], { actor: RIDGE_OMEN, tags: ['DROP', 'PEAK', 'BUILDUP', 'GROOVE'], lasers: 0.25, matte: true, drift: 0.28 }, 'ridge'),
-  depthscape('lake-portal', 'Mirror Portal', [0.53, 0.71, 0.05], [0.88, 0.94, 1.0], [0.78, 0.9, 1.0], { actor: LAKE_PORTAL, tags: ['AMBIENT', 'COOLDOWN', 'BUILDUP', 'GROOVE'], lasers: 0.30, matte: true, drift: 0.32, reflectY: 0.485 }),
-  depthscape('meadow-veil', 'Celestial Veil', [0.48, 0.74, 0.08], [1.0, 0.95, 0.86], [0.95, 0.92, 1.0], { actor: MEADOW_VEIL, tags: ['AMBIENT', 'COOLDOWN', 'BUILDUP', 'GROOVE'], lasers: 0.25, matte: true, drift: 0.30 }),
-  depthscape('ashen-grove', 'Ashen Grove', [0.52, 0.76, 0.10], [1.0, 0.86, 0.74], [1.0, 0.62, 0.28], { actor: ASHEN_GROVE, tags: ['AMBIENT', 'BUILDUP', 'COOLDOWN', 'DROP', 'PEAK'], lasers: 0.35, matte: true, drift: 0.32, reflectY: 0.41 }),
-  depthscape('road-apparition', 'Night Road', [0.495, 0.68, 0.08], [0.92, 0.96, 1.0], [0.85, 0.94, 1.0], { actor: ROAD_APPARITION, tags: ['AMBIENT', 'COOLDOWN', 'BUILDUP', 'GROOVE'], lasers: 0.30, matte: true, drift: 0.30, reflectY: 0.445 }),
+  depthscape('forest-moon', 'Moon Forest (2D)', [0.53, 0.55, 0.12], [0.8, 0.9, 1.0], [0.62, 0.82, 1.0], { actor: MOON_STAG, actorImage: STAG_IMAGE, drift: 0.32, lasers: 0.45 }),
+  depthscape('rainbow-stag', 'Rainbow Stag (2D)', [0.52, 0.5, 0.42], [0.75, 0.45, 1.0], [0.95, 0.25, 1.0], { drift: 0.36, reflectY: 0.28 }),
+  depthscape('barren', 'Barren Rainbow (2D)', [0.52, 0.74, 0.04], [1.0, 0.92, 0.8], [-1, 0, 0], { drift: 0.34 }),
+  depthscape('megalodon', 'Beached Megalodon (2D)', [0.74, 0.97, 0.03], [0.45, 1.0, 0.6], [0.25, 1.0, 0.35], { beams: 0.58, drift: 0.36 }),
+  depthscape('fallen-rex', 'Fallen Rex (2D)', [0.56, 0.97, 0.08], [0.75, 0.88, 1.0], [0.25, 1.0, 0.35], { beams: 0.61, drift: 0.36 }),
+  depthscape('suburb-portal', 'Suburb Portal (2D)', [0.433, 0.43, 0.04], [1.0, 0.93, 0.8], [0.9, 0.95, 1.0], { actor: SUBURB_PORTAL, tags: ['AMBIENT', 'BUILDUP', 'COOLDOWN', 'GROOVE'], lasers: 0.25, matte: true, drift: 0.28 }, 'suburb'),
+  depthscape('ridge-omen', 'Ridge Omen (2D)', [0.5, 0.45, 0.3], [1.0, 0.45, 0.14], [1.0, 0.5, 0.2], { actor: RIDGE_OMEN, tags: ['DROP', 'PEAK', 'BUILDUP', 'GROOVE'], lasers: 0.25, matte: true, drift: 0.28 }, 'ridge'),
+  depthscape('lake-portal', 'Mirror Portal (2D)', [0.53, 0.71, 0.05], [0.88, 0.94, 1.0], [0.78, 0.9, 1.0], { actor: LAKE_PORTAL, tags: ['AMBIENT', 'COOLDOWN', 'BUILDUP', 'GROOVE'], lasers: 0.30, matte: true, drift: 0.32, reflectY: 0.485 }),
+  depthscape('meadow-veil', 'Celestial Veil (2D)', [0.48, 0.74, 0.08], [1.0, 0.95, 0.86], [0.95, 0.92, 1.0], { actor: MEADOW_VEIL, tags: ['AMBIENT', 'COOLDOWN', 'BUILDUP', 'GROOVE'], lasers: 0.25, matte: true, drift: 0.30 }),
+  depthscape('ashen-grove', 'Ashen Grove (2D)', [0.52, 0.76, 0.10], [1.0, 0.86, 0.74], [1.0, 0.62, 0.28], { actor: ASHEN_GROVE, tags: ['AMBIENT', 'BUILDUP', 'COOLDOWN', 'DROP', 'PEAK'], lasers: 0.35, matte: true, drift: 0.32, reflectY: 0.41 }),
+  depthscape('road-apparition', 'Night Road (2D)', [0.495, 0.68, 0.08], [0.92, 0.96, 1.0], [0.85, 0.94, 1.0], { actor: ROAD_APPARITION, tags: ['AMBIENT', 'COOLDOWN', 'BUILDUP', 'GROOVE'], lasers: 0.30, matte: true, drift: 0.30, reflectY: 0.445 }),
 ];
 
 /** 3D Gaussian Splat (.spz) Inner Landscape scenes baked locally via Apple SHARP. */
@@ -1961,6 +1961,7 @@ function splatscape(
     fog?: number;
     light?: number;
     lasers?: number;
+    exposure?: number;
     tags?: SceneSpec['tags'];
   } = {},
 ): SceneSpec {
@@ -1971,6 +1972,7 @@ function splatscape(
     styles: ['inner-landscape'],
     feedback: false,
     enabled: true,
+    exposure: opts.exposure,
     params: [
       param('Drift', opts.drift ?? 0.5),
       param('Fog', opts.fog ?? 0.38),
@@ -1992,27 +1994,29 @@ function splatscape(
 }
 
 export const SPLATSCAPE_SCENES: SceneSpec[] = [
-  splatscape('forest-moon-3d', 'Moon Forest 3D', 'forest-moon', 5.8, [0.03, 0.04, -0.998], [0.8, 0.9, 1.0], [0.62, 0.82, 1.0], {
+  splatscape('forest-moon-3d', 'Moon Forest', 'forest-moon', 5.8, [0.03, 0.04, -0.998], [0.8, 0.9, 1.0], [0.62, 0.82, 1.0], {
+    exposure: 0.58,
     actor: 'forest-moon',
     actorImage: STAG_IMAGE,
     orbit: 0.95,
     lasers: 0.45,
   }),
-  splatscape('rainbow-stag-3d', 'Rainbow Stag 3D', 'rainbow-stag', 5.2, [0.04, 0.02, -0.999], [0.75, 0.45, 1.0], [0.95, 0.25, 1.0], {
+  splatscape('rainbow-stag-3d', 'Rainbow Stag', 'rainbow-stag', 5.2, [0.04, 0.02, -0.999], [0.75, 0.45, 1.0], [0.95, 0.25, 1.0], {
     actor: 'rainbow-stag',
     orbit: 1.0,
     fog: 0.40,
     light: 0.62,
     lasers: 0.35,
   }),
-  splatscape('barren-3d', 'Barren Rainbow 3D', 'barren', 5.6, [0.02, 0.28, -0.960], [1.0, 0.92, 0.8], [-1, 0, 0], {
+  splatscape('barren-3d', 'Barren Rainbow', 'barren', 5.6, [0.02, 0.28, -0.960], [1.0, 0.92, 0.8], [-1, 0, 0], {
+    exposure: 0.74,
     actor: 'barren',
     orbit: 0.9,
     fog: 0.36,
     light: 0.58,
     lasers: 0.35,
   }),
-  splatscape('megalodon-3d', 'Beached Megalodon 3D', 'megalodon', 3.4, [0.24, 0.34, -0.909], [0.45, 1.0, 0.6], [0.25, 1.0, 0.35], {
+  splatscape('megalodon-3d', 'Beached Megalodon', 'megalodon', 3.4, [0.24, 0.34, -0.909], [0.45, 1.0, 0.6], [0.25, 1.0, 0.35], {
     actor: 'megalodon',
     orbit: 1.0,
     fog: 0.46,
@@ -2020,13 +2024,13 @@ export const SPLATSCAPE_SCENES: SceneSpec[] = [
     lasers: 0.55,
     tags: ['AMBIENT', 'BUILDUP', 'GROOVE', 'DROP', 'PEAK'],
   }),
-  splatscape('fallen-rex-3d', 'Fallen Rex 3D', 'fallen-rex', 2.7, [0.05, 0.32, -0.946], [0.75, 0.88, 1.0], [0.25, 1.0, 0.35], {
+  splatscape('fallen-rex-3d', 'Fallen Rex', 'fallen-rex', 2.7, [0.05, 0.32, -0.946], [0.75, 0.88, 1.0], [0.25, 1.0, 0.35], {
     actor: 'fallen-rex',
     orbit: 1.0,
     lasers: 0.45,
     tags: ['AMBIENT', 'BUILDUP', 'GROOVE', 'DROP', 'PEAK'],
   }),
-  splatscape('suburb-portal-3d', 'Suburb Portal 3D', 'suburb', 26.5, [-0.08, 0.19, -0.978], [1.0, 0.93, 0.8], [0.9, 0.95, 1.0], {
+  splatscape('suburb-portal-3d', 'Suburb Portal', 'suburb', 26.5, [-0.08, 0.19, -0.978], [1.0, 0.93, 0.8], [0.9, 0.95, 1.0], {
     actor: 'suburb',
     orbit: 0.72,
     fog: 0.30,
@@ -2034,7 +2038,8 @@ export const SPLATSCAPE_SCENES: SceneSpec[] = [
     lasers: 0.25,
     tags: ['AMBIENT', 'BUILDUP', 'COOLDOWN', 'GROOVE'],
   }),
-  splatscape('ridge-omen-3d', 'Ridge Omen 3D', 'ridge', 52.0, [0.0, 0.08, -0.997], [1.0, 0.45, 0.14], [1.0, 0.5, 0.2], {
+  splatscape('ridge-omen-3d', 'Ridge Omen', 'ridge', 52.0, [0.0, 0.08, -0.997], [1.0, 0.45, 0.14], [1.0, 0.5, 0.2], {
+    exposure: 3,
     actor: 'ridge',
     orbit: 0.68,
     fog: 0.42,
@@ -2042,7 +2047,8 @@ export const SPLATSCAPE_SCENES: SceneSpec[] = [
     lasers: 0.25,
     tags: ['DROP', 'PEAK', 'BUILDUP', 'GROOVE'],
   }),
-  splatscape('lake-portal-3d', 'Mirror Portal 3D', 'lake-portal', 6.1, [0.04, 0.15, -0.988], [0.88, 0.94, 1.0], [0.78, 0.9, 1.0], {
+  splatscape('lake-portal-3d', 'Mirror Portal', 'lake-portal', 6.1, [0.04, 0.15, -0.988], [0.88, 0.94, 1.0], [0.78, 0.9, 1.0], {
+    exposure: 1.45,
     actor: 'lake-portal',
     orbit: 0.88,
     fog: 0.35,
@@ -2050,7 +2056,8 @@ export const SPLATSCAPE_SCENES: SceneSpec[] = [
     lasers: 0.28,
     tags: ['AMBIENT', 'COOLDOWN', 'BUILDUP', 'GROOVE'],
   }),
-  splatscape('meadow-veil-3d', 'Celestial Veil 3D', 'meadow-veil', 7.0, [-0.03, 0.18, -0.983], [1.0, 0.95, 0.86], [0.95, 0.92, 1.0], {
+  splatscape('meadow-veil-3d', 'Celestial Veil', 'meadow-veil', 7.0, [-0.03, 0.18, -0.983], [1.0, 0.95, 0.86], [0.95, 0.92, 1.0], {
+    exposure: 0.59,
     actor: 'meadow-veil',
     orbit: 0.88,
     fog: 0.34,
@@ -2058,7 +2065,8 @@ export const SPLATSCAPE_SCENES: SceneSpec[] = [
     lasers: 0.25,
     tags: ['AMBIENT', 'COOLDOWN', 'BUILDUP', 'GROOVE'],
   }),
-  splatscape('ashen-grove-3d', 'Ashen Grove 3D', 'ashen-grove', 8.0, [0.04, 0.22, -0.974], [1.0, 0.86, 0.74], [1.0, 0.50, 0.18], {
+  splatscape('ashen-grove-3d', 'Ashen Grove', 'ashen-grove', 8.0, [0.04, 0.22, -0.974], [1.0, 0.86, 0.74], [1.0, 0.50, 0.18], {
+    exposure: 1.4,
     actor: 'ashen-grove',
     orbit: 0.9,
     fog: 0.42,
@@ -2066,7 +2074,7 @@ export const SPLATSCAPE_SCENES: SceneSpec[] = [
     lasers: 0.25,
     tags: ['AMBIENT', 'BUILDUP', 'COOLDOWN', 'DROP', 'PEAK'],
   }),
-  splatscape('road-apparition-3d', 'Night Road 3D', 'road-apparition', 11.9, [-0.01, 0.17, -0.985], [0.92, 0.96, 1.0], [0.85, 0.94, 1.0], {
+  splatscape('road-apparition-3d', 'Night Road', 'road-apparition', 11.9, [-0.01, 0.17, -0.985], [0.92, 0.96, 1.0], [0.85, 0.94, 1.0], {
     actor: 'road-apparition',
     orbit: 0.85,
     fog: 0.34,
@@ -2084,6 +2092,7 @@ export const INNER_SCENES: SceneSpec[] = [
     styles: ['inner-landscape'],
     feedback: false,
     enabled: false,
+    archived: true,
     params: [param('Aperture', 0.5), param('Beam', 0.6), param('Clouds', 0.5)],
     source: PORTAL,
   },
@@ -2094,6 +2103,7 @@ export const INNER_SCENES: SceneSpec[] = [
     styles: ['inner-landscape'],
     feedback: false,
     enabled: true,
+    exposure: 1.6,
     params: [param('Forest', 0.5), param('Glow', 0.5), param('Motes', 0.5)],
     images: [STAG_IMAGE],
     source: STAG,
@@ -2105,9 +2115,10 @@ export const INNER_SCENES: SceneSpec[] = [
     styles: ['inner-landscape'],
     feedback: false,
     enabled: false,
+    archived: true,
     params: [param('Fire', 0.5), param('Meteors', 0.6), param('Smoke', 0.6)],
     source: OMEN,
   },
-  ...DEPTHSCAPE_SCENES,
+  ...DEPTHSCAPE_SCENES.map((scene): SceneSpec => ({ ...scene, archived: true })),
   ...SPLATSCAPE_SCENES,
 ];
