@@ -202,7 +202,7 @@ export const DEFAULT_SHOW_SETTINGS: ShowSettings = {
   styleSet: 'duality',
   transitionsOff: [],
   phraseFx: true,
-  bloomPalettes: ['abyss'],
+  bloomPalettes: ['chains', 'meadow'],
   bloomCustom: [
     [0.02, 0.02, 0.03],
     [0.25, 0.12, 0.2],

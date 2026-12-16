@@ -220,7 +220,7 @@ export const SHOWROOM_SCENES: SceneSpec[] = [
     '3/4 Reveal',
     0,
     'showroom/dog-reveal.jpg',
-    ['AMBIENT', 'GROOVE', 'BUILDUP', 'DROP', 'COOLDOWN', 'PEAK'],
+    ['AMBIENT', 'GROOVE', 'COOLDOWN'],
     [param('Ramp', 0.8), param('Echo', 0.2), param('Reverse', 0.55), HUD_PARAM],
   ),
   showroomScene(

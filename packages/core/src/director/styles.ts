@@ -62,10 +62,10 @@ export const STYLE_SETS: readonly StyleSet[] = [
     name: 'Bloom',
     blurb: 'Iridescent flowers, morphing 3D petals, floating gardens, floral vortices, prism blooms and flower chains',
     palette: [
-      [0.01, 0.03, 0.08],
-      [0.04, 0.26, 0.33],
-      [0.42, 0.7, 0.66],
-      [0.8, 0.86, 0.9],
+      [0.08, 0.26, 0.98],
+      [0.8, 0.82, 0.88],
+      [1.0, 0.4, 0.08],
+      [1.0, 0.48, 0.62],
     ],
     weight: 1,
     bars: 1.2,
@@ -125,6 +125,26 @@ export type PaletteStops = [Palette, Palette, Palette, Palette];
 /** Operator-selectable Bloom gradients; `custom` uses `ShowSettings.bloomCustom`. */
 export const BLOOM_PALETTES: readonly { id: string; name: string; stops: PaletteStops }[] = [
   {
+    id: 'chains',
+    name: 'Chains',
+    stops: [
+      [0.08, 0.26, 0.98],
+      [0.8, 0.82, 0.88],
+      [1.0, 0.4, 0.08],
+      [1.0, 0.48, 0.62],
+    ],
+  },
+  {
+    id: 'meadow',
+    name: 'Meadow',
+    stops: [
+      [0.2, 0.36, 0.98],
+      [0.97, 0.91, 0.78],
+      [0.26, 0.6, 0.14],
+      [1.0, 0.3, 0.42],
+    ],
+  },
+  {
     id: 'abyss',
     name: 'Abyss',
     stops: [
@@ -166,7 +186,7 @@ export const BLOOM_PALETTES: readonly { id: string; name: string; stops: Palette
   },
 ];
 export const PALETTE_CUSTOM = 'custom';
-export const DEFAULT_BLOOM_PALETTES = ['abyss'];
+export const DEFAULT_BLOOM_PALETTES = ['chains', 'meadow'];
 
 /**
  * The Bloom stops for the `step`-th phrase: the operator's picks in turn,

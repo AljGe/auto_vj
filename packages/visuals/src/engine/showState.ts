@@ -4,7 +4,7 @@
  * a Renderer draws. Pure: no DOM, no GL, driven by an injected clock.
  */
 
-import type { Cue, CueMsg, DirectorState, EnvMsg, GridMsg, ModMsg, Palette, StingTrigger, World } from '@autovj/core';
+import type { Cue, CueMsg, DirectorState, EnvMsg, GridMsg, ModMsg, Palette, SceneLevel, StingTrigger, World } from '@autovj/core';
 import { DIRECTOR_STATES } from '@autovj/core';
 
 export interface SceneParam {
@@ -70,6 +70,8 @@ export interface SceneSpec {
   tags: DirectorState[];
   /** Style set ids (`STYLE_SETS` in core) the director may pick this scene in. */
   styles?: string[];
+  /** Intensity 0 (calm) .. 3 (peak) the director picks by; derived from the tags when absent. */
+  level?: SceneLevel;
   feedback: boolean;
   enabled: boolean;
   /** Retired: hidden from the HUD and never picked unless the operator restores it; `enabled` is the state a restore brings back. */

@@ -631,7 +631,7 @@ void mainImage(out vec4 outColor, in vec2 fragCoord) {
   outColor = vec4(col, 1.0);
 }`;
 
-export const BUILT_IN_SCENES: SceneSpec[] = [
+const SCENES: SceneSpec[] = [
   {
     id: 'nebula',
     name: 'Nebula',
@@ -748,3 +748,53 @@ export const BUILT_IN_SCENES: SceneSpec[] = [
   ...INNER_SCENES,
   ...SHOWROOM_SCENES,
 ];
+
+/**
+ * Intensity of the live scenes, 0 (calm) .. 3 (peak): what the director picks
+ * by, so a drop never lands on something calmer than the scene before it.
+ * Archived scenes take theirs from their tags.
+ */
+export const SCENE_LEVELS: Readonly<Record<string, 0 | 1 | 2 | 3>> = {
+  // Extinct Futures
+  aero: 0,
+  plasma: 1,
+  horizon: 1,
+  mercury: 2,
+  y2k: 2,
+  'pixel-plaza': 2,
+  'glass-rex': 2,
+  optik: 3,
+  'acid-wave': 3,
+  vectorhearts: 3,
+  'meteor-season': 3,
+  // Bloom
+  hyperbloom: 0,
+  'petal-garden': 0,
+  'bloom-3d': 1,
+  'bloom-prism': 1,
+  'bloom-chain': 1,
+  superbloom: 2,
+  'petal-morph': 2,
+  'bloom-vortex': 3,
+  // Inner Landscape
+  'forest-moon-3d': 0,
+  'lake-portal-3d': 0,
+  'meadow-veil-3d': 0,
+  'lumen-stag': 1,
+  'rainbow-stag-3d': 1,
+  'barren-3d': 1,
+  'suburb-portal-3d': 1,
+  'road-apparition-3d': 1,
+  'megalodon-3d': 2,
+  'fallen-rex-3d': 2,
+  'ridge-omen-3d': 3,
+  'ashen-grove-3d': 3,
+  // Dog Showroom
+  'dog-reveal': 1,
+  'dog-profile': 1,
+  'dog-stance': 2,
+  'dog-headlights': 2,
+  'dog-cold-start': 3,
+};
+
+export const BUILT_IN_SCENES: SceneSpec[] = SCENES.map((s) => (SCENE_LEVELS[s.id] !== undefined ? { ...s, level: SCENE_LEVELS[s.id] } : s));

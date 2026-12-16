@@ -5,7 +5,7 @@ import { BeatClock } from '../src/clock/beatClock';
 import { Timeline } from '../src/clock/timeline';
 import { ContextWallClock } from '../src/clock/wall';
 import { DEFAULT_DIRECTOR_CONFIG } from '../src/director/defaults';
-import { ShowDirector } from '../src/director/director';
+import { ShowDirector, type CatalogScene } from '../src/director/director';
 import { DEFAULT_SHOW_SETTINGS, type Cue, type CueMsg, type GridMsg } from '../src/director/types';
 import { BandEnvelopes } from '../src/features/envelopes';
 import { BarNovelty } from '../src/features/novelty';
@@ -78,7 +78,7 @@ export function ofKind<K extends Cue['kind']>(cues: CueMsg[], kind: K): (CueOf<K
 
 export async function runTrack(
   name: string,
-  opts: { offsetMs?: number; collect?: boolean; degrade?: (samples: Float32Array) => Float32Array } = {},
+  opts: { offsetMs?: number; collect?: boolean; degrade?: (samples: Float32Array) => Float32Array; scenes?: CatalogScene[] } = {},
 ): Promise<{
   beats: BeatRecord[];
   cues: CueMsg[];
@@ -171,7 +171,7 @@ export async function runTrack(
   pipeline.setOrigin(0);
   pipeline.markReady();
   pipeline.applySettings({ ...DEFAULT_SHOW_SETTINGS, visualOffsetMs: opts.offsetMs ?? 0, midiClockOut: false });
-  pipeline.setCatalog(SCENES);
+  pipeline.setCatalog(opts.scenes ?? SCENES);
 
   for (let pos = 0; pos < samples.length; pos += 128) {
     const end = Math.min(pos + 128, samples.length);

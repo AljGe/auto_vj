@@ -80,6 +80,25 @@ export interface CatalogScene {
   tags: DirectorState[];
   /** Style set ids the scene belongs to; none: only played when sets are ignored. */
   styles?: string[];
+  /** Intensity 0 (calm) .. 3 (peak); absent: derived from the tags. */
+  level?: SceneLevel;
+}
+
+export type SceneLevel = 0 | 1 | 2 | 3;
+
+/** Level each state reads as; a scene without its own level takes the rounded mean of its tags. */
+const TAG_LEVEL: Record<DirectorState, number> = { AMBIENT: 0, COOLDOWN: 1, GROOVE: 1, BUILDUP: 2, DROP: 3, PEAK: 3 };
+/** Level the director looks for in each state. */
+const TARGET_LEVEL: Record<DirectorState, number> = { AMBIENT: 0, COOLDOWN: 1, GROOVE: 1, BUILDUP: 2, DROP: 3, PEAK: 2.5 };
+/** Chance that a later drop in the same set returns to the scene of its first drop. */
+const CALLBACK_CHANCE = 0.4;
+
+/** A scene's level: its own, or the rounded mean of its tags' levels. */
+export function sceneLevel(scene: Pick<CatalogScene, 'tags' | 'level'>): SceneLevel {
+  if (scene.level !== undefined && Number.isInteger(scene.level) && scene.level >= 0 && scene.level <= 3) return scene.level;
+  if (scene.tags.length === 0) return 1;
+  const mean = scene.tags.reduce((sum, t) => sum + TAG_LEVEL[t], 0) / scene.tags.length;
+  return Math.min(3, Math.max(0, Math.round(mean))) as SceneLevel;
 }
 
 export type ScenePicker = (state: DirectorState, exclude: string[]) => string;
@@ -121,6 +140,13 @@ interface Provisional {
   worldSet: Record<World, string>;
   recent: string[];
   lastCutBeat: number;
+  firstDrop: FirstDrop | null;
+}
+
+/** The scene the first drop of a set landed on, for a later drop to call back to. */
+interface FirstDrop {
+  style: string;
+  sceneId: string;
 }
 
 /** Short level measurement that starts on a kick onset. */
@@ -134,7 +160,10 @@ interface Probe {
   state: DirectorState;
 }
 
-const RECENT = 2;
+/** Scenes remembered as recent; the last two are always avoided, all three when the pool is large. */
+const RECENT = 3;
+const RECENT_SMALL = 2;
+const LARGE_POOL = 5;
 const NEVER = Number.NEGATIVE_INFINITY;
 const STROBE_OFF: StrobeState = { on: false, subdivision: 1, maxHz: 0 };
 const STROBE_RATES: readonly StrobeSubdivision[] = [8, 4, 2, 1, 0.5, 0.25];
@@ -170,8 +199,11 @@ function mean(values: number[], count: number): number {
 export class ShowDirector {
   private stateValue: DirectorState = 'GROOVE';
   private settings: ShowSettings = { ...DEFAULT_SHOW_SETTINGS };
-  private catalog: CatalogScene[] = [];
+  private catalog: (CatalogScene & { level: SceneLevel })[] = [];
   private readonly rand: () => number;
+  /** Own stream for scene picks and callbacks, so they never shift the hue draws. */
+  private readonly pickRand: () => number;
+  private firstDrop: FirstDrop | null = null;
   /** Own stream for transition picks, so they never shift scene choices. */
   private readonly fxRand: () => number;
   private recentFx: string[] = [];
@@ -250,6 +282,7 @@ export class ShowDirector {
     this.picker = pickScene;
     this.rand = mulberry32(seed);
     this.fxRand = mulberry32((seed ^ 0x5bd1e995) >>> 0);
+    this.pickRand = mulberry32((seed ^ 0x9e3779b9) >>> 0);
     this.hue = this.rand();
     this.phraseLen = cfg.phraseLen;
   }
@@ -320,6 +353,7 @@ export class ShowDirector {
     this.activeSceneId = '';
     this.activeTags = [];
     this.recent = [];
+    this.firstDrop = null;
     this.recentFx = [];
     this.styleSince = 0;
     this.worldSet = { light: '', dark: '' };
@@ -328,7 +362,7 @@ export class ShowDirector {
 
   setCatalog(scenes: CatalogScene[]): void {
     const before = this.style;
-    this.catalog = scenes.map((s) => ({ id: s.id, tags: s.tags.slice(), styles: s.styles?.slice() ?? [] }));
+    this.catalog = scenes.map((s) => ({ id: s.id, tags: s.tags.slice(), styles: s.styles?.slice() ?? [], level: sceneLevel(s) }));
     const active = this.catalog.find((s) => s.id === this.activeSceneId);
     this.activeTags = active ? active.tags.slice() : [];
     this.styles = styleOrder(this.catalog.flatMap((s) => s.styles ?? []));
@@ -645,8 +679,7 @@ export class ShowDirector {
   /** A manual hard cut to one scene; it replaces any queued cut. */
   cutTo(sceneId: string, now: number): CueMsg[] {
     this.pendingCut = null;
-    this.recent.push(sceneId);
-    if (this.recent.length > RECENT) this.recent.shift();
+    this.remember(sceneId);
     return [this.cutMsg(sceneId, 'hard', 0, now)];
   }
 
@@ -773,8 +806,11 @@ export class ShowDirector {
         this.sting('drop', at, cues);
         if (this.settings.autoDirector) {
           const fx = cross ? crossingFx(cross, this.settings.transitionsOff ?? []) : null;
-          const sceneId = this.choose('DROP');
-          if (sceneId !== '') cues.push(this.cutMsg(sceneId, 'hard', 0, at, fx, cross));
+          const sceneId = this.callback() ?? this.choose('DROP');
+          if (sceneId !== '') {
+            cues.push(this.cutMsg(sceneId, 'hard', 0, at, fx, cross));
+            if (this.firstDrop?.style !== this.style) this.firstDrop = { style: this.style, sceneId };
+          }
           this.flash(1, at, cues);
         }
         break;
@@ -996,6 +1032,7 @@ export class ShowDirector {
       worldSet: { ...this.worldSet },
       recent: this.recent.slice(),
       lastCutBeat: this.lastCutBeat,
+      firstDrop: this.firstDrop,
     };
     this.enterState('DROP', at, cues, a.beat);
     this.updateStrobe(at, cues);
@@ -1016,6 +1053,7 @@ export class ShowDirector {
     this.strobeTop = p.strobeTop;
     this.recent = p.recent.slice();
     this.lastCutBeat = p.lastCutBeat;
+    this.firstDrop = p.firstDrop;
     let cross: World | undefined;
     if (this.duality && this.worldValue !== p.world) {
       this.worldValue = p.world;
@@ -1238,30 +1276,70 @@ export class ShowDirector {
     return this.catalog.find((s) => s.id === sceneId)?.styles?.includes(style) ?? false;
   }
 
+  /**
+   * A scene for the state: tags narrow the set's scenes, recent ones are
+   * avoided, then the scenes nearest the state's level are likeliest. A drop
+   * never goes below the level on screen and a cooldown never above it.
+   */
   private choose(state: DirectorState): string {
-    const exclude = this.recent.slice();
     let id: string;
     if (this.picker) {
-      id = this.picker(state, exclude);
+      id = this.picker(state, this.recent.slice());
     } else {
       const style = this.style;
       const inSet = style === '' ? [] : this.catalog.filter((s) => s.styles?.includes(style));
       const base = inSet.length > 0 ? inSet : this.catalog;
-      let pool: CatalogScene[] = [];
+      let pool: typeof base = [];
       for (const tag of SCENE_TAGS[state]) {
         pool = base.filter((s) => s.tags.includes(tag));
         if (pool.length > 0) break;
       }
       if (pool.length === 0) pool = base;
+      const exclude = pool.length >= LARGE_POOL ? this.recent : this.recent.slice(-RECENT_SMALL);
       const candidates = pool.filter((s) => !exclude.includes(s.id));
-      const list = candidates.length > 0 ? candidates : pool;
+      let list = candidates.length > 0 ? candidates : pool;
       if (list.length === 0) return '';
-      id = list[Math.floor(this.rand() * list.length)].id;
+      const onScreen = this.catalog.find((s) => s.id === this.activeSceneId)?.level;
+      if (onScreen !== undefined && (state === 'DROP' || state === 'COOLDOWN')) {
+        const ruled = list.filter((s) => (state === 'DROP' ? s.level >= onScreen : s.level <= onScreen));
+        if (ruled.length > 0) list = ruled;
+      }
+      const target = TARGET_LEVEL[state];
+      const weights = list.map((s) => 1 / (1 + 2 * (s.level - target) ** 2));
+      let r = this.pickRand() * weights.reduce((a, b) => a + b, 0);
+      let pick = list[list.length - 1];
+      for (let i = 0; i < list.length; i++) {
+        r -= weights[i];
+        if (r <= 0) {
+          pick = list[i];
+          break;
+        }
+      }
+      id = pick.id;
     }
     if (id === '') return '';
+    this.remember(id);
+    return id;
+  }
+
+  private remember(id: string): void {
     this.recent.push(id);
     if (this.recent.length > RECENT) this.recent.shift();
-    return id;
+  }
+
+  /**
+   * A later drop in the same set sometimes returns to the scene its first drop
+   * landed on, so the music's return reads as a return. Not while it is on
+   * screen or recent, and only while it is still in the set.
+   */
+  private callback(): string | null {
+    const first = this.firstDrop;
+    if (this.picker || !first || first.style !== this.style) return null;
+    if (first.sceneId === this.activeSceneId || this.recent.includes(first.sceneId) || !this.inStyle(first.sceneId)) return null;
+    if (!this.catalog.some((s) => s.id === first.sceneId)) return null;
+    if (this.pickRand() >= CALLBACK_CHANCE) return null;
+    this.remember(first.sceneId);
+    return first.sceneId;
   }
 
   /**

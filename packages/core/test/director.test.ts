@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { ShowDirector, type CatalogScene } from '../src/director/director';
+import { ShowDirector, sceneLevel, type CatalogScene } from '../src/director/director';
 import { DEFAULT_DIRECTOR_CONFIG } from '../src/director/defaults';
 import { modFor, paletteFor } from '../src/director/palettes';
 import { BLOOM_PALETTES, DEFAULT_BLOOM_PALETTES, STYLE_IMPORTED, STYLE_SETS, bloomStops, styleBars, styleOrder, tintPalette, worldOf } from '../src/director/styles';
@@ -1524,9 +1524,10 @@ describe('transition kits', () => {
   });
 
   it('takes the operator Bloom gradients in turn and ignores unusable picks', () => {
-    const [abyss, ember] = [BLOOM_PALETTES[0].stops, BLOOM_PALETTES[1].stops];
+    const stops = (id: string) => BLOOM_PALETTES.find((p) => p.id === id)!.stops;
+    const [abyss, ember] = [stops('abyss'), stops('ember')];
     const custom: Palette[] = [[0, 0, 0], [0.2, 0.1, 0], [0.5, 0.3, 0.1], [1, 1, 1]];
-    expect(bloomStops(undefined, undefined, 3)).toEqual(abyss);
+    expect(bloomStops(undefined, undefined, 3)).toEqual(stops(DEFAULT_BLOOM_PALETTES[3 % DEFAULT_BLOOM_PALETTES.length]));
     expect(bloomStops(['abyss', 'ember'], undefined, 0)).toEqual(abyss);
     expect(bloomStops(['abyss', 'ember'], undefined, 1)).toEqual(ember);
     expect(bloomStops(['abyss', 'ember'], undefined, 2)).toEqual(abyss);
@@ -1554,5 +1555,84 @@ describe('transition kits', () => {
     expect([...seen(['ember'])]).toEqual(['ember']);
     expect([...seen(['abyss'])]).toEqual(['abyss']);
     expect(seen(['ember', 'abyss']).size).toBe(2);
+  });
+});
+
+describe('scene levels', () => {
+  const LEVELED: CatalogScene[] = [
+    { id: 'calm-a', tags: ['AMBIENT', 'COOLDOWN', 'GROOVE'], styles: ['x'], level: 0 },
+    { id: 'calm-b', tags: ['AMBIENT', 'COOLDOWN', 'GROOVE'], styles: ['x'], level: 0 },
+    { id: 'steady-a', tags: ['GROOVE', 'COOLDOWN', 'BUILDUP'], styles: ['x'], level: 1 },
+    { id: 'steady-b', tags: ['GROOVE', 'COOLDOWN', 'PEAK'], styles: ['x'], level: 1 },
+    { id: 'drive-a', tags: ['GROOVE', 'BUILDUP', 'DROP', 'PEAK'], styles: ['x'], level: 2 },
+    { id: 'drive-b', tags: ['BUILDUP', 'DROP', 'PEAK', 'COOLDOWN'], styles: ['x'], level: 2 },
+    { id: 'peak-a', tags: ['DROP', 'PEAK'], styles: ['x'], level: 3 },
+    { id: 'peak-b', tags: ['DROP', 'PEAK', 'GROOVE'], styles: ['x'], level: 3 },
+    { id: 'peak-c', tags: ['DROP', 'PEAK'], styles: ['x'], level: 3 },
+  ];
+  const levelOf = (id: string) => LEVELED.find((s) => s.id === id)!.level!;
+
+  /** Groove, build, drop, peak and cooldown back to groove; the scene on screen before and after the drop and the cooldown. */
+  function cycle(rig: Rig) {
+    rig.bars(8);
+    rig.buildWithGap();
+    const beforeDrop = rig.director.activeScene;
+    rig.kick();
+    expect(rig.director.state).toBe('DROP');
+    const drop = rig.director.activeScene;
+    rig.dropBar();
+    rig.beats(4, { levelDb: -6 });
+    rig.bars(10, { levelDb: -6 });
+    rig.bars(2, { levelDb: -12 });
+    const beforeCool = rig.director.activeScene;
+    rig.beat({ levelDb: -12 });
+    expect(rig.director.state).toBe('COOLDOWN');
+    rig.bars(DEFAULT_DIRECTOR_CONFIG.cooldownMinBars, { levelDb: -12 });
+    return { beforeDrop, drop, beforeCool, cool: rig.director.activeScene };
+  }
+
+  function run(seed: number, cycles = 6) {
+    const rig = new Rig({ scenes: LEVELED, seed, settings: { styleSet: 'x' } });
+    return Array.from({ length: cycles }, () => cycle(rig));
+  }
+
+  it('derives a level from the tags when a scene has none', () => {
+    expect(sceneLevel({ tags: ['AMBIENT'] })).toBe(0);
+    expect(sceneLevel({ tags: ['DROP', 'PEAK'] })).toBe(3);
+    expect(sceneLevel({ tags: ['GROOVE', 'BUILDUP'] })).toBe(2);
+    expect(sceneLevel({ tags: ['AMBIENT', 'COOLDOWN', 'GROOVE'] })).toBe(1);
+    expect(sceneLevel({ tags: ['DROP'], level: 1 })).toBe(1);
+    expect(sceneLevel({ tags: [] })).toBe(1);
+  });
+
+  it('never drops to a calmer scene and never cools down to a hotter one', () => {
+    for (const seed of [1, 2, 3, 4, 5]) {
+      for (const c of run(seed)) {
+        expect(levelOf(c.drop), `seed ${seed}`).toBeGreaterThanOrEqual(levelOf(c.beforeDrop));
+        if (c.cool !== c.beforeCool) expect(levelOf(c.cool), `seed ${seed}`).toBeLessThanOrEqual(levelOf(c.beforeCool));
+      }
+    }
+  });
+
+  it('favours the level of the state: drops land mostly on peak scenes', () => {
+    const drops = [1, 2, 3, 4, 5].flatMap((seed) => run(seed).map((c) => levelOf(c.drop)));
+    expect(drops.filter((l) => l === 3).length / drops.length).toBeGreaterThan(0.6);
+  });
+
+  it('is deterministic for a seed', () => {
+    expect(run(11)).toEqual(run(11));
+  });
+
+  it('calls back to the first drop of the set, never to the scene on screen', () => {
+    let callbacks = 0;
+    for (const seed of [1, 2, 3, 4, 5, 6, 7, 8]) {
+      const cycles = run(seed);
+      const first = cycles[0].drop;
+      for (const c of cycles.slice(1)) {
+        expect(c.drop).not.toBe(c.beforeDrop);
+        if (c.drop === first) callbacks++;
+      }
+    }
+    expect(callbacks).toBeGreaterThan(0);
   });
 });

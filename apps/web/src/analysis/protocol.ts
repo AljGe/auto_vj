@@ -3,6 +3,7 @@ import type {
   DirectorCommand,
   DirectorState,
   EnvMsg,
+  SceneLevel,
   ErrorMsg,
   GridMsg,
   MidiMsg,
@@ -37,7 +38,7 @@ export type ControlToWorker =
     }
   | { type: 'reset' }
   | (ShowSettings & { type: 'settings' })
-  | { type: 'catalog'; scenes: { id: string; tags: DirectorState[]; styles?: string[] }[] }
+  | { type: 'catalog'; scenes: { id: string; tags: DirectorState[]; styles?: string[]; level?: SceneLevel }[] }
   | { type: 'midi'; status: number; data: number[] }
   | { type: 'command'; cmd: DirectorCommand }
   | { type: 'cutTo'; sceneId: string }

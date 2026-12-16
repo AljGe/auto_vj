@@ -1528,7 +1528,12 @@ export class ControlEngine {
     this.worker?.postMessage({
       type: 'catalog',
       // Imported scenes without a set of their own cycle as one set.
-      scenes: scenes.map((s) => ({ id: s.id, tags: s.tags, styles: s.styles?.length ? s.styles : [STYLE_IMPORTED] })),
+      scenes: scenes.map((s) => ({
+        id: s.id,
+        tags: s.tags,
+        styles: s.styles?.length ? s.styles : [STYLE_IMPORTED],
+        ...(s.level !== undefined ? { level: s.level } : {}),
+      })),
     });
   }
 

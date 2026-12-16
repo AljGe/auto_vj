@@ -473,11 +473,20 @@ Every built-in scene belongs to one or more style sets (`styles` on the scene,
 `STYLE_SETS` in `packages/core/src/director/styles.ts`). The director picks scenes only
 from the current set and pulls the palette towards the set's own colours.
 
+Within the set, a scene's tags say which states it may play in and its **level**
+(`SCENE_LEVELS` in `packages/visuals/src/scenes/builtin.ts`: 0 calm, 1 steady, 2 driving,
+3 peak) how intense it is. The director avoids the last two scenes (three when at least
+five fit), then favours the scenes nearest the state's level (Ambient 0, Groove and
+Cooldown 1, Buildup 2, Peak 2-3, Drop 3). A drop never lands on a calmer scene than the
+one on screen, and a cooldown never on a hotter one. A later drop in the same set returns
+to the scene of the set's first drop four times in ten, so a returning chorus looks like
+a return. A scene without a level (an imported one) takes the rounded mean of its tags.
+
 | Set | Scenes | Look |
 |---|---|---|
 | Inner Landscape | `lumen-stag`, `deep`, and the 3D splats `forest-moon-3d`, `rainbow-stag-3d`, `barren-3d`, `megalodon-3d`, `fallen-rex-3d`, `suburb-portal-3d`, `ridge-omen-3d`, `lake-portal-3d`, `meadow-veil-3d`, `ashen-grove-3d`, `road-apparition-3d` | biospiritual night photography: sky and water portals, parting celestial veils, light beings, burning ridges and flooded dead groves, as 3D Gaussian splats of the landscape photos |
 | Extinct Futures | `aero`, `vectorhearts`, `pixel-plaza`, `y2k`, `mercury`, `plasma`, `acid-wave`, `horizon`, `optik`, `meteor-season`, `glass-rex` | Frutiger Aero (with caustic water and 2007-style equalizer bars), Vectorhearts / Metro Grunge silhouette dancer, Pixel Plaza (2000s Flash isometric club/icy plaza with BPM-dancing pixel avatars and melody speech bubbles), Y2K chrome, mercury, acid house, outrun, op-art, dinosaurs under a meteor shower and a box-art T-rex headbanging into the screen glass |
-| Bloom | `hyperbloom`, `superbloom`, `bloom-3d`, `petal-morph`, `petal-garden`, `bloom-vortex`, `bloom-prism`, `bloom-chain`, `riser-rings` | iridescent flowers, multi-species morphing 3D petals (`bloom-3d` and `petal-morph`), an infinite floating 3D flower canopy (`petal-garden`), a spiraling floral drop tunnel (`bloom-vortex`), glass-petal prism blooms (`bloom-prism`), a draped oval chain and glowing rings. The 3D scenes skip the post bloom (`bloom: 0` on the scene) and share one self-luminous gradient without shading or shadows: black, deep, full-colour and white bands, each a smooth ramp with hard edges between them. Colours come from the **Bloom colours** chips in the Show card: Abyss (default), Ember, Nocturne, Orchid and a four-stop Custom gradient; with several selected the director takes them in turn, one per phrase |
+| Bloom | `hyperbloom`, `superbloom`, `bloom-3d`, `petal-morph`, `petal-garden`, `bloom-vortex`, `bloom-prism`, `bloom-chain`, `riser-rings` | iridescent flowers, multi-species morphing 3D petals (`bloom-3d` and `petal-morph`), an infinite floating 3D flower canopy (`petal-garden`), a spiraling floral drop tunnel (`bloom-vortex`), glass-petal prism blooms (`bloom-prism`), a draped oval chain and glowing rings. The 3D scenes skip the post bloom (`bloom: 0` on the scene) and share one airbrushed gradient map: a smooth cyclic ramp (ink, the four gradient stops, back to ink) that rings out from each object's centre and flows outward, slides on along the ramp at silhouettes and sinks to ink where shapes nest or interlock. Their **Backdrop** slider runs from black (0, the default) to a pale lavender sweep (1). Colours come from the **Bloom colours** chips in the Show card: Chains and Meadow (the defaults, taken in turn), Abyss, Ember, Nocturne, Orchid and a four-stop Custom gradient; with several selected the director takes them in turn, one per phrase |
 | Dog Showroom | `dog-reveal`, `dog-stance`, `dog-headlights`, `dog-cold-start`, `dog-profile` | car-commercial shots of a street dog in a parking garage: clean footage with beat-locked camera moves, speed ramps and faint spec badges (the **HUD** slider); no rim light, half the post bloom, and the clips' own cyan rim light is greyed out |
 
 **Archived scenes** (`archived: true`) are hidden from the Scenes card, the VJ remote and

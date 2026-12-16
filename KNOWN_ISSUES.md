@@ -17,6 +17,51 @@ fixed, not implemented, or implemented but never verified outside the test rig.
   four frames, not animated on the output.
 - Not judged on real audio: how often stings now play per minute on a real set.
 
+## Scene levels (December 2026)
+
+- The 36 live scenes' levels (`SCENE_LEVELS` in `scenes/builtin.ts`) were set from the
+  scene names, tags and lavapipe stills, not from watching them in motion on a real GPU.
+- Measured on the three synthetic fixtures with the real catalog and Duality: 15 cuts in
+  all, no scene repeated within three cuts, no drop to a calmer scene. A Bloom peak cut
+  still lands on a level-1 scene: once the two most recent are excluded, Bloom has only
+  level-1 scenes tagged PEAK (`superbloom` is the only other level-2 one). That is a
+  catalog gap, left for the catalog pass.
+- The drop callback (4 in 10) is covered by the director tests only; the fixtures have one
+  drop each, so it never fired there.
+- `dog-reveal` lost its BUILDUP, DROP and PEAK tags (it carried all six).
+
+## Bloom 3D gradient map (December 2026)
+
+- The six 3D Bloom scenes dropped the hard-stepped `blGrad` bands for an airbrushed gradient
+  map (`blRamp`: ink, stops 0..3, ink) laid radially through each flower or link, with a
+  fresnel slide at silhouettes and a 4-tap contact shade (`blOcclusion`) towards ink. The flowers
+  (Bloom 3D, Petal Morph, Petal Garden, Bloom Prism) and the Bloom Vortex rings are built
+  from oval petals (`blOval`, an approximate ellipsoid distance) instead of chain links,
+  rings and pills; only Bloom Chain keeps links (R 0.32 / tube 0.15 of the pitch). Shapes
+  are plumper (`blThick` 1.3), silhouettes
+  are anti-aliased from the ray's closest approach, and the backdrop is black by default
+  (the Backdrop slider raises it to a pale lavender sweep). Tuned against two reference clips (chains, a flower) from lavapipe stills at
+  640x360 on a synthetic 128 BPM clock only: not watched in motion, on a real GPU, projector
+  or LED wall, or against real audio.
+- The Glow slider of these scenes became **Backdrop** (same slot; glow is fixed at its old
+  default). A saved Glow value now drives the backdrop.
+- Cost is unmeasured: every hit pixel now evaluates the field about nine more times (normal
+  and contact shade). The earlier Intel figures for `bloom-3d`, `petal-garden` and
+  `bloom-chain` predate this and are likely optimistic.
+- The old per-scene exposure trims (Petal Morph 1.12, Petal Garden 2.8, Bloom Vortex 0.3)
+  are gone; `apps/web/e2e/scene-levels.spec.ts` was not rerun. Brightness against Hyperbloom and
+  Superbloom is unchecked.
+- On Windows the first version of this showed no output at all once Bloom was picked;
+  most likely the D3D shader compiler unrolling the normal and contact-shade taps (about
+  ten inlined copies of each scene's field). The probe loops in `blNormal` and
+  `blOcclusion` now start at `min(iFrame, 0)` so they stay loops. Not yet confirmed on the Windows machine.
+- Bloom Vortex has no contact shade: its field holds one ring per cell, so AO probes read
+  the cell seams as wood-grain streaks. Petal Garden's contact shade can still pick up cell
+  walls near flowers that sit close to them.
+- Chains and Meadow are the new default gradients (also the Bloom set's own stops), so
+  Hyperbloom and Superbloom change colour too. Browsers with saved settings keep their
+  previous picks (`abyss` for most).
+
 ## Windows launcher
 
 - `tools/windows/autovj.ps1` (installed by `pnpm windows:install`) was exercised from
@@ -32,15 +77,6 @@ fixed, not implemented, or implemented but never verified outside the test rig.
   Bloom uses the chosen gradient only (weight 1): at 0.8 the director's palette took over the
   dark stops and turned Abyss pink and green. The key and state hue drift no longer reach
   Bloom colours.
-- `blGrad` bands are one-way: each climbs from black through deep and full colour to a white
-  crest over 88 % of its width and drops back over 12 %. Edges use `fwidth` (at least 0.015
-  of a band), band coordinates use signed depth with no petal-symmetry fold, and the scenes
-  no longer darken by AO, depth or vignette after the gradient. Left over: Bloom 3D still
-  jumps to the nearest flower's bands where flowers merge, Petal Garden bands jump at cell
-  edges, and raymarch noise at grazing angles shows as fine streaks on hard edges (Bloom
-  Vortex near rings, where the band density was halved to hide it). Near-miss rays that run
-  out of steps now count as hits in Petal Morph and Bloom Vortex. Checked only in lavapipe
-  stills at 1280x720.
 - With post bloom off, the 3D Bloom scenes have no glow halo at all; if they read too flat on
   a real display, a small per-scene value (`bloom: 0.2`) is the knob.
 - Several Bloom gradients rotate on every phrase cut (`paletteStep` in the director), not
