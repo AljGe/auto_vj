@@ -216,6 +216,32 @@ native Windows, Chromium 158, 1080p):
 | Integrated only | integrated | CPU | heavy scenes cost 30-39 ms at full scale; adaptive resolution holds 60 fps by rendering them at 0.5-0.75 |
 | No usable GPU | WARP (`-Gpu cpu`) | CPU | 640x360 composite, 30 fps cap; the renderer and the model share the CPU |
 
+## Macs
+
+| | Chrome or Edge | Safari 16.4 or later |
+|---|---|---|
+| Microphone or line input, audio file, demo | yes | yes |
+| Output window | yes | after pop-ups are allowed for the page |
+| System audio | Chrome 141+ on macOS 14.2+: a tab, or the whole screen with "Also share system audio" | no |
+| Web MIDI | yes | no |
+| Bridge (WLED, OSC, VJ remote) from the Pages site | after the local-network prompt | no: open the app from the bridge, `http://localhost:8787` |
+| Saved settings | kept | deleted after seven days without a visit: export them (About card) |
+
+The start card lists what the current browser cannot do, and its system-audio hint says what
+works on a Mac. Export settings and Import settings (About card) move everything the browser
+remembers through one JSON file. Safari 16.4 is the floor (WebAssembly SIMD, DecompressionStream
+for the 3D scenes, the fullscreen API). If the projector mirrors the display the fullscreen
+output covers the control window; Chrome then treats that window as hidden and runs its timers
+about once a second, so extend the display instead (System Settings > Displays > Arrange).
+`tools/macos/launch.command` opens Chrome with its own profile and without that slowing, like
+the Windows launcher: double-click it in Finder, or pass the URL to open (the bridge's
+`http://localhost:8787/` by default). `DRY_RUN=1` prints the command and `AUTOVJ_BROWSER` picks
+brave, edge or chromium. Apple silicon is classified as a dedicated GPU, Intel Macs as
+integrated; neither was measured on (see KNOWN_ISSUES.md).
+
+`pnpm e2e:mac` measures a Mac it runs on as the workflow's `mac-smoke` job does: frame rate, scene
+scale and the beat model's step time, printed and written under `apps/web/test-results`.
+
 ## Bridge (OSC and WLED)
 
 ```sh
@@ -329,21 +355,40 @@ which must run on the same LAN as the bar. Open the app from the bridge
 bridge's private /24s and `wled.local`, connects one at a time, and remembers the
 target in `~/.config/autovj/bridge.json` (override with `AUTOVJ_CONFIG`). For a
 hosted page, start the bridge with `--allow-origin https://your.app` and a
-`--token`, and append `?token=...` to the Bridge URL; browsers treat
-`ws://localhost` as a secure context, so a local bridge works from an HTTPS page.
+`--token`, and append `?token=...` to the Bridge URL. Chrome and Edge, and Firefox 154+, ask
+before a page served over HTTPS reaches localhost; allow it in the prompt. Safari blocks the
+connection (see GitHub Pages).
 A bridge on another machine needs `--host 0.0.0.0` and a token. The scan covers
 the bridge host's own private /24s; on a NATed host (WSL) enter the bar's address
 by hand, or connect once and rescan to include it.
 
 ### GitHub Pages
 
-The app is a static build; host `apps/web/dist` on Pages. Set the base to the
-repository path so the models, ORT wasm and output window resolve under it:
+The app is a static build. It needs no server logic and no special headers: the beat model runs
+single-threaded, so COOP/COEP are not required.
 
-```sh
-AUTOVJ_BASE=/auto_vj/ pnpm build
-npx gh-pages -d apps/web/dist
-```
+1. Push the repository to GitHub. `.github/workflows/pages.yml` builds it on every push to
+   `master` or `main` (and from the Actions tab by hand). GitHub Pages needs a public repository,
+   or GitHub Pro for a private one.
+2. Once, in the repository: Settings > Pages > Build and deployment > Source: **GitHub Actions**.
+   Before that the workflow stops at its first step.
+3. The site is `https://<user>.github.io/<repo>/`. A `<user>.github.io` repository or a custom
+   domain builds with base `/`; the workflow reads the base from the Pages configuration.
+
+Before `deploy` runs, the `pages-e2e` job serves a build under `/auto_vj/` with no isolation
+headers and loads it in Chromium (`pnpm e2e:pages` does the same here). The `mac-smoke` job
+(public repositories only: macOS minutes count tenfold in a private one) loads
+the build in Chrome and WebKit on an Apple silicon macOS runner and logs, for a 1440x900 output
+at 2x, its frame rate and scene scale and, when the runner can play audio, the beat model's step
+time; its screenshots and per-second samples are attached to the run. To upload by hand instead:
+`AUTOVJ_BASE=/<repo>/ pnpm build && npx gh-pages -d apps/web/dist`.
+
+Pages caches every file for ten minutes. After a deploy, a browser that still holds the old page
+reloads itself once (an inline script in `index.html` and `output.html`; the control page checks
+its analysis worker the same way). The Large model is not in the repository and so not on Pages:
+choosing it falls back to Zero with a note. A cold load downloads about 24 MB uncompressed (ORT
+wasm 14.2 MB, the Zero model 8.2 MB, scripts); the site is about 345 MB, under the 1 GB limit,
+and 100 GB a month of bandwidth is a soft limit (about 4000 cold loads).
 
 Then run the bridge on the machine with the WLED bar:
 
@@ -352,14 +397,15 @@ pnpm bridge --wled 192.168.1.141 \
   --allow-origin https://<user>.github.io --token <secret>
 ```
 
-Open the Pages URL, set the HUD's Bridge URL to
-`ws://localhost:8787/ws?token=<secret>`, and connect. The WLED card discovers
-the bar or takes its address. Pages is HTTPS, so the browser only reaches the
-bridge through the `ws://localhost` secure-context exception; a phone or tablet
-cannot use the computer's localhost, so serve the app from the bridge
-(`http://<bridge-host>:8787`) or put the bridge behind TLS for those devices.
-The Pages build and the bridge-served build use different bases: keep the
-default build for `pnpm bridge`, or run the bridge as a relay with
+Open the Pages URL, set the HUD's Bridge URL to `ws://127.0.0.1:8787/ws?token=<secret>`, and press
+Connect. Chrome 145+, Edge 145+ and Firefox 154+ then ask whether the page may reach devices on
+your local network: allow it. Once denied, the next press on Connect says so and where to change
+it (the icon left of the address bar, Site settings). Safari refuses the connection altogether:
+it counts a connection from an HTTPS page to localhost as mixed content. There, use Chrome or
+open the app from the bridge itself (`http://localhost:8787`, which can use the microphone). A
+phone or tablet cannot use the computer's localhost, so serve the app from the bridge
+(`http://<bridge-host>:8787`) for those devices. The Pages build and the bridge-served build use
+different bases: keep the default build for `pnpm bridge`, or run the bridge as a relay with
 `--static /nonexistent` when only the Pages app is used.
 
 ## Scene shaders
@@ -786,12 +832,22 @@ Walk clip ships as a 16-frame side-view sprite sheet of normals and depth,
 `cd tools/model && uv run python bake_stag.py Stag.glb ../../apps/web/public/models/stag-walk.png`
 (about 15 seconds); the shaders light it and step it on the beat.
 
+The **Inner Landscape** scenes are built from generated pictures. The photos and painted plates
+are FLUX.1-dev and FLUX.1-Fill-dev outputs (Black Forest Labs' non-commercial licence lets
+outputs be used for any purpose) completed with LaMa (Apache-2.0); the depth maps come from
+Apple's Depth Pro 2 and the 3D splats from Apple's SHARP. The weights of those two Apple models
+are licensed for research purposes only and say nothing about their outputs. This is a
+non-commercial project and publishes them on that basis: re-check before any commercial use of
+the app or its assets. The five Showroom clips were generated with Google's Veo through
+OpenRouter (`tools/showroom/generate_videos.mjs`).
+
 ## Checks
 
 ```sh
 pnpm typecheck
 pnpm test                    # core parity + behaviour, visuals, bridge OSC and WLED
 pnpm build && pnpm e2e       # Playwright: latency proof, output, stings, source switching
+pnpm e2e:pages               # the build as GitHub Pages serves it: /auto_vj/ base, no isolation headers
 ```
 
 `pnpm e2e` uses a fake microphone fed with `tools/fixtures/edm128_48000.wav`; the
@@ -807,3 +863,9 @@ Mesa's lavapipe ICD so software WebGL initializes despite the WSL Vulkan setup:
 ```sh
 AUTOVJ_CHROMIUM=$HOME/.nix-profile/bin/chromium pnpm e2e
 ```
+
+`pnpm e2e:pages` needs the same `AUTOVJ_CHROMIUM`. It builds its own copy of the app, so
+`apps/web/dist` stays at base `/` for `pnpm bridge`.
+
+One spec at a time: `pnpm e2e e2e/output.spec.ts`, with no `--` in between (pnpm passes that on,
+and Playwright then runs every spec).

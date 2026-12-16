@@ -3,6 +3,60 @@
 State after the review and rework of December 2026. Everything here is either not
 fixed, not implemented, or implemented but never verified outside the test rig.
 
+## GitHub Pages and macOS (December 2026)
+
+- No Mac was used for this pass, and nothing has been pushed yet: `AljGe/auto_vj` is public and
+  empty, so the `Pages` workflow (`.github/workflows/pages.yml`) has never run on GitHub
+  (`mac-smoke` is skipped while a repository is private, see the `if` in the workflow).
+  Everything Safari and macOS specific comes from browser sources: WebKit's mixed-content check
+  (`MixedContentChecker::shouldBlockRequest`, bug 171934 open through 2026-08), Safari 16.4 release
+  notes (WASM SIMD, fullscreen), Chrome 141 on macOS 14.2+ for system audio, MDN compatibility
+  data 8.1.13, and the WebKit storage policy (seven-day deletion). The `mac-smoke` job checks only
+  what `e2e/mac-smoke.spec.ts` asserts, on Playwright's WebKit build, not on shipping Safari.
+- `mac-smoke` reports one Apple silicon runner (a virtual machine), not a MacBook panel or a
+  projector: frame rate and scene scale of the demo for a 1440x900 output at 2x, and the beat
+  model's step time only when the runner can play the audio file (otherwise the log says why). The
+  per-second series in `perf-<browser>.json` still covers shader compiles; nothing is asserted
+  beyond the GPU tier, so read the numbers, not the green tick. The sampling itself was run on this
+  machine's software-rendered Chromium only.
+- Published on the owner's decision (December 2026) for a non-commercial project: the eleven
+  Inner Landscape splats were baked with Apple SHARP and the depth maps made with Depth Pro 2,
+  whose weights carry the Apple Machine Learning Research Model License (research purposes
+  only; it excludes product development and says nothing about outputs). The licence section of
+  the README states this. Re-check before any commercial use of the app or its assets; no lawyer
+  was consulted.
+- Not measured on Apple GPUs: scene frame costs, the Retina composite at full size, ProMotion
+  refresh detection, Safari's WebGL2 path. `Apple GPU` (Safari) now classifies as dedicated, like
+  `Apple M1` in Chrome.
+- Safari and `createImageBitmap`: the depth and plate images pass `imageOrientation: 'flipY'` and
+  `premultiplyAlpha: 'none'`; whether Safari honours both was not checked (the `<img>` fallback
+  only runs when the call throws).
+- The showroom clips' codec was not checked here. If a clip does not play in Safari, the scene
+  shows its still image.
+- The local-network prompt (Chrome 145+, Edge 145+, Firefox 154+) and its denial were not seen in
+  a real browser. `navigator.permissions.query({ name: 'loopback-network' })` answered `prompt` in
+  headless Chromium 158 on a loopback page and `denied` under Playwright's `permissions` option,
+  which held every Stage Mode test back until the HUD exempted pages served from loopback; the HUD
+  ignores the result where the name is unknown. A denial shows its message on the next press on
+  Connect, not on the one that was refused. Whether the older `local-network-access` name crashes
+  the renderer was taken from a bug report, not reproduced.
+- GitHub Pages' MIME types for `.mjs` and `.wasm` were not probed on a deployed site (MDN lists
+  Pages as serving `.mjs` correctly). After the first deploy, check
+  `curl -sI https://<user>.github.io/<repo>/ort/ort-wasm-simd-threaded.mjs`.
+- `tools/macos/launch.command` was checked with `bash -n`, `DRY_RUN=1` and shellcheck 0.11.0 on
+  Linux only; `open -na` never ran on a Mac.
+- A control window that is fully covered: Chrome runs its timers about once a second and once a
+  minute after five minutes; the beat path (worklet to worker to output) is message-driven and
+  unaffected, the Sync wizard's click pump needs the control window visible. Not observed on macOS.
+- Recovery from a deploy was exercised only by intercepting requests in Chromium
+  (`e2e/pages-host.spec.ts`): the entry script answered 404, and the worker script answered 404
+  together with the HEAD of the control code's chunk. The worker check asks for that chunk, since
+  a worker script that failed to load reports no message and its own URL is not reachable from the
+  control code (Vite would ship the raw TypeScript as an asset). The text match in
+  `isStaleBuildError` was never fed by a real browser message.
+- Settings export and import were run in Chromium only. The download of an unattached anchor and
+  the confirm dialog were not tried in Safari or Firefox.
+
 ## Stings scoped to sets (December 2026)
 
 - Stings carry `styles`; the sting cue carries the set on screen. The Extinct pack plays in
