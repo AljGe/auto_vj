@@ -5,6 +5,8 @@ import type { DirectorState, FeelMsg } from '@autovj/core';
 import { detectParams, wrapScene } from '@autovj/visuals';
 import type { SceneSpec } from '@autovj/visuals';
 import type { ControlEngine } from './engine';
+import { preflight, preflightFacts } from '../shared/preflight';
+import { isMacUserAgent, systemAudioHint } from '../shared/browser';
 import { StingsCard } from './StingsCard';
 import { DEFAULT_SETTINGS, FPS_CAPS } from './store';
 import type { AppState } from './store';
@@ -26,6 +28,9 @@ const SOURCE_LABELS: Record<string, string> = {
   demo: 'Demo',
   none: 'None',
 };
+
+const PREFLIGHT = preflight(preflightFacts());
+const SYSTEM_AUDIO_HINT = systemAudioHint(isMacUserAgent(navigator.userAgent));
 
 function feelLabel(feel: FeelMsg | undefined): string {
   if (!feel) return '--';
@@ -488,11 +493,17 @@ export function App({ engine }: { engine: ControlEngine }) {
                 Open output window
               </button>
             </div>
-            <p className="hint">
-              System audio: in the browser picker choose the tab that plays the music and tick
-              &ldquo;Also share tab audio&rdquo;, or the entire screen and tick &ldquo;Share system
-              audio&rdquo; (Windows only). A shared window carries no audio.
-            </p>
+            <p className="hint">{SYSTEM_AUDIO_HINT}</p>
+            {PREFLIGHT.problems.map((text) => (
+              <p key={text} className="error" role="alert" data-testid="browser-problem">
+                {text}
+              </p>
+            ))}
+            {PREFLIGHT.notes.map((text) => (
+              <p key={text} className="hint" data-testid="browser-notes">
+                {text}
+              </p>
+            ))}
             <p className="hint">
               Input is what Microphone captures: a line feed from the mixer or controller through
               an audio interface tracks best (set the interface to 48 kHz). Device names appear
@@ -757,6 +768,22 @@ export function App({ engine }: { engine: ControlEngine }) {
 
           <section className="card wide">
             <h2>About</h2>
+            <div className="buttons">
+              <button type="button" onClick={() => engine.exportSettings()}>
+                Export settings
+              </button>
+              <label className="button">
+                Import settings
+                <input
+                  type="file"
+                  accept=".json,application/json"
+                  onChange={(e) => {
+                    const file = e.target.files?.[0];
+                    if (file) void engine.importSettings(file);
+                  }}
+                />
+              </label>
+            </div>
             <p>
               Beat This! Live (Juhasz, Widmer, Schluter, ISMIR 2026), MIT. Some upstream training files are
               under restricted licences; the shipped weights are MIT.

@@ -12,9 +12,9 @@ export const FONT = {
   times: "'Times New Roman', Times, 'Liberation Serif', serif",
   courier: "'Courier New', Courier, 'Liberation Mono', monospace",
   brush: "'Brush Script MT', 'Brush Script Std', 'URW Chancery L', cursive",
-  lucida: "'Lucida Handwriting', 'Lucida Calligraphy', 'URW Chancery L', cursive",
-  jokerman: "Jokerman, 'Curlz MT', fantasy",
-  curlz: "'Curlz MT', Jokerman, fantasy",
+  lucida: "'Lucida Handwriting', 'Lucida Calligraphy', 'Snell Roundhand', 'Apple Chancery', 'URW Chancery L', cursive",
+  jokerman: "Jokerman, 'Curlz MT', 'Marker Felt', 'Herculanum', fantasy",
+  curlz: "'Curlz MT', Jokerman, 'Marker Felt', 'Herculanum', fantasy",
   copperplate: "Copperplate, 'Copperplate Gothic Bold', 'Copperplate Gothic Light', serif",
   serif: "Georgia, 'Iowan Old Style', 'Palatino Linotype', 'Times New Roman', serif",
 } as const;

@@ -9,7 +9,7 @@ export type GpuTier = 'dedicated' | 'integrated' | 'software' | 'unknown';
 
 const SOFTWARE_RE = /swiftshader|llvmpipe|lavapipe|basic render|software raster|mesa offscreen|microsoft basic/i;
 const DEDICATED_RE =
-  /nvidia|geforce|\brtx\b|\bgtx\b|quadro|tesla|titan|radeon(?:\(tm\))?\s+(?:rx|pro|r9|r7|fury|vii|vega\s+(?:56|64|frontier))|firepro|intel(?:\(r\))?\s+arc|alchemist|battlemage|apple\s+m[1-9]/i;
+  /nvidia|geforce|\brtx\b|\bgtx\b|quadro|tesla|titan|radeon(?:\(tm\))?\s+(?:rx|pro|r9|r7|fury|vii|vega\s+(?:56|64|frontier))|firepro|intel(?:\(r\))?\s+arc|alchemist|battlemage|apple\s+m[1-9]|apple\s+gpu/i;
 const INTEGRATED_RE =
   /intel|uhd graphics|hd graphics|iris|radeon(?:\(tm\))?\s+graphics|\b(?:610|660|680|740|760|780|880|890)m\b|mali|adreno|powervr/i;
 

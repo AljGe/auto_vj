@@ -79,7 +79,7 @@ export function withSavedParams(scene: SceneSpec, saved: Record<string, number> 
   return changed ? { ...scene, params } : scene;
 }
 
-function isRecord(value: unknown): value is Record<string, unknown> {
+export function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
@@ -198,18 +198,9 @@ export function storedStings(stings: readonly StingDef[]): StingDef[] {
   return stings.map((s) => (s.builtin ? { ...s, svg: '', text: '' } : s));
 }
 
-export function loadPersisted(): Persisted {
-  const read = (key: string): unknown => {
-    try {
-      const raw = localStorage.getItem(key);
-      return raw ? JSON.parse(raw) : null;
-    } catch {
-      return null;
-    }
-  };
-  // A corrupt v2 blob must not hide the v1 settings it replaced.
-  const parsed = read(KEY) ?? read(KEY_V1);
-  if (!isRecord(parsed)) return DEFAULT_PERSISTED;
+/** The settings in a saved blob or an exported file; null when it is not one. */
+export function parsePersisted(parsed: unknown): Persisted | null {
+  if (!isRecord(parsed)) return null;
   try {
     const str = (v: unknown): string | null => (typeof v === 'string' && v ? v : null);
     const sceneEnabled: Record<string, boolean> = {};
@@ -235,8 +226,22 @@ export function loadPersisted(): Persisted {
       syncPresets: normalizeSyncPresets(parsed.syncPresets),
     };
   } catch {
-    return DEFAULT_PERSISTED;
+    return null;
   }
+}
+
+export function loadPersisted(): Persisted {
+  const read = (key: string): unknown => {
+    try {
+      const raw = localStorage.getItem(key);
+      return raw ? JSON.parse(raw) : null;
+    } catch {
+      return null;
+    }
+  };
+  // A corrupt v2 blob must not hide the v1 settings it replaced.
+  const parsed = read(KEY) ?? read(KEY_V1);
+  return parsePersisted(parsed) ?? DEFAULT_PERSISTED;
 }
 
 /** False when the browser refused the write (storage full or unavailable). */

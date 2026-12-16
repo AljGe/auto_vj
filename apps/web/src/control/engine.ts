@@ -22,13 +22,25 @@ import { useDedicatedVisuals } from '../output/gpuProfile';
 import type { GpuTier } from '../output/gpuProfile';
 import { MidiPorts } from './midi';
 import { PerfWatch } from './perfWatch';
+import { fileGone, isStaleBuildError, reloadIfStale } from '../shared/staleBuild';
 import { HostLink } from '../remote/hostLink';
+import { LOCAL_NETWORK_BLOCKED, bridgeBlockReason, localNetworkDenied } from '../shared/bridgeAccess';
+import { browserKind } from '../shared/browser';
 import { previewBudget } from './previewBudget';
 import { ScenePreviews } from './scenePreviews';
 import { loadShowroomVideos } from './showroomVideos';
 import { SoundcheckClick } from './soundcheck';
-import { loadPersisted, loadStings, paramKey, savePersisted, storedStings, withSavedParams } from './settings';
-import type { SceneParamValues } from './settings';
+import {
+  isRecord,
+  loadPersisted,
+  loadStings,
+  paramKey,
+  parsePersisted,
+  savePersisted,
+  storedStings,
+  withSavedParams,
+} from './settings';
+import type { Persisted, SceneParamValues } from './settings';
 import { EngineStore, MODEL_FILES, modelOnGpu } from './store';
 import type { AppSettings, AppState } from './store';
 import { removeSyncPreset, upsertSyncPreset } from './syncCalibration';
@@ -88,6 +100,8 @@ export class ControlEngine {
   private hostLink: HostLink | null = null;
   private bridgeReconnectTimer: number | null = null;
   private bridgeAutoReconnect = false;
+  /** Bumped by every Connect and Disconnect, so a permission read that comes back late cannot open a socket. */
+  private bridgeSession = 0;
   /** Ephemeral crowd doodles & shoutouts merged onto the output sting layer without persisting to localStorage. */
   private crowdDoodleStings: StingDef[] = [];
   private crowdTextStings: StingDef[] = [];
@@ -198,7 +212,7 @@ export class ControlEngine {
       }
     }
     this.worker.onmessage = (event: MessageEvent<WorkerToControl>) => this.onWorkerMessage(event.data);
-    this.worker.onerror = (event) => this.store.set({ error: event.message || 'worker error' });
+    this.worker.onerror = (event) => void this.workerFailed(event.message);
     // Model and backend are chosen once per page load.
     const settings = this.store.get().settings;
     this.store.set({
@@ -871,12 +885,32 @@ export class ControlEngine {
 
   connectBridge(options: { autoReconnect?: boolean; stageMode?: boolean; onHostStatus?: (connected: boolean) => void } = {}): void {
     this.disconnectBridge();
+    const url = this.bridgeUrl;
+    const blocked = bridgeBlockReason(url, { kind: browserKind(navigator.userAgent), secure: window.location.protocol === 'https:' });
+    if (blocked) {
+      this.store.set({ bridge: { url, connected: false }, error: blocked });
+      return;
+    }
+    const session = this.bridgeSession;
+    void localNetworkDenied().then((denied) => {
+      // Disconnect or a newer Connect ran while the permission was being read.
+      if (session !== this.bridgeSession) return;
+      if (denied) {
+        this.store.set({ bridge: { url, connected: false }, error: LOCAL_NETWORK_BLOCKED });
+        return;
+      }
+      this.openBridge(options);
+    });
+  }
+
+  private openBridge(options: { autoReconnect?: boolean; stageMode?: boolean; onHostStatus?: (connected: boolean) => void }): void {
     this.bridgeAutoReconnect = options.autoReconnect === true;
     const openDataSocket = (): void => {
       try {
         const ws = new WebSocket(this.bridgeUrl);
         this.bridge = ws;
         ws.onopen = () => {
+          if (this.store.get().error === LOCAL_NETWORK_BLOCKED) this.store.set({ error: null });
           this.store.set({ bridge: { url: this.bridgeUrl, connected: true } });
           const settings = this.store.get().settings;
           this.sendBridge({
@@ -916,6 +950,7 @@ export class ControlEngine {
   }
 
   disconnectBridge(): void {
+    this.bridgeSession++;
     this.bridgeAutoReconnect = false;
     if (this.bridgeReconnectTimer !== null) {
       window.clearTimeout(this.bridgeReconnectTimer);
@@ -1305,11 +1340,22 @@ export class ControlEngine {
         break;
       }
       case 'error':
-        this.store.set({ error: msg.message });
+        void this.workerFailed(msg.message);
         break;
       default:
         break;
     }
+  }
+
+  /**
+   * A worker failure caused by a replaced build moves this page onto the new build once. A worker
+   * script that failed to load reports no message, so the chunk this code is in is asked for instead:
+   * its hashed name embeds the worker chunk's, so it is gone whenever that one is.
+   */
+  private async workerFailed(message: string): Promise<void> {
+    const gone = isStaleBuildError(message) || (await fileGone(import.meta.url));
+    if (gone && reloadIfStale()) return;
+    this.store.set({ error: message || 'worker error' });
   }
 
   private cueForBridge(msg: CueMsg): Record<string, unknown> {
@@ -1631,8 +1677,17 @@ export class ControlEngine {
     if (this.persistTimer === null) return;
     window.clearTimeout(this.persistTimer);
     this.persistTimer = null;
+    const saved = savePersisted(this.persisted());
+    if (!saved) {
+      this.store.set({
+        error: 'Settings could not be saved (browser storage is full or disabled). They apply until this page is closed.',
+      });
+    }
+  }
+
+  private persisted(): Persisted {
     const state = this.store.get();
-    const saved = savePersisted({
+    return {
       v: 2,
       settings: state.settings,
       monitorAudio: state.monitorAudio,
@@ -1646,11 +1701,45 @@ export class ControlEngine {
       sceneParams: this.sceneParams,
       stings: storedStings(state.stings),
       syncPresets: state.syncPresets,
-    });
-    if (!saved) {
+    };
+  }
+
+  /** Everything this browser remembers, as a file (About card). Safari deletes saved settings after seven unused days. */
+  exportSettings(): void {
+    const url = URL.createObjectURL(new Blob([JSON.stringify(this.persisted(), null, 2)], { type: 'application/json' }));
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = 'autovj-settings.json';
+    link.click();
+    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+  }
+
+  /** Replaces this browser's settings with a file from Export settings, then reloads. */
+  async importSettings(file: File): Promise<void> {
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(await file.text());
+    } catch {
+      this.store.set({ error: 'That file is not an auto-vj settings file.' });
+      return;
+    }
+    const value = isRecord(parsed) && parsed.v === 2 ? parsePersisted(parsed) : null;
+    if (!value) {
+      this.store.set({ error: 'That file is not an auto-vj settings file.' });
+      return;
+    }
+    if (!window.confirm('Importing replaces the settings of this browser and reloads the page. Continue?')) return;
+    // A save still waiting would write the old settings over the file on the way out (pagehide).
+    if (this.persistTimer !== null) {
+      window.clearTimeout(this.persistTimer);
+      this.persistTimer = null;
+    }
+    if (!savePersisted(value)) {
       this.store.set({
         error: 'Settings could not be saved (browser storage is full or disabled). They apply until this page is closed.',
       });
+      return;
     }
+    window.location.reload();
   }
 }

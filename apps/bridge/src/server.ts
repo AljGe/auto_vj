@@ -27,6 +27,7 @@ const MIME: Record<string, string> = {
   '.json': 'application/json; charset=utf-8',
   '.f32': 'application/octet-stream',
   '.onnx': 'application/octet-stream',
+  '.mp4': 'video/mp4',
   '.map': 'application/json; charset=utf-8',
   '.svg': 'image/svg+xml',
   '.png': 'image/png',

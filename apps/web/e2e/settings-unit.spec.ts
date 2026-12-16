@@ -1,6 +1,6 @@
 /** Settings persistence, run in Node by the Playwright runner: the v1 fallback behind a corrupt v2 blob. */
 import { expect, test } from '@playwright/test';
-import { loadPersisted } from '../src/control/settings';
+import { loadPersisted, parsePersisted } from '../src/control/settings';
 
 const KEY = 'autovj.settings.v2';
 const KEY_V1 = 'autovj.settings.v1';
@@ -46,4 +46,14 @@ test('previews default on, keep a saved off, and drop a value of the wrong type'
   expect(loadPersisted().settings.previews).toBe(false);
   withStorage({ [KEY]: JSON.stringify({ v: 2, settings: { previews: 'no' } }) });
   expect(loadPersisted().settings.previews).toBe(true);
+});
+
+test('an exported file parses like the saved blob, and only a settings file does', () => {
+  const file = parsePersisted({ v: 2, settings: { intensity: 0.3 }, bridgeUrl: 'ws://10.0.0.5:8787/ws' });
+  expect(file?.settings.intensity).toBe(0.3);
+  expect(file?.bridgeUrl).toBe('ws://10.0.0.5:8787/ws');
+  // A v1 blob still parses, with defaults for the fields it lacks.
+  expect(parsePersisted({ settings: { intensity: 0.25 } })!.settings.intensity).toBe(0.25);
+  expect(parsePersisted('nope')).toBeNull();
+  expect(parsePersisted(null)).toBeNull();
 });

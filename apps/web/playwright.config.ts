@@ -32,6 +32,7 @@ const browserEnv = icd
 
 export default defineConfig({
   testDir: './e2e',
+  testIgnore: ['**/pages-host.spec.ts', '**/mac-smoke.spec.ts'],
   timeout: 120_000,
   expect: { timeout: 10_000 },
   workers: 1,

@@ -239,6 +239,7 @@ describe('static files', () => {
     await mkdir(path.join(root, 'dist-secret'));
     await writeFile(path.join(root, 'dist', 'index.html'), '<p>app</p>');
     await writeFile(path.join(root, 'dist', 'photo.jpg'), Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10]));
+    await writeFile(path.join(root, 'dist', 'clip.mp4'), Buffer.from([0, 0, 0, 0x18, 0x66, 0x74, 0x79, 0x70]));
     await mkdir(path.join(root, 'dist', 'assets'));
     await writeFile(path.join(root, 'dist', 'assets', 'app-abc123.js'), 'console.log(1);');
     await writeFile(path.join(root, 'dist', 'notes.txt'), 'plain');
@@ -337,6 +338,12 @@ describe('static files', () => {
     expect(res.headers['content-type']).toBe('image/jpeg');
     expect(res.headers['content-length']).toBe('6');
     expect([...res.body]).toEqual([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10]);
+  });
+
+  it('answers a clip with its video type', async () => {
+    const res = await request(bridge.port, '/clip.mp4');
+    expect(res.status).toBe(200);
+    expect(res.headers['content-type']).toBe('video/mp4');
   });
 
   it('answers a byte range with 206 and the requested slice', async () => {

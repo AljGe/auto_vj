@@ -49,6 +49,10 @@ const crossOriginHeaders = {
   'Cross-Origin-Resource-Policy': 'same-origin',
 };
 
+// GitHub Pages sends no isolation headers: AUTOVJ_PAGES=1 previews the build the same way (e2e/pages-server.mjs).
+// An empty object: Vite falls back to the server headers for an undefined one.
+const previewHeaders = process.env.AUTOVJ_PAGES ? {} : crossOriginHeaders;
+
 export default defineConfig({
   // GitHub Pages serves a project under /<repo>/; set AUTOVJ_BASE to match.
   base: process.env.AUTOVJ_BASE ?? '/',
@@ -61,5 +65,5 @@ export default defineConfig({
     },
   },
   server: { port: 5173, headers: crossOriginHeaders },
-  preview: { port: 4173, headers: crossOriginHeaders },
+  preview: { port: 4173, headers: previewHeaders },
 });

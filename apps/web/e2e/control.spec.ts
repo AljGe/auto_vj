@@ -1,3 +1,4 @@
+import { readFile } from 'node:fs/promises';
 import { expect, test } from '@playwright/test';
 
 declare global {
@@ -220,4 +221,26 @@ test('the transport exposes blackout state', async ({ page }) => {
   await expect(blackout).toHaveAttribute('aria-pressed', 'false');
   await blackout.click();
   await expect(blackout).toHaveAttribute('aria-pressed', 'true');
+});
+
+test('settings export and import round-trip through a file', async ({ page }, testInfo) => {
+  await page.goto('/');
+  const downloading = page.waitForEvent('download');
+  await page.getByRole('button', { name: 'Export settings' }).click();
+  const download = await downloading;
+  expect(download.suggestedFilename()).toBe('autovj-settings.json');
+  const file = testInfo.outputPath('autovj-settings.json');
+  await download.saveAs(file);
+  expect(JSON.parse(await readFile(file, 'utf8')).bridgeUrl).toBe('ws://127.0.0.1:8787/ws');
+
+  // A different bridge URL is saved, then the file puts the exported one back.
+  const url = page.getByLabel('URL', { exact: true });
+  await url.fill('ws://10.0.0.9:8787/ws');
+  await expect
+    .poll(() => page.evaluate(() => localStorage.getItem('autovj.settings.v2') ?? ''), { timeout: 5000 })
+    .toContain('ws://10.0.0.9:8787/ws');
+  page.on('dialog', (dialog) => void dialog.accept());
+  await page.locator('input[type="file"][accept*="json"]').setInputFiles(file);
+  await page.waitForLoadState('load');
+  await expect(url).toHaveValue('ws://127.0.0.1:8787/ws', { timeout: 10_000 });
 });

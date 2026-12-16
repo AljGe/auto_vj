@@ -13,7 +13,9 @@ export class MidiPorts {
   }
 
   async requestAccess(): Promise<void> {
-    if (!navigator.requestMIDIAccess) throw new Error('Web MIDI is not available in this browser');
+    if (!navigator.requestMIDIAccess) {
+      throw new Error('Web MIDI is not available in this browser. Safari has no Web MIDI; use Chrome or Edge.');
+    }
     this.access = await navigator.requestMIDIAccess({ sysex: false });
     this.access.onstatechange = () => this.emitDevices();
     this.emitDevices();

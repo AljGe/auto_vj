@@ -1,6 +1,7 @@
 import { StreamResampler } from '@autovj/core';
 import processorSource from './capture-processor.js?raw';
 import { micConstraints, trackInputLatency } from './inputs';
+import { browserKind, isMacUserAgent, noAudioTrackMessage } from '../shared/browser';
 
 export class UnsupportedBrowserError extends Error {}
 
@@ -156,10 +157,16 @@ export class AudioCapture {
   }
 
   async useSystemAudio(): Promise<void> {
-    if (/\bFirefox\//.test(navigator.userAgent)) {
+    const kind = browserKind(navigator.userAgent);
+    if (kind === 'firefox') {
       throw new Error(
         'Firefox cannot capture audio from a screen or tab share (its picker has no audio option). ' +
           'Use Chrome or Edge for system audio, or feed a loopback device into Microphone.',
+      );
+    }
+    if (kind === 'safari') {
+      throw new Error(
+        'Safari cannot capture audio from a screen or tab share. Feed the music into an audio interface and pick it under Input, or use Chrome 141 or later on macOS 14.2 or later.',
       );
     }
     const session = this.begin();
@@ -181,11 +188,7 @@ export class AudioCapture {
     }
     if (stream.getAudioTracks().length === 0) {
       stream.getTracks().forEach((t) => t.stop());
-      throw new Error(
-        'the shared surface carried no audio track: in the Chrome/Edge picker choose the tab ' +
-          "playing the music and tick 'Also share tab audio', or the entire screen and tick " +
-          "'Share system audio' (Windows only). Sharing a window never carries audio in Chrome.",
-      );
+      throw new Error(noAudioTrackMessage(isMacUserAgent(navigator.userAgent)));
     }
     await this.attachStream(stream, session);
   }

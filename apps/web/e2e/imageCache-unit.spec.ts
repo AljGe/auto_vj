@@ -42,6 +42,7 @@ test('GPU tier classification separates dedicated, integrated, and software rend
   expect(classifyGpuRenderer('ANGLE (NVIDIA, NVIDIA GeForce RTX 3080 Laptop GPU Direct3D11, D3D11)')).toBe('dedicated');
   expect(classifyGpuRenderer('ANGLE (AMD, AMD Radeon RX 7800 XT Direct3D11, D3D11)')).toBe('dedicated');
   expect(classifyGpuRenderer('Apple M3 Max')).toBe('dedicated');
+  expect(classifyGpuRenderer('Apple GPU')).toBe('dedicated');
   expect(classifyGpuRenderer('ANGLE (Microsoft Corporation, D3D12 (Intel(R) UHD Graphics), OpenGL ES 3.0)')).toBe('integrated');
   expect(classifyGpuRenderer('ANGLE (AMD, AMD Radeon(TM) Graphics Direct3D11, D3D11)')).toBe('integrated');
   expect(classifyGpuRenderer('ANGLE (Google, Vulkan 1.3.0 (SwiftShader Device), SwiftShader driver)')).toBe('software');

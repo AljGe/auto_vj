@@ -15,6 +15,7 @@
     "typecheck": "pnpm -r typecheck",
     "test": "vitest run",
     "e2e": "pnpm --filter @autovj/web e2e",
+    "e2e:pages": "pnpm --filter @autovj/web e2e:pages",
     "fixtures": "uv run --project tools/model tools/model/make_fixtures.py",
     "model:export": "uv run --project tools/model tools/model/export_model.py"
   },

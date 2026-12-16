@@ -1,6 +1,29 @@
 <!doctype html>
 <html lang="en">
   <head>
+    <script>
+      // A deploy replaces the hashed scripts; a cached copy of this page would stay blank.
+      (function () {
+        var KEY = 'autovj.stale-reload';
+        var last = 0;
+        try {
+          last = Number(sessionStorage.getItem(KEY) || 0);
+        } catch (e) {}
+        document.addEventListener(
+          'error',
+          function (event) {
+            if (!(event.target instanceof HTMLScriptElement) || Date.now() - last < 15000) return;
+            try {
+              sessionStorage.setItem(KEY, String(Date.now()));
+            } catch (e) {
+              return;
+            }
+            location.reload();
+          },
+          true,
+        );
+      })();
+    </script>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>auto-vj</title>
