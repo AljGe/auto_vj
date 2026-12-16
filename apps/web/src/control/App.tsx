@@ -21,6 +21,9 @@ import { Group, Row, Slider, Toggle } from './widgets';
 
 const KEY_NAMES = ['C', 'C#', 'D', 'D#', 'E', 'F', 'F#', 'G', 'G#', 'A', 'A#', 'B'];
 
+/** A hosted copy offers its users its source (GNU AGPL, section 13); a modified version points this at its own. */
+const SOURCE_URL = 'https://github.com/AljGe/auto_vj';
+
 const SOURCE_LABELS: Record<string, string> = {
   mic: 'Microphone',
   system: 'System audio',
@@ -787,6 +790,12 @@ export function App({ engine }: { engine: ControlEngine }) {
             <p>
               Beat This! Live (Juhasz, Widmer, Schluter, ISMIR 2026), MIT. Some upstream training files are
               under restricted licences; the shipped weights are MIT.
+            </p>
+            <p className="hint">
+              auto-vj is free software under the GNU Affero General Public License, version 3 or later.{' '}
+              <a href={SOURCE_URL} target="_blank" rel="noopener noreferrer">
+                Source code
+              </a>
             </p>
             <p className="hint">
               Hotkeys: N next scene, Y next style, B blackout, X stop source, S fire the selected sting,

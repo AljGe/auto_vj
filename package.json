@@ -1,6 +1,7 @@
 {
   "name": "auto-vj",
   "private": true,
+  "license": "AGPL-3.0-or-later",
   "packageManager": "pnpm@11.27.0",
   "engines": {
     "node": ">=24"

@@ -448,6 +448,10 @@ label.button:focus-within {
   white-space: pre-wrap;
 }
 
+.card a {
+  color: var(--accent);
+}
+
 .error {
   border: 1px solid var(--danger);
   color: var(--danger);

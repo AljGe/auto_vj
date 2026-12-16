@@ -812,6 +812,10 @@ Flash safety caps strobe rates at 3 Hz (off allows up to 8 Hz).
 
 ## Model and licence
 
+auto-vj is free software under the **GNU Affero General Public License, version 3 or later**
+(`LICENSE`). The About card of a hosted copy links to its source, as that licence asks; a
+modified version points that link (`SOURCE_URL` in `apps/web/src/control/App.tsx`) at its own.
+
 Beat tracking and downbeat detection use **Beat This! Live** (Juhasz, Widmer, Schluter,
 ISMIR 2026), MIT code and weights. The ONNX graphs are cached streaming steps exported
 from `beat_this_live_zero.ckpt` (and, with `--variant`, `beat_this_live.ckpt` and
