@@ -237,7 +237,7 @@ about once a second, so extend the display instead (System Settings > Displays >
 the Windows launcher: double-click it in Finder, or pass the URL to open (the bridge's
 `http://localhost:8787/` by default). `DRY_RUN=1` prints the command and `AUTOVJ_BROWSER` picks
 brave, edge or chromium. Apple silicon is classified as a dedicated GPU, Intel Macs as
-integrated; neither was measured on (see KNOWN_ISSUES.md).
+integrated; neither was measured on a real Mac, only on GitHub's macOS runner (see KNOWN_ISSUES.md).
 
 `pnpm e2e:mac` measures a Mac it runs on as the workflow's `mac-smoke` job does: frame rate, scene
 scale and the beat model's step time, printed and written under `apps/web/test-results`.
@@ -371,7 +371,10 @@ single-threaded, so COOP/COEP are not required.
    `master` or `main` (and from the Actions tab by hand). GitHub Pages needs a public repository,
    or GitHub Pro for a private one.
 2. Once, in the repository: Settings > Pages > Build and deployment > Source: **GitHub Actions**.
-   Before that the workflow stops at its first step.
+   Before that the workflow stops at its first step. If `deploy` is then refused ("Branch ... is
+   not allowed to deploy to github-pages"), add the branch under Settings > Environments >
+   github-pages > Deployment branches; Pages enabled over the API on an empty repository allows
+   `main` only.
 3. The site is `https://<user>.github.io/<repo>/`. A `<user>.github.io` repository or a custom
    domain builds with base `/`; the workflow reads the base from the Pages configuration.
 

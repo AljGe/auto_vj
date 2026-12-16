@@ -5,29 +5,42 @@ fixed, not implemented, or implemented but never verified outside the test rig.
 
 ## GitHub Pages and macOS (December 2026)
 
-- No Mac was used for this pass, and nothing has been pushed yet: `AljGe/auto_vj` is public and
-  empty, so the `Pages` workflow (`.github/workflows/pages.yml`) has never run on GitHub
-  (`mac-smoke` is skipped while a repository is private, see the `if` in the workflow).
-  Everything Safari and macOS specific comes from browser sources: WebKit's mixed-content check
+- No Mac was used by hand: `AljGe/auto_vj` is public at https://aljge.github.io/auto_vj/ and the
+  `Pages` workflow runs on every push (`mac-smoke` is skipped while a repository is private, see
+  the `if` in the workflow). Three runs and one re-run were needed to deploy: the first waited
+  10 s for the output's first colours on the software-rendered Linux runner (now 90 s), the
+  second counted a request the page had cancelled itself (now ignored, a crash still fails), and
+  the third was refused by the `github-pages` environment, which allowing Pages over the API on
+  the empty repository had tied to `main`; `master` is allowed there now. Everything Safari and
+  macOS specific comes from browser sources: WebKit's mixed-content check
   (`MixedContentChecker::shouldBlockRequest`, bug 171934 open through 2026-08), Safari 16.4 release
   notes (WASM SIMD, fullscreen), Chrome 141 on macOS 14.2+ for system audio, MDN compatibility
   data 8.1.13, and the WebKit storage policy (seven-day deletion). The `mac-smoke` job checks only
   what `e2e/mac-smoke.spec.ts` asserts, on Playwright's WebKit build, not on shipping Safari.
-- `mac-smoke` reports one Apple silicon runner (a virtual machine), not a MacBook panel or a
-  projector: frame rate and scene scale of the demo for a 1440x900 output at 2x, and the beat
-  model's step time only when the runner can play the audio file (otherwise the log says why). The
-  per-second series in `perf-<browser>.json` still covers shader compiles; nothing is asserted
-  beyond the GPU tier, so read the numbers, not the green tick. The sampling itself was run on this
-  machine's software-rendered Chromium only.
+- `mac-smoke` reports one macOS runner (image `macos-26-arm64`, a virtual machine with a
+  paravirtual GPU), not a MacBook panel or a projector: frame rate and scene scale of the demo
+  for the app's 1280x720 output window at 2x, and the beat model's step time only when the runner
+  can play the audio file (it could). Nothing is asserted beyond the GPU tier, so read the
+  numbers, not the green tick. Measured there (runs 49838020379 and 49843019369, 16 December 2026):
+  - WebKit, headed, renderer `Apple GPU` (dedicated tier, a 2560x1440 frame): 43-55 fps median
+    over the last ten seconds, 1-2 fps in the heaviest scenes, scene scale down to 0.4, frame
+    done p50 up to 88 ms; beat-model step p95 10.6-15.7 ms (median) of a 23.2 ms budget.
+  - Chrome, headed, renderer `ANGLE Metal Renderer: Apple Paravirtual device`, which the tier
+    table does not know (unknown tier, a 1280x720 frame): 57 fps median over the last ten
+    seconds, 1-2 fps in the heaviest scenes, scale at 0.4; beat-model step p95 28.1 ms (median)
+    while rendering was under way, 11.5 ms in the first, headless run. Backlog stayed 0 in every
+    run. The first, headless Chrome run also reported a 250 Hz frame cadence, the browser's own.
+  The per-second series are in `perf-<browser>.json`; they still cover shader compiles.
 - Published on the owner's decision (December 2026) for a non-commercial project: the eleven
   Inner Landscape splats were baked with Apple SHARP and the depth maps made with Depth Pro 2,
   whose weights carry the Apple Machine Learning Research Model License (research purposes
   only; it excludes product development and says nothing about outputs). The licence section of
   the README states this. Re-check before any commercial use of the app or its assets; no lawyer
   was consulted.
-- Not measured on Apple GPUs: scene frame costs, the Retina composite at full size, ProMotion
-  refresh detection, Safari's WebGL2 path. `Apple GPU` (Safari) now classifies as dedicated, like
-  `Apple M1` in Chrome.
+- Not measured on a real Mac: scene frame costs, the Retina composite at full size, ProMotion
+  refresh detection, Safari's WebGL2 path; the runner numbers above come from a paravirtual GPU.
+  `Apple GPU` (Safari) classifies as dedicated, like `Apple M1` in Chrome; Chrome on the runner
+  reports `Apple Paravirtual device` and gets the unknown tier.
 - Safari and `createImageBitmap`: the depth and plate images pass `imageOrientation: 'flipY'` and
   `premultiplyAlpha: 'none'`; whether Safari honours both was not checked (the `<img>` fallback
   only runs when the call throws).
@@ -40,9 +53,11 @@ fixed, not implemented, or implemented but never verified outside the test rig.
   ignores the result where the name is unknown. A denial shows its message on the next press on
   Connect, not on the one that was refused. Whether the older `local-network-access` name crashes
   the renderer was taken from a bug report, not reproduced.
-- GitHub Pages' MIME types for `.mjs` and `.wasm` were not probed on a deployed site (MDN lists
-  Pages as serving `.mjs` correctly). After the first deploy, check
-  `curl -sI https://<user>.github.io/<repo>/ort/ort-wasm-simd-threaded.mjs`.
+- Checked on the deployed site (16 December 2026): Pages answers `ort/ort-wasm-simd-threaded.mjs`
+  with `text/javascript; charset=utf-8`, `ort-wasm-simd-threaded.wasm` with `application/wasm`,
+  the model and the splats with `application/octet-stream`, and everything with
+  `Cache-Control: max-age=600`. From here a cold visit ran the demo after 3.6-5.6 s and the
+  output window's first colours came after 6-7 s.
 - `tools/macos/launch.command` was checked with `bash -n`, `DRY_RUN=1` and shellcheck 0.11.0 on
   Linux only; `open -na` never ran on a Mac.
 - A control window that is fully covered: Chrome runs its timers about once a second and once a
