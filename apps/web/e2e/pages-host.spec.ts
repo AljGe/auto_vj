@@ -8,12 +8,21 @@ const SAFARI_MAC =
 const CHROME_MAC =
   'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/141.0.0.0 Safari/537.36';
 
-function watch(p: Page, urls: string[], failed: string[]): void {
+/** Requests a page made, those the host did not answer, and what the page said. */
+function watch(p: Page, name: string, urls: string[], failed: string[], notes: string[]): void {
   p.on('request', (r) => urls.push(r.url()));
-  p.on('requestfailed', (r) => failed.push(`failed ${r.url()}`));
+  p.on('requestfailed', (r) => {
+    const reason = r.failure()?.errorText ?? 'unknown';
+    // A page cancels a download it no longer wants (a cut away from a 3D scene stops its splat): the host did not fail that one.
+    if (reason !== 'net::ERR_ABORTED') failed.push(`failed ${reason} ${r.url()}`);
+  });
   p.on('response', (r) => {
     if (r.status() >= 400) failed.push(`${r.status()} ${r.url()}`);
   });
+  p.on('console', (m) => {
+    if (m.type() === 'error') notes.push(`${name}: ${m.text().slice(0, 160)}`);
+  });
+  p.on('crash', () => failed.push(`${name} page crashed`));
 }
 
 function countNavigations(page: Page): () => number {
@@ -29,8 +38,11 @@ test('the build runs from a project path without isolation headers', async ({ pa
   test.setTimeout(240_000);
   const urls: string[] = [];
   const failed: string[] = [];
-  watch(page, urls, failed);
-  context.on('page', (p) => watch(p, urls, failed));
+  const notes: string[] = [];
+  const navigations = countNavigations(page);
+  watch(page, 'control', urls, failed, notes);
+  let popups = 0;
+  context.on('page', (p) => watch(p, `popup ${++popups}`, urls, failed, notes));
   const response = await page.goto(`${BASE}/?demo=1`);
   expect(response?.headers()['cross-origin-opener-policy']).toBeUndefined();
   await expect
@@ -55,14 +67,19 @@ test('the build runs from a project path without isolation headers', async ({ pa
       const s = window.autovj!.store.get();
       return { output: s.output, error: s.error, scene: s.liveScene };
     });
-    console.log(`no colours from the output: ${JSON.stringify(state)}; failed requests: ${failed.slice(0, 10).join(' | ')}`);
+    console.log(
+      `no colours from the output: ${JSON.stringify(state)}; failed requests: ${failed.slice(0, 10).join(' | ')}; ` +
+        `pages said: ${notes.slice(0, 10).join(' | ')}`,
+    );
     throw error;
   }
 
-  expect(failed).toEqual([]);
-  expect(urls.filter((u) => !u.startsWith(`${ORIGIN}${BASE}/`) && !u.startsWith('blob:'))).toEqual([]);
-  expect(urls).toContain(`${ORIGIN}${BASE}/ort/ort-wasm-simd-threaded.mjs`);
-  expect(urls).toContain(`${ORIGIN}${BASE}/models/beat_this_live_zero.onnx`);
+  // What the pages said goes into the message, so that a red run on a runner explains itself.
+  const heard = `pages said: ${notes.slice(0, 12).join(' | ') || 'nothing'}; the control page loaded ${navigations()} time(s)`;
+  expect(failed, heard).toEqual([]);
+  expect(urls.filter((u) => !u.startsWith(`${ORIGIN}${BASE}/`) && !u.startsWith('blob:')), heard).toEqual([]);
+  expect(urls, heard).toContain(`${ORIGIN}${BASE}/ort/ort-wasm-simd-threaded.mjs`);
+  expect(urls, heard).toContain(`${ORIGIN}${BASE}/models/beat_this_live_zero.onnx`);
 });
 
 test('a page whose script a deploy replaced reloads onto the new build', async ({ page }) => {
