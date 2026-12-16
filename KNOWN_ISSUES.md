@@ -58,6 +58,9 @@ fixed, not implemented, or implemented but never verified outside the test rig.
   the model and the splats with `application/octet-stream`, and everything with
   `Cache-Control: max-age=600`. From here a cold visit ran the demo after 3.6-5.6 s and the
   output window's first colours came after 6-7 s.
+- On GitHub's ubuntu runner (Chromium on SwiftShader) the output window went silent for over 80 s
+  on `bloom-vortex` at the software tier, so `pages-host` now holds `horizon` with the control
+  previews off. What the 3D Bloom scenes cost on a software renderer is still unmeasured.
 - `tools/macos/launch.command` was checked with `bash -n`, `DRY_RUN=1` and shellcheck 0.11.0 on
   Linux only; `open -na` never ran on a Mac.
 - A control window that is fully covered: Chrome runs its timers about once a second and once a

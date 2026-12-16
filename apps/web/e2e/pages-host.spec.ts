@@ -50,6 +50,13 @@ test('the build runs from a project path without isolation headers', async ({ pa
     .toBe('demo');
   expect(await page.evaluate(() => crossOriginIsolated)).toBe(false);
 
+  // The director's first pick can be a scene that a software renderer needs minutes for (bloom-vortex on the
+  // GitHub runner), and the control page's previews draw on the same GPU: hold a steady one with the previews off.
+  await page.getByLabel('Previews').uncheck();
+  await page.getByRole('button', { name: /Auto director/ }).click();
+  await page.locator('.tile[data-scene="horizon"] .thumb').click();
+  await expect(page.locator('.tile.live')).toHaveAttribute('data-scene', 'horizon');
+
   const popup = context.waitForEvent('page');
   await page.getByRole('button', { name: 'Open output window' }).first().click();
   const output = await popup;
