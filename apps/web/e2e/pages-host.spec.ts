@@ -25,6 +25,8 @@ function countNavigations(page: Page): () => number {
 }
 
 test('the build runs from a project path without isolation headers', async ({ page, context }) => {
+  // A slow, software-rendered runner needs minutes for the demo's first frames.
+  test.setTimeout(240_000);
   const urls: string[] = [];
   const failed: string[] = [];
   watch(page, urls, failed);
@@ -43,9 +45,19 @@ test('the build runs from a project path without isolation headers', async ({ pa
   await expect
     .poll(() => page.evaluate(() => document.body.dataset.output), { timeout: 20_000 })
     .toBe('connected');
-  await expect
-    .poll(() => output.evaluate(() => document.body.dataset.colors ?? ''), { timeout: 10_000 })
-    .not.toBe('');
+  try {
+    await expect
+      .poll(() => output.evaluate(() => document.body.dataset.colors ?? ''), { timeout: 90_000 })
+      .not.toBe('');
+  } catch (error) {
+    // Say what the output and the network reported, so that a slow or blank output can be told apart.
+    const state = await page.evaluate(() => {
+      const s = window.autovj!.store.get();
+      return { output: s.output, error: s.error, scene: s.liveScene };
+    });
+    console.log(`no colours from the output: ${JSON.stringify(state)}; failed requests: ${failed.slice(0, 10).join(' | ')}`);
+    throw error;
+  }
 
   expect(failed).toEqual([]);
   expect(urls.filter((u) => !u.startsWith(`${ORIGIN}${BASE}/`) && !u.startsWith('blob:'))).toEqual([]);

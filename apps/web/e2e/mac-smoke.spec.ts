@@ -88,9 +88,18 @@ test('the demo show runs and the output window renders', async ({ page, context 
     samples.push(await page.evaluate(readSample));
     await page.waitForTimeout(1000);
   }
-  const canvas = await output.evaluate(() => {
+  const facts = await output.evaluate(() => {
     const show = document.querySelector<HTMLCanvasElement>('#show')!;
-    return { width: show.width, height: show.height, dpr: devicePixelRatio };
+    const gl = document.createElement('canvas').getContext('webgl2');
+    const info = gl?.getExtension('WEBGL_debug_renderer_info');
+    return {
+      width: show.width,
+      height: show.height,
+      dpr: devicePixelRatio,
+      renderer: info ? String(gl!.getParameter(info.UNMASKED_RENDERER_WEBGL)) : '',
+      // A headless browser paces frames itself; its rate is not a display's.
+      headless: /Headless/.test(navigator.userAgent),
+    };
   });
   const outputState = await page.evaluate(() => {
     const o = window.autovj!.store.get().output;
@@ -103,7 +112,8 @@ test('the demo show runs and the output window renders', async ({ page, context 
   const scale = spread(samples.map((s) => s.scale ?? Number.NaN));
   const done = spread(steady.map((s) => s.doneMs ?? Number.NaN));
   const render =
-    `${testInfo.project.name}: gpu tier ${tier}; canvas ${canvas.width}x${canvas.height} at dpr ${canvas.dpr}; ` +
+    `${testInfo.project.name}: gpu tier ${tier} ("${facts.renderer}"${facts.headless ? ', headless' : ''}); ` +
+    `canvas ${facts.width}x${facts.height} at dpr ${facts.dpr}; ` +
     `${outputState.refreshHz ?? '?'} Hz${outputState.gpuTimed ? ', GPU timed' : ''}; demo, sampled ${SETTLE_MS / 1000} s ` +
     `after the first frame: fps min ${fps.min} over ${SAMPLE_SECONDS} s, last ${STEADY_SECONDS} s min ${steadyFps.min} ` +
     `median ${steadyFps.median}; scene scale ${scale.min}-${scale.max}; ` +
@@ -113,7 +123,7 @@ test('the demo show runs and the output window renders', async ({ page, context 
   await output.screenshot({ path: testInfo.outputPath(`output-${testInfo.project.name}.png`) });
   await writeFile(
     testInfo.outputPath(`perf-${testInfo.project.name}.json`),
-    JSON.stringify({ render, canvas, samples }, null, 1),
+    JSON.stringify({ render, facts, samples }, null, 1),
   );
 
   const model = await measureModel(page);

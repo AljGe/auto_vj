@@ -377,11 +377,11 @@ single-threaded, so COOP/COEP are not required.
 
 Before `deploy` runs, the `pages-e2e` job serves a build under `/auto_vj/` with no isolation
 headers and loads it in Chromium (`pnpm e2e:pages` does the same here). The `mac-smoke` job
-(public repositories only: macOS minutes count tenfold in a private one) loads
-the build in Chrome and WebKit on an Apple silicon macOS runner and logs, for a 1440x900 output
-at 2x, its frame rate and scene scale and, when the runner can play audio, the beat model's step
-time; its screenshots and per-second samples are attached to the run. To upload by hand instead:
-`AUTOVJ_BASE=/<repo>/ pnpm build && npx gh-pages -d apps/web/dist`.
+(public repositories only: macOS minutes count tenfold in a private one) loads the build headed,
+in Chrome and WebKit on an Apple silicon macOS runner, and logs for the app's 1280x720 output
+window at 2x its frame rate and scene scale and, when the runner can play audio, the beat model's
+step time; its screenshots and per-second samples are attached to the run. To upload by hand
+instead: `AUTOVJ_BASE=/<repo>/ pnpm build && npx gh-pages -d apps/web/dist`.
 
 Pages caches every file for ten minutes. After a deploy, a browser that still holds the old page
 reloads itself once (an inline script in `index.html` and `output.html`; the control page checks
