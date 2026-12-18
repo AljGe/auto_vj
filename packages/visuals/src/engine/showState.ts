@@ -115,6 +115,8 @@ export interface VisualSettings {
   renderScale: number;
   calibrationFlash: boolean;
   visualOffsetMs: number;
+  /** Cap strobe and glitch flash rates strictly below 3 Hz (default true). */
+  flashSafety?: boolean;
 }
 
 export interface VisualRestore {
@@ -162,6 +164,53 @@ export interface StingEvent {
   world?: World;
   /** Style set on screen at the event; absent when the director uses the whole catalog. */
   style?: string;
+}
+
+export interface LiveFxInput {
+  /** -1..1 horizontal camera steer / pan. */
+  panX: number;
+  /** -1..1 vertical camera steer / pan. */
+  panY: number;
+  /** 0..1 extra zoom dive. */
+  zoom: number;
+  /** -1..1 global hue rotation (-PI..PI radians). */
+  hueShift: number;
+  /** 0..1 kaleidoscope mandala blend. */
+  kaleido: number;
+  /** Kaleidoscope symmetry count (4, 6 or 8). */
+  kaleidoSides: number;
+  /** 0..1 extra chromatic aberration split. */
+  chroma: number;
+  /** 0..1 beat-locked horizontal glitch slice tear. */
+  glitch: number;
+  /** 0..1 extra bloom and saturation surge. */
+  bloomBoost: number;
+  /** 0..1 subtle backdrop dimming & vignette while a mini-game overlay is active. */
+  gameDim: number;
+}
+
+export interface LiveFxState extends LiveFxInput {
+  /** True while any continuous FX channel or burst is non-zero. */
+  active: boolean;
+  /** Decaying 0..1 impulse from button hits or mini-game combos. */
+  burst: number;
+}
+
+export function neutralLiveFx(): LiveFxState {
+  return {
+    panX: 0,
+    panY: 0,
+    zoom: 0,
+    hueShift: 0,
+    kaleido: 0,
+    kaleidoSides: 6,
+    chroma: 0,
+    glitch: 0,
+    bloomBoost: 0,
+    gameDim: 0,
+    active: false,
+    burst: 0,
+  };
 }
 
 export interface FrameState {
@@ -237,6 +286,14 @@ export interface FrameState {
    * Rises with the anticipation, falls over about half a second.
    */
   whiteout: number;
+  /** Active style set id from the director ('' when unset / All). */
+  style: string;
+  /** Active Duality side ('light' | 'dark'), or undefined outside Duality mode. */
+  world?: World;
+  /** Whether flash safety (< 3 Hz) is active for strobe and glitch effects. */
+  flashSafety: boolean;
+  /** Transient guest/controller visual FX layered onto the composite and 3D camera. */
+  liveFx: LiveFxState;
 }
 
 /** `dropIn` when no drop is forecast. */
@@ -264,6 +321,12 @@ const COUNT_SLEW = 0.08;
 /** Whiteout rise and fall time constants (s): it never snaps from white to dark. */
 const WHITEOUT_RISE = 0.15;
 const WHITEOUT_FALL = 0.35;
+/** Live FX attack/release smoothing and heartbeat timeout (s). */
+const LIVE_FX_ATTACK = 0.045;
+const LIVE_FX_RELEASE = 0.18;
+const LIVE_FX_BURST_DECAY = 0.16;
+const LIVE_FX_TIMEOUT = 1.0;
+const LIVE_FX_EPS = 1e-3;
 /** A hard cut that carries an effect plays it over this many beats. */
 const HARD_FX_BEATS = 1;
 const NEVER = 1e4;
@@ -393,6 +456,20 @@ export class ShowState {
   private readonly stingListeners = new Set<(event: StingEvent) => void>();
   private lastFrameAt: number | null = null;
   private frameCount = 0;
+  private readonly liveFxTarget: LiveFxInput = {
+    panX: 0,
+    panY: 0,
+    zoom: 0,
+    hueShift: 0,
+    kaleido: 0,
+    kaleidoSides: 6,
+    chroma: 0,
+    glitch: 0,
+    bloomBoost: 0,
+    gameDim: 0,
+  };
+  private readonly liveFx: LiveFxState = neutralLiveFx();
+  private liveFxUpdatedAt = Number.NEGATIVE_INFINITY;
   private readonly out: FrameState;
 
   constructor(private readonly getNow: () => number) {
@@ -443,6 +520,10 @@ export class ShowState {
       dropConf: 0,
       anticipation: 0,
       whiteout: 0,
+      style: '',
+      world: undefined,
+      flashSafety: true,
+      liveFx: this.liveFx,
     };
   }
 
@@ -578,6 +659,7 @@ export class ShowState {
     this.fullFlash.at = Number.NEGATIVE_INFINITY;
     this.borderFlash.amp = 0;
     this.borderFlash.at = Number.NEGATIVE_INFINITY;
+    this.clearLiveFx(true);
     if (typeof visual.sinceDrop === 'number' && Number.isFinite(visual.sinceDrop) && visual.sinceDrop >= 0) {
       this.sinceDrop = Math.min(NEVER, visual.sinceDrop);
     }
@@ -601,6 +683,62 @@ export class ShowState {
     if (target < 0 || target >= 8 || !Number.isFinite(value)) return;
     if (this.slotA.id === id) this.slotA.params[target] = value;
     if (this.slotB?.id === id) this.slotB.params[target] = value;
+  }
+
+  /** Set transient guest/controller FX targets; they ease smoothly back to zero on release or timeout. */
+  setLiveFx(input: Partial<LiveFxInput>): void {
+    const clampSigned = (v: number | undefined, fallback: number) =>
+      typeof v === 'number' && Number.isFinite(v) ? Math.max(-1, Math.min(1, v)) : fallback;
+    const clampUnit = (v: number | undefined, fallback: number) =>
+      typeof v === 'number' && Number.isFinite(v) ? Math.max(0, Math.min(1, v)) : fallback;
+    const t = this.liveFxTarget;
+    t.panX = clampSigned(input.panX, t.panX);
+    t.panY = clampSigned(input.panY, t.panY);
+    t.zoom = clampUnit(input.zoom, t.zoom);
+    t.hueShift = clampSigned(input.hueShift, t.hueShift);
+    t.kaleido = clampUnit(input.kaleido, t.kaleido);
+    if (input.kaleidoSides === 4 || input.kaleidoSides === 6 || input.kaleidoSides === 8) {
+      t.kaleidoSides = input.kaleidoSides;
+    }
+    t.chroma = clampUnit(input.chroma, t.chroma);
+    t.glitch = clampUnit(input.glitch, t.glitch);
+    t.bloomBoost = clampUnit(input.bloomBoost, t.bloomBoost);
+    t.gameDim = clampUnit(input.gameDim, t.gameDim);
+    this.liveFxUpdatedAt = this.getNow();
+  }
+
+  /** Trigger a short decaying impact burst (from controller buttons or game events). */
+  triggerLiveBurst(amp = 0.7): void {
+    if (!Number.isFinite(amp) || amp <= 0) return;
+    this.liveFx.burst = Math.min(1, Math.max(this.liveFx.burst, Math.min(1, amp)));
+  }
+
+  /** Immediately release all continuous guest FX targets back toward neutral. */
+  clearLiveFx(immediate = false): void {
+    const t = this.liveFxTarget;
+    t.panX = 0;
+    t.panY = 0;
+    t.zoom = 0;
+    t.hueShift = 0;
+    t.kaleido = 0;
+    t.chroma = 0;
+    t.glitch = 0;
+    t.bloomBoost = 0;
+    t.gameDim = 0;
+    if (immediate) {
+      const fx = this.liveFx;
+      fx.panX = 0;
+      fx.panY = 0;
+      fx.zoom = 0;
+      fx.hueShift = 0;
+      fx.kaleido = 0;
+      fx.chroma = 0;
+      fx.glitch = 0;
+      fx.bloomBoost = 0;
+      fx.gameDim = 0;
+      fx.burst = 0;
+      fx.active = false;
+    }
   }
 
   frame(): FrameState {
@@ -759,7 +897,48 @@ export class ShowState {
     const white = this.world === 'dark' ? Math.pow(anticipation, 1.5) : 0;
     this.whiteout = ease(this.whiteout, white, dt, white > this.whiteout ? WHITEOUT_RISE : WHITEOUT_FALL);
     o.whiteout = this.whiteout < 1e-4 ? 0 : this.whiteout;
+    o.style = this.style ?? '';
+    o.world = this.world;
+    o.flashSafety = this.settings.flashSafety !== false;
+    this.updateLiveFx(now, dt);
+    o.liveFx = this.liveFx;
     return o;
+  }
+
+  private updateLiveFx(now: number, dt: number): void {
+    if (now - this.liveFxUpdatedAt > LIVE_FX_TIMEOUT) {
+      this.clearLiveFx(false);
+    }
+    const t = this.liveFxTarget;
+    const fx = this.liveFx;
+    const step = (cur: number, target: number) => {
+      const tau = Math.abs(target) > Math.abs(cur) ? LIVE_FX_ATTACK : LIVE_FX_RELEASE;
+      const next = ease(cur, target, dt, tau);
+      return Math.abs(next) < LIVE_FX_EPS && Math.abs(target) < LIVE_FX_EPS ? 0 : next;
+    };
+    fx.panX = step(fx.panX, t.panX);
+    fx.panY = step(fx.panY, t.panY);
+    fx.zoom = step(fx.zoom, t.zoom);
+    fx.hueShift = step(fx.hueShift, t.hueShift);
+    fx.kaleido = step(fx.kaleido, t.kaleido);
+    fx.kaleidoSides = t.kaleidoSides;
+    fx.chroma = step(fx.chroma, t.chroma);
+    fx.glitch = step(fx.glitch, t.glitch);
+    fx.bloomBoost = step(fx.bloomBoost, t.bloomBoost);
+    fx.gameDim = step(fx.gameDim, t.gameDim);
+    fx.burst = dt > 0 ? fx.burst * Math.exp(-dt / LIVE_FX_BURST_DECAY) : fx.burst;
+    if (fx.burst < LIVE_FX_EPS) fx.burst = 0;
+    fx.active =
+      fx.panX !== 0 ||
+      fx.panY !== 0 ||
+      fx.zoom !== 0 ||
+      fx.hueShift !== 0 ||
+      fx.kaleido !== 0 ||
+      fx.chroma !== 0 ||
+      fx.glitch !== 0 ||
+      fx.bloomBoost !== 0 ||
+      fx.gameDim !== 0 ||
+      fx.burst !== 0;
   }
 
   /**

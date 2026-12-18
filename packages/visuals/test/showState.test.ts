@@ -851,4 +851,42 @@ describe('ShowState', () => {
     const next = r.frame(10.04);
     expect(next.kick).toBeLessThan(0.25);
   });
+
+  it('eases liveFx smoothly toward targets, decays bursts, and auto-zeros after disconnect timeout', () => {
+    const r = rig();
+    const initial = r.frame(10);
+    expect(initial.liveFx.active).toBe(false);
+    expect(initial.liveFx.kaleido).toBe(0);
+
+    r.setNow(10);
+    r.state.onSettings({ renderScale: 1, calibrationFlash: false, visualOffsetMs: 0, flashSafety: true });
+    r.state.setLiveFx({
+      panX: 0.8,
+      kaleido: 1,
+      kaleidoSides: 8,
+      hueShift: -0.5,
+      glitch: 0.9,
+      bloomBoost: 0.7,
+      gameDim: 0.8,
+    });
+    r.state.triggerLiveBurst(0.8);
+    const active = r.frame(10.1);
+    expect(active.liveFx.active).toBe(true);
+    expect(active.liveFx.panX).toBeGreaterThan(0.5);
+    expect(active.liveFx.kaleido).toBeGreaterThan(0.7);
+    expect(active.liveFx.kaleidoSides).toBe(8);
+    expect(active.liveFx.gameDim).toBeGreaterThan(0.5);
+    expect(active.liveFx.burst).toBeGreaterThan(0.3);
+    expect(active.liveFx.burst).toBeLessThan(0.8);
+    expect(active.flashSafety).toBe(true);
+
+    // Without further setLiveFx heartbeats, timeout clears targets and springs back to neutral.
+    for (let t = 10.2; t <= 13.0; t += 0.1) r.frame(t);
+    const settled = r.frame(13.1);
+    expect(settled.liveFx.active).toBe(false);
+    expect(settled.liveFx.panX).toBe(0);
+    expect(settled.liveFx.kaleido).toBe(0);
+    expect(settled.liveFx.gameDim).toBe(0);
+    expect(settled.liveFx.burst).toBe(0);
+  });
 });
