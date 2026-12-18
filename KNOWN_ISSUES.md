@@ -57,6 +57,30 @@ fixed, not implemented, or implemented but never verified outside the test rig.
   - Small T-Rex (`rex-meadow`, `rex-breakout`, `rex-apex`): the baked `rex-head.png` head
     still differs slightly in material shading and proportion from the procedural SDF body.
 
+## Guest controller and mini-games (December 2026)
+
+- Physical Google Stadia Bluetooth LE and USB-C controllers were not tested on real OS
+  Bluetooth stacks (Windows, macOS, Linux): standard mapping, raw non-standard HID trigger/hat
+  fallbacks, radial deadzone, and extra Capture/Assistant buttons are covered by unit tests
+  (`apps/web/e2e/gamepad-unit.spec.ts`) and synthetic `navigator.getGamepads()` injection in
+  Chromium (`apps/web/e2e/controller.spec.ts`), not physical hardware.
+- Dual-rumble haptics (`vibrationActuator.playEffect('dual-rumble', ...)`) and the
+  reverse `gamepadRumble` channel (used when the control window holds focus) were not
+  verified on physical Stadia Bluetooth hardware; per-pad throttling is covered by unit
+  tests, and browsers or OS drivers that omit or reject rumble fall back silently.
+- Composite live FX (`uPan`, `uHueShift`, `uKaleido`, `uGlitch`, `uGameDim`, extra
+  `uChroma`/`uBloom`) and the four show-themed 2D overlay mini-games (`Rhythm Hit`,
+  `Duality Pong`, `Extinction Intercept`, `Toybox`) were verified in headless Chromium on
+  software WebGL (lavapipe) stills and frames, not on a dedicated GPU, projector, or against
+  real club audio. 2P co-op / dual-pad paths and live Drop Core / Drop Crash / Drop Multiball
+  show transitions were verified via unit tests and synthetic frames rather than a live club
+  set.
+- Composite `uGlitch` slice rate is now capped to 2.5 Hz when Flash Safety is enabled
+  (`uGlitchRate`), discrete controller flashes (`A`, game milestones) are capped below 3 Hz,
+  and `L1` strobe routes through `ShowState`'s `maxHz` cap; `Rhythm Hit` / `Pong` /
+  `Blaster` / `Toybox` overlay bursts and `uGameDim` transitions have not been measured
+  against a formal flash-safety meter.
+
 ## GitHub Pages and macOS (December 2026)
 
 - No Mac was used by hand: `AljGe/auto_vj` is public at https://aljge.github.io/auto_vj/ and the

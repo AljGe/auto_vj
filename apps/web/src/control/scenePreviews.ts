@@ -9,7 +9,7 @@
 
 import { DIRECTOR_STATES, paletteFor, tintPalette } from '@autovj/core';
 import type { DirectorState } from '@autovj/core';
-import { Renderer } from '@autovj/visuals';
+import { neutralLiveFx, Renderer } from '@autovj/visuals';
 import type { FrameState, SceneSpec, SlotState } from '@autovj/visuals';
 
 export const THUMB_W = 224;
@@ -347,6 +347,10 @@ export class ScenePreviews {
       dropConf: 0,
       anticipation: 0,
       whiteout: 0,
+      style: '',
+      world: undefined,
+      flashSafety: true,
+      liveFx: neutralLiveFx(),
     };
   }
 

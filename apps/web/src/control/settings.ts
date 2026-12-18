@@ -6,6 +6,8 @@ import { STING_LIMITS, normalizeSting } from '../stings/types';
 import type { StingDef } from '../stings/types';
 import { DEFAULT_SETTINGS, FPS_CAPS, MODEL_FILES } from './store';
 import type { AppSettings } from './store';
+import { DEFAULT_CONTROLLER_SETTINGS, IDLE_TIMEOUT_OPTIONS } from '../gamepad/types';
+import type { ControllerSettings, CooldownPreset, IdleTimeoutSec } from '../gamepad/types';
 import { normalizeSyncPresets } from './syncCalibration';
 import type { SyncPreset } from './syncCalibration';
 
@@ -120,7 +122,34 @@ function loadSettings(raw: unknown): AppSettings {
   if (!(settings.beatModel in MODEL_FILES)) settings.beatModel = DEFAULT_SETTINGS.beatModel;
   // Supersampling is for a dedicated GPU only.
   settings.renderScale = Math.min(settings.gpuMode === 'dedicated' ? 2 : 1, Math.max(0.25, settings.renderScale));
+  settings.controller = loadControllerSettings(isRecord(raw) ? raw.controller : undefined);
   return settings;
+}
+
+function loadControllerSettings(raw: unknown): ControllerSettings {
+  const d = DEFAULT_CONTROLLER_SETTINGS;
+  if (!isRecord(raw)) return { ...d };
+  const bool = (v: unknown, fb: boolean) => (typeof v === 'boolean' ? v : fb);
+  const num = (v: unknown, fb: number, min: number, max: number) =>
+    typeof v === 'number' && Number.isFinite(v) ? Math.min(max, Math.max(min, v)) : fb;
+  const preset: CooldownPreset =
+    raw.cooldownPreset === 'chill' || raw.cooldownPreset === 'party' || raw.cooldownPreset === 'wild'
+      ? raw.cooldownPreset
+      : d.cooldownPreset;
+  const idle: IdleTimeoutSec = IDLE_TIMEOUT_OPTIONS.includes(raw.idleTimeoutSec as IdleTimeoutSec)
+    ? (raw.idleTimeoutSec as IdleTimeoutSec)
+    : d.idleTimeoutSec;
+  return {
+    enabled: bool(raw.enabled, d.enabled),
+    allowCuts: bool(raw.allowCuts, d.allowCuts),
+    allowGames: bool(raw.allowGames, d.allowGames),
+    cooldownPreset: preset,
+    idleTimeoutSec: idle,
+    haptics: bool(raw.haptics, d.haptics),
+    deadzone: num(raw.deadzone, d.deadzone, 0.05, 0.3),
+    fxStrength: num(raw.fxStrength, d.fxStrength, 0, 1),
+    showToasts: bool(raw.showToasts, d.showToasts),
+  };
 }
 
 function loadScenes(raw: unknown): SceneSpec[] {

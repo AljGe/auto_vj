@@ -2,6 +2,8 @@ import { DEFAULT_SHOW_SETTINGS } from '@autovj/core';
 import type { EnvMsg, GridMsg, ModMsg, ShowSettings, StatMsg } from '@autovj/core';
 import type { AudioInput } from '../audio/inputs';
 import type { QrOverlayState } from './bus';
+import { DEFAULT_CONTROLLER_SETTINGS, EMPTY_CONTROLLER_STATUS } from '../gamepad/types';
+import type { ControllerSettings, ControllerStatus } from '../gamepad/types';
 import type { SceneSpec } from '@autovj/visuals';
 import type { GpuTier } from '../output/gpuProfile';
 import type { PerfWarning } from './perfWatch';
@@ -44,6 +46,8 @@ export interface AppSettings extends ShowSettings {
   wledOffsetMs: number;
   /** Software brightness of the WLED bar, 0..1; the device's own brightness still applies. */
   wledBrightness: number;
+  /** Guest Bluetooth/USB controller guardrails, FX strength and mini-game settings. */
+  controller: ControllerSettings;
 }
 
 /** Served name of each model's files under /models/. */
@@ -159,6 +163,8 @@ export interface AppState {
   manualStrobe: boolean;
   /** Corner QR code overlay on the output window. */
   qrOverlay: QrOverlayState;
+  /** Live connected gamepad and mini-game status from output/control. */
+  controller: ControllerStatus;
   /**
    * What this page load asked the analysis worker for, and (once loaded) what
    * it actually runs, with the reason when the two differ.
@@ -197,6 +203,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   manualFxBeats: 4,
   wledOffsetMs: 0,
   wledBrightness: 1,
+  controller: { ...DEFAULT_CONTROLLER_SETTINGS },
 };
 
 export const INITIAL_STATE: AppState = {
@@ -246,6 +253,7 @@ export const INITIAL_STATE: AppState = {
   blackout: false,
   manualStrobe: false,
   qrOverlay: { on: false, url: '' },
+  controller: { ...EMPTY_CONTROLLER_STATUS },
   analysis: null,
 };
 

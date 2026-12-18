@@ -97,30 +97,41 @@ export function computeSplatCamera(
   const liftSpan = focusDepth * 0.085 * orbit * drift;
   const dollySpan = focusDepth * 0.14 * orbit;
 
+  const fx = f.liveFx;
+  const panX = fx?.panX ?? 0;
+  const panY = fx?.panY ?? 0;
+  const fxZoom = fx?.zoom ?? 0;
   const ph = t * 0.19 + flow * 0.12 + seed;
   const camX =
     px * arcSpan * 1.35 +
     Math.sin(ph) * arcSpan * 0.55 +
-    Math.sin(t * 0.43 + seed * 1.3) * arcSpan * 0.08;
+    Math.sin(t * 0.43 + seed * 1.3) * arcSpan * 0.08 +
+    panX * focusDepth * 0.24 * orbit;
   const camY =
     py * liftSpan * 1.3 +
     Math.cos(ph * 0.73 + 0.9) * liftSpan * 0.5 +
-    Math.sin(t * 0.31 + seed) * liftSpan * 0.06;
+    Math.sin(t * 0.31 + seed) * liftSpan * 0.06 -
+    panY * focusDepth * 0.14 * orbit;
 
   // Anticipation pulls physically back while narrowing FOV (Hitchcock dolly-zoom); drop slams forward.
   const dropSlam = Math.exp(-f.sinceDrop * 2.2) * focusDepth * 0.16 * orbit;
   const antPull = f.anticipation * focusDepth * 0.12 * orbit;
   const kickBreathe = f.kickPulse * focusDepth * 0.014 * orbit;
   const camZ = Math.max(
-    -focusDepth * 0.28,
+    -focusDepth * 0.34,
     Math.min(
       focusDepth * 0.22,
-      pz * dollySpan - dropSlam + antPull - kickBreathe - Math.min(since, 4) * 0.012 * focusDepth * drift * orbit,
+      pz * dollySpan -
+        dropSlam +
+        antPull -
+        kickBreathe -
+        fxZoom * focusDepth * 0.22 * orbit -
+        Math.min(since, 4) * 0.012 * focusDepth * drift * orbit,
     ),
   );
 
   // Subtle camera roll + gentle look-at offset inside the hero focal plane.
-  const roll = pr * 0.055 * drift + 0.008 * Math.sin(t * 0.27 + seed);
+  const roll = pr * 0.055 * drift + 0.008 * Math.sin(t * 0.27 + seed) + panX * 0.07;
   const targetX = -camX * 0.12;
   const targetY = -camY * 0.10;
   const targetZ = -focusDepth;

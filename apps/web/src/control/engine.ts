@@ -16,6 +16,9 @@ import type { SanitizeResult } from '../stings/sanitize';
 import { nextBeatTime } from '../stings/timing';
 import { DEFAULT_STING, STING_LIMITS, normalizeSting } from '../stings/types';
 import type { StingDef } from '../stings/types';
+import { ControllerGuardrails } from '../gamepad/guardrails';
+import { GamepadPoller, summarizePads } from '../gamepad/poller';
+import type { ControllerSettings, GameModeId, GamepadDiscreteAction } from '../gamepad/types';
 import { ChannelBus, LocalBus } from './bus';
 import type { ChannelMessage, OutputSettings, QrOverlayState } from './bus';
 import { useDedicatedVisuals } from '../output/gpuProfile';
@@ -77,6 +80,7 @@ const OUTPUT_SETTINGS = (settings: AppSettings): OutputSettings => ({
   calibrationFlash: settings.calibrationFlash,
   visualOffsetMs: settings.visualOffsetMs,
   dedicatedGpu: settings.gpuMode === 'dedicated',
+  flashSafety: settings.flashSafety,
 });
 
 const NEUTRAL_PALETTE: [number, number, number][] = [
@@ -149,6 +153,13 @@ export class ControlEngine {
   private readonly sceneParamPending = new Map<string, { id: string; index: number; value: number }>();
   /** Bumped by every source change, so a slow start cannot overwrite a newer choice. */
   private sourceEpoch = 0;
+  private readonly padPoller = new GamepadPoller();
+  private readonly guardrails = new ControllerGuardrails();
+  private detachPadKeys: (() => void) | null = null;
+  private padTimer: number | null = null;
+  private padSeq = 0;
+  private controllerStrobeActive = false;
+  private lastControlPadPush = 0;
 
   /** The sanitiser the importer uses (also handy from the console and in tests). */
   readonly sanitizeSvg: (input: string) => SanitizeResult = sanitizeSvg;
@@ -193,6 +204,8 @@ export class ControlEngine {
       const midi = this.store.get().midi;
       this.store.set({ midi: { ...midi, inputs, outputs } });
     };
+    this.detachPadKeys = this.padPoller.attachKeyboard(window);
+    this.padTimer = window.setInterval(() => this.pollControlGamepad(), 16);
   }
 
   async start(): Promise<void> {
@@ -616,6 +629,139 @@ export class ControlEngine {
     this.channel.post({ t: 'qrOverlay', qr });
   }
 
+  // --- guest controller -----------------------------------------------------
+
+  setControllerSettings(patch: Partial<ControllerSettings>): void {
+    const prev = this.store.get().settings;
+    const next: ControllerSettings = { ...prev.controller, ...patch };
+    next.deadzone = Math.min(0.3, Math.max(0.05, next.deadzone));
+    next.fxStrength = Math.min(1, Math.max(0, next.fxStrength));
+    this.store.set({ settings: { ...prev, controller: next } });
+    if (!next.enabled && this.controllerStrobeActive) {
+      this.controllerStrobeActive = false;
+      this.setManualStrobe(false);
+    }
+    if (!next.allowGames && this.store.get().controller.mode !== 'vj') {
+      this.store.set({ controller: { ...this.store.get().controller, mode: 'vj', switcherOpen: false } });
+    }
+    this.channel.post({ t: 'controllerSettings', settings: next });
+    this.persist();
+  }
+
+  setControllerMode(mode: GameModeId): void {
+    const settings = this.store.get().settings.controller;
+    if (mode !== 'vj' && !settings.allowGames) return;
+    if (this.controllerStrobeActive) {
+      this.controllerStrobeActive = false;
+      this.setManualStrobe(false);
+    }
+    this.store.set({ controller: { ...this.store.get().controller, mode, switcherOpen: false } });
+    this.channel.post({ t: 'controllerMode', mode });
+  }
+
+  setControllerHelp(on: boolean): void {
+    this.store.set({ controller: { ...this.store.get().controller, helpOpen: on } });
+    this.channel.post({ t: 'controllerHelp', on });
+  }
+
+  setControllerKeyboardTest(on: boolean): void {
+    this.padPoller.setKeyboardTest(on);
+    const cur = this.store.get().controller;
+    this.store.set({ controller: { ...cur, keyboardTest: on } });
+    if (!on) {
+      this.padSeq++;
+      this.channel.post({ t: 'gamepadInput', seq: this.padSeq, pads: [], keyboardTest: false });
+    }
+  }
+
+  private pollControlGamepad(): void {
+    const state = this.store.get();
+    const kb = this.padPoller.isKeyboardTest;
+    const focused = typeof document !== 'undefined' && document.hasFocus();
+    const outputUp = state.output.connected;
+    const now = performance.now();
+    // Skip high-frequency polling when output is running and this window is unfocused (unless keyboard test is on).
+    if (outputUp && !focused && !kb) {
+      if (now - this.lastControlPadPush < 500) return;
+      this.lastControlPadPush = now;
+      return;
+    }
+    const pads = this.padPoller.poll(state.settings.controller.deadzone);
+    if (outputUp && (pads.length > 0 || kb)) {
+      this.padSeq++;
+      this.channel.post({ t: 'gamepadInput', seq: this.padSeq, pads, keyboardTest: kb });
+    }
+    if (!outputUp && now - this.lastControlPadPush >= 120) {
+      this.lastControlPadPush = now;
+      const summary = summarizePads(pads);
+      const cur = state.controller;
+      if (summary.length > 0 || cur.pads.length > 0) {
+        this.store.set({ controller: { ...cur, pads: summary, keyboardTest: kb } });
+      }
+    }
+  }
+
+  private handleGamepadAction(action: GamepadDiscreteAction): void {
+    if (action.kind === 'cut' && this.lastMod?.state === 'DROP') return;
+    const state = this.store.get();
+    const settings = state.settings;
+    const nowSec = performance.now() / 1000;
+    if (!this.guardrails.allow(action, settings.controller, settings.flashSafety, nowSec)) return;
+
+    switch (action.kind) {
+      case 'flash':
+        this.triggerFlash(action.amp ?? 0.85);
+        break;
+      case 'sting': {
+        const picked = this.guardrails.pickSting(state.stings, this.lastMod?.style, Math.random, this.lastMod?.world);
+        if (picked) this.fireSting(picked, true);
+        break;
+      }
+      case 'cut': {
+        const fx = this.guardrails.pickTransition(
+          settings.transitionsOff ?? [],
+          Math.random,
+          this.lastMod?.style,
+          this.lastMod?.world,
+        );
+        this.fireTransition(fx);
+        break;
+      }
+      case 'style':
+        this.command('nextStyle');
+        break;
+      case 'strobe':
+        this.controllerStrobeActive = action.on;
+        this.setManualStrobe(action.on, 2);
+        break;
+      case 'intensity': {
+        const nextIntensity = Math.round(Math.min(1, Math.max(0.4, settings.intensity + action.delta)) * 100) / 100;
+        if (nextIntensity !== settings.intensity) this.applySettings({ intensity: nextIntensity });
+        break;
+      }
+      case 'hype': {
+        this.triggerFlash(0.95);
+        const picked = this.guardrails.pickSting(state.stings, this.lastMod?.style, Math.random, this.lastMod?.world);
+        if (picked) this.fireSting(picked, true);
+        break;
+      }
+      case 'mode': {
+        const cur = this.store.get().controller;
+        if (cur.mode !== action.mode) {
+          this.store.set({ controller: { ...cur, mode: action.mode } });
+        }
+        break;
+      }
+      case 'help': {
+        const cur = this.store.get().controller;
+        if (cur.helpOpen !== action.on) {
+          this.store.set({ controller: { ...cur, helpOpen: action.on } });
+        }
+        break;
+      }
+    }
+  }
+
   // --- stings ---------------------------------------------------------------
 
   selectSting(id: string | null): void {
@@ -843,6 +989,10 @@ export class ControlEngine {
     this.outputSeenAt = 0;
     this.outputOpenedAt = 0;
     this.outputFailed = [];
+    if (this.controllerStrobeActive) {
+      this.controllerStrobeActive = false;
+      this.setManualStrobe(false);
+    }
     this.scenePreviews?.holdStills(false);
     this.store.set({
       output: { open: false, connected: false, fps: 0, webgl: true, scale: null, gpuTimed: false, refreshHz: null },
@@ -1481,6 +1631,8 @@ export class ControlEngine {
     this.channel.close();
     this.local.close();
     if (this.previewTimer !== null) window.clearInterval(this.previewTimer);
+    if (this.padTimer !== null) window.clearInterval(this.padTimer);
+    this.detachPadKeys?.();
     this.disconnectBridge();
   }
 
@@ -1700,6 +1852,32 @@ export class ControlEngine {
       case 'bye':
         this.outputGone();
         break;
+      case 'gamepadAction':
+        this.handleGamepadAction(msg.action);
+        break;
+      case 'gamepadRumble':
+        this.padPoller.rumble(
+          this.store.get().settings.controller.haptics,
+          msg.strong,
+          msg.weak,
+          msg.durationMs,
+          msg.padIndex,
+        );
+        break;
+      case 'controllerStatus': {
+        const cur = this.store.get().controller;
+        this.store.set({
+          controller: {
+            ...msg.status,
+            keyboardTest: this.padPoller.isKeyboardTest,
+            highScores: {
+              rhythm: Math.max(cur.highScores.rhythm, msg.status.highScores.rhythm),
+              blaster: Math.max(cur.highScores.blaster, msg.status.highScores.blaster),
+            },
+          },
+        });
+        break;
+      }
       default:
         break;
     }
@@ -1734,6 +1912,9 @@ export class ControlEngine {
       settings: OUTPUT_SETTINGS(state.settings),
       visual,
       qr: state.qrOverlay,
+      controllerSettings: state.settings.controller,
+      controllerMode: state.controller.mode,
+      controllerHelp: state.controller.helpOpen,
     };
   }
 

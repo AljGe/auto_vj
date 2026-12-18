@@ -52,6 +52,7 @@ export function Slider({
   value,
   onChange,
   format,
+  disabled = false,
 }: {
   label: string;
   min: number;
@@ -60,9 +61,10 @@ export function Slider({
   value: number;
   onChange: (value: number) => void;
   format?: (value: number) => string;
+  disabled?: boolean;
 }) {
   return (
-    <label className="row slider">
+    <label className={`row slider${disabled ? ' disabled' : ''}`}>
       <span>{label}</span>
       <input
         type="range"
@@ -70,6 +72,7 @@ export function Slider({
         max={max}
         step={step}
         value={value}
+        disabled={disabled}
         onChange={(e) => onChange(Number(e.target.value))}
       />
       <output>{format ? format(value) : value.toFixed(2)}</output>

@@ -111,6 +111,15 @@ uniform float uPaletteMix;
 uniform float uSeed;
 uniform float uAnticipation;
 uniform float uWhiteout;
+uniform vec2 uPan;
+uniform float uHueShift;
+uniform float uKaleido;
+uniform float uKaleidoSides;
+uniform float uKaleidoAngle;
+uniform float uGlitch;
+uniform float uGlitchTime;
+uniform float uGlitchRate;
+uniform float uGameDim;
 uniform vec3 uPalette[4];
 
 const vec3 LUMA = vec3(0.2126, 0.7152, 0.0722);
@@ -163,15 +172,45 @@ float ign(vec2 p) {
   return fract(52.9829189 * fract(dot(p, vec2(0.06711056, 0.00583715))));
 }
 
+vec2 mirrorUv(vec2 uv) {
+  vec2 m = mod(uv, 2.0);
+  return 1.0 - abs(m - 1.0);
+}
+
+vec3 hueRotate(vec3 c, float angle) {
+  const vec3 k = vec3(0.57735027);
+  float cs = cos(angle);
+  float sn = sin(angle);
+  return max(c * cs + cross(k, c) * sn + k * dot(k, c) * (1.0 - cs), vec3(0.0));
+}
+
 void main() {
   vec2 cuv = (vUv - 0.5) / uZoom + 0.5;
+  if (dot(uPan, uPan) > 1e-6) {
+    cuv = mirrorUv(cuv + uPan * 0.14);
+  }
+  if (uKaleido > 1e-4) {
+    vec2 kp = cuv - 0.5;
+    float kr = length(kp);
+    float ka = atan(kp.y, kp.x) + uKaleidoAngle;
+    float seg = 6.28318530718 / max(uKaleidoSides, 2.0);
+    float folded = abs(mod(ka, seg) - 0.5 * seg);
+    vec2 kUv = vec2(cos(folded), sin(folded)) * kr + 0.5;
+    cuv = mix(cuv, mirrorUv(kUv), uKaleido);
+  }
+  if (uGlitch > 1e-4) {
+    float row = floor(cuv.y * 28.0);
+    float gh = fract(sin(row * 127.1 + floor(uGlitchTime * max(uGlitchRate, 1.0)) * 311.7) * 43758.5453);
+    float tear = step(1.0 - 0.55 * uGlitch, gh) * (fract(gh * 17.3) - 0.5) * 0.16 * uGlitch;
+    cuv.x = mirrorUv(vec2(cuv.x + tear, 0.5)).x;
+  }
   vec2 dir = (cuv - 0.5) * uChroma;
   vec3 col = toLinear(sampleScene(texA, cuv, dir));
-  if (uBloom > 1e-4) col += texture(texBloom, vUv).rgb * uBloom;
+  if (uBloom > 1e-4) col += texture(texBloom, cuv).rgb * uBloom;
 
   vec2 v = vUv - 0.5;
-  col *= max(1.0 - (0.7 + 1.5 * uAnticipation) * dot(v, v), 0.0);
-  col *= uExposure;
+  col *= max(1.0 - (0.7 + 1.5 * uAnticipation + 0.65 * uGameDim) * dot(v, v), 0.0);
+  col *= uExposure * mix(1.0, 0.58, uGameDim);
   float wo = uWhiteout;
   if (wo > 1e-4) {
     col += vec3(1.0, 0.98, 0.94) * (3.0 * wo) * exp(-abs(v.x) * mix(40.0, 0.5, wo * wo)) * (0.5 + 0.5 * wo);
@@ -184,6 +223,9 @@ void main() {
     tint *= tint;
     tint *= luma * min(1.0 / max(dot(tint, LUMA), 1e-3), 3.0);
     col = mix(col, tint, uPaletteMix);
+  }
+  if (abs(uHueShift) > 1e-4) {
+    col = hueRotate(col, uHueShift);
   }
   col = max(mix(vec3(luma), col, uSaturation), 0.0);
   if (abs(uContrast - 1.0) > 1e-3) {

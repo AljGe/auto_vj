@@ -14,6 +14,7 @@ import { GpuCard } from './GpuCard';
 import { NextUp } from './NextUp';
 import { BloomPalettes } from './BloomPalettes';
 import { RexDeck } from './RexDeck';
+import { ControllerCard } from './ControllerCard';
 import { ScenesCard } from './ScenesCard';
 import { SyncCard } from './SyncCard';
 import { TransitionsCard } from './TransitionsCard';
@@ -171,6 +172,7 @@ export function App({ engine }: { engine: ControlEngine }) {
 
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
+      if (engine.store.get().controller.keyboardTest) return;
       const target = event.target as HTMLElement | null;
       if (target && (['INPUT', 'TEXTAREA', 'SELECT'].includes(target.tagName) || target.isContentEditable)) return;
       if (event.ctrlKey || event.metaKey || event.altKey) return;
@@ -718,6 +720,8 @@ export function App({ engine }: { engine: ControlEngine }) {
           <SyncCard engine={engine} state={state} />
 
           <GpuCard engine={engine} settings={settings} analysis={state.analysis} outputGpuTier={state.output.gpuTier} />
+
+          <ControllerCard engine={engine} state={state} />
 
           <section className="card">
             <h2>MIDI</h2>

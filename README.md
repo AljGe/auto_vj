@@ -839,6 +839,43 @@ clock in is active. Clock bytes are scheduled slightly ahead and sent with their
 time as the Web MIDI timestamp, so their spacing does not depend on the page's timers.
 Flash safety caps strobe rates at 3 Hz (off allows up to 8 Hz).
 
+## Guest controller and mini-games
+
+Connect a **Google Stadia controller** (Bluetooth LE pairing: hold **Stadia + Y** for 2 s,
+or plug in via USB-C) or any standard browser gamepad so guests can play with the visuals
+while the auto director stays in charge.
+
+- **VJ FX mode (default)**: Left stick orbits 3D Gaussian Splat cameras (or pans / drives
+  `iMouse` on 2D shaders); Right stick spins hue (X), dives zoom (Up), and ramps kaleidoscope
+  mandalas (Down); **L2** ramps flash-safe prism glitch & chromatic split; **R2** boosts
+  hyper-bloom. Every analog effect springs smoothly back to neutral when released.
+- **Discrete actions (party-guarded & Duality-aware)**: **A** impact flash + double-ring
+  burst, **B** style/side-aware beat-quantised sting, **X** style-aware punch transition cut
+  (held back during DROP impacts), **Y** next style, **L1** hold for flash-safe beat strobe,
+  **R1** hold for 8-fold mandala lock, **D-Pad** intensity nudge / kaleidoscope symmetry,
+  **Capture** (or L3+R3) hype combo. Guests cannot trigger blackout, disable the auto
+  director, or stop audio.
+- **Show-themed mini-games & Toybox**: Press **Menu** or **Stadia** to open the projector
+  mode switcher (with live composite backdrop dimming and two-way show FX fusion):
+  - **Rhythm Hit**: show-themed Stadia diamond compass synced to live BPM, meter and director
+    state (`HOLD` ribbons, ergonomic adjacent chords, build-up spirals, `L2`/`R2` Drop Crash,
+    2P co-op).
+  - **Duality Pong**: aspect-true court with audio-reactive center waveform spine, paddle
+    slice spin, Beat Smash hit-stop & shockwaves, Drop center bumper / multiball, 1P vs
+    Beat-AI, 2P shared controller (`L-Stick` vs `R-Stick`), or 2 controllers.
+  - **Extinction Intercept (Blaster)**: twin-stick rhythm shooter with beat-locked piercing
+    Harmonic Pulse bolts, `B`/`R1` Phase Dash, `L2`/`L1` Beat Shockwave, Drop Core Elites,
+    and 2P co-op.
+  - **Toybox**: dihedral kaleidoscope tapered light ribbons, D-Pad brush switcher (`Ribbon`,
+    `Petals`, `Spiro`, `Stardust`), colliding Aero/Bloom material orbs with constellation
+    threads, multi-stage fireworks, and show-warping gravity vortex (`L2`).
+- **Host controls**: The HUD **Controller** card and the `/vj` Crowd tab provide a master
+  lock toggle, scene-cut and mini-game gates, cooldown presets (`Chill` / `Party` / `Wild`),
+  auto-return idle timeout (default 30 s back to pure visuals), a toggleable on-screen
+  **Button map overlay** (also toggled directly from the controller with **Options `⋯`** or
+  **Assistant**, live-highlighting pressed inputs for the active mode), stick deadzone, FX
+  strength, haptics toggle, and a **Keyboard test pad** mode.
+
 ## Model and licence
 
 auto-vj is free software under the **GNU Affero General Public License, version 3 or later**

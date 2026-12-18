@@ -12,6 +12,7 @@
 import type { Palette } from '@autovj/core';
 import {
   createShowroomPlayhead,
+  neutralLiveFx,
   sceneImageUrl,
   showroomPlayback,
   stepShowroomPlayhead,
@@ -278,6 +279,7 @@ const PARALLEL_COMPILES = 4;
 const COMPILE_HOLD = 0.4;
 /** ACES places scene 0.18 below display 0.18; this pre-gain puts it back. */
 const EXPOSURE_BIAS = 1.46;
+const NEUTRAL_LIVE_FX = neutralLiveFx();
 /** Side of each of the four blocks the colour sample reads, px. */
 const COLOR_BLOCK = 16;
 
@@ -1380,7 +1382,14 @@ export class Renderer {
     gl.uniform2f(u.iResolution, w, h);
     gl.uniform1f(u.iTime, f.now);
     gl.uniform1i(u.iFrame, f.frame);
-    gl.uniform4f(u.iMouse, 0, 0, 0, 0);
+    const lfx = f.liveFx;
+    if (lfx?.active && (lfx.panX !== 0 || lfx.panY !== 0)) {
+      const mx = (0.5 + lfx.panX * 0.45) * w;
+      const my = (0.5 - lfx.panY * 0.45) * h;
+      gl.uniform4f(u.iMouse, mx, my, mx, my);
+    } else {
+      gl.uniform4f(u.iMouse, 0, 0, 0, 0);
+    }
     gl.uniform1f(u.iTimeDelta, f.dt);
     if (u.iChannelResolution) gl.uniform3fv(u.iChannelResolution, res);
     if (u.iChannelTime) gl.uniform1fv(u.iChannelTime, this.channelTime);
@@ -1587,8 +1596,10 @@ export class Renderer {
 
     // A forecast drop pulls the frame in: closer, tighter, a little drained of colour.
     const ant = f.anticipation;
-    const zoom = (f.zoom > 0.01 ? f.zoom : 1) * (1 + 0.05 * ant);
-    const hasBloom = f.bloom > 0.001;
+    const fx = f.liveFx ?? NEUTRAL_LIVE_FX;
+    const zoom = (f.zoom > 0.01 ? f.zoom : 1) * (1 + 0.05 * ant) * (1 + 0.45 * fx.zoom + 0.08 * fx.burst);
+    const bloomGain = f.bloom + 1.1 * fx.bloomBoost + 0.35 * fx.burst;
+    const hasBloom = bloomGain > 0.001;
     if (hasBloom) this.renderBloom(gl, scene, zoom);
     timer.split();
 
@@ -1600,13 +1611,23 @@ export class Renderer {
     bindTexture(gl, p, 'texA', 0, scene.tex);
     bindTexture(gl, p, 'texBloom', 2, hasBloom ? (this.bloom[0]?.tex ?? this.blackTex) : this.blackTex);
     setUniform1f(gl, p, 'uZoom', zoom);
-    setUniform1f(gl, p, 'uChroma', 0.004 * f.kick + 0.006 * ant);
+    setUniform1f(gl, p, 'uChroma', 0.004 * f.kick + 0.006 * ant + 0.028 * fx.chroma + 0.014 * fx.burst);
+    const primarySplat = Boolean(scenes.find((s) => s.id === f.slotA.id)?.splat) && !f.slotB;
     setUniform1f(gl, p, 'uAnticipation', ant);
     setUniform1f(gl, p, 'uWhiteout', f.whiteout);
-    setUniform1f(gl, p, 'uBloom', hasBloom ? f.bloom : 0);
+    setUniform2f(gl, p, 'uPan', primarySplat ? 0 : fx.panX, primarySplat ? 0 : fx.panY);
+    setUniform1f(gl, p, 'uHueShift', fx.hueShift * Math.PI);
+    setUniform1f(gl, p, 'uKaleido', fx.kaleido);
+    setUniform1f(gl, p, 'uKaleidoSides', fx.kaleidoSides);
+    setUniform1f(gl, p, 'uKaleidoAngle', f.beatTime * 0.35);
+    setUniform1f(gl, p, 'uGlitch', fx.glitch);
+    setUniform1f(gl, p, 'uGlitchTime', f.flashSafety ? f.now : f.beatTime);
+    setUniform1f(gl, p, 'uGlitchRate', f.flashSafety ? 2.5 : 16.0);
+    setUniform1f(gl, p, 'uGameDim', fx.gameDim);
+    setUniform1f(gl, p, 'uBloom', hasBloom ? bloomGain : 0);
     setUniform1f(gl, p, 'uExposure', this.exposure * EXPOSURE_BIAS * f.exposure);
-    setUniform1f(gl, p, 'uSaturation', f.saturation * (1 - 0.3 * ant));
-    setUniform1f(gl, p, 'uContrast', f.contrast);
+    setUniform1f(gl, p, 'uSaturation', f.saturation * (1 - 0.3 * ant) * (1 + 0.35 * fx.bloomBoost));
+    setUniform1f(gl, p, 'uContrast', f.contrast * (1 + 0.18 * fx.glitch));
     setUniform1f(gl, p, 'uStrobe', f.strobe);
     setUniform1f(gl, p, 'uFlash', f.flashBorder ? 0 : f.flash);
     setUniform1f(gl, p, 'uBlackout', f.blackout);

@@ -125,7 +125,7 @@ export function VjApp({ client }: { client: VjClient }) {
 
       <main className="vj-body">
         {tab === 'crowd' ? (
-          <CrowdTab client={client} crowd={state.crowd} />
+          <CrowdTab client={client} crowd={state.crowd} host={host} />
         ) : !host || state.status !== 'connected' ? (
           <div className="vj-item vj-offline">
             <span className="vj-item-meta">{host ? 'Connection lost.' : 'Waiting for host state...'}</span>
