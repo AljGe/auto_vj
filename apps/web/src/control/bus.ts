@@ -1,5 +1,12 @@
 import type { CueMsg, EnvMsg, GridMsg, ModMsg, Palette } from '@autovj/core';
 import type { SceneSpec, VisualRestore } from '@autovj/visuals';
+import type {
+  ControllerSettings,
+  ControllerStatus,
+  GameModeId,
+  GamepadDiscreteAction,
+  NormalizedPad,
+} from '../gamepad/types';
 import type { GpuTier } from '../output/gpuProfile';
 import type { StingCounts } from '../stings/timing';
 import type { StingDef } from '../stings/types';
@@ -25,6 +32,8 @@ export interface OutputSettings {
   visualOffsetMs: number;
   /** A dedicated GPU: full-size photos and a larger image cache. Missing: integrated. */
   dedicatedGpu?: boolean;
+  /** Cap strobe and live glitch flicker rates strictly below 3 Hz. */
+  flashSafety?: boolean;
 }
 
 export type ChannelMessage =
@@ -53,6 +62,20 @@ export type ChannelMessage =
   | { t: 'stingWeights'; weights: Record<string, number> }
   /** Toggleable corner QR code on the output window. */
   | { t: 'qrOverlay'; qr: QrOverlayState }
+  /** Host controller guardrail & FX settings pushed to the output window. */
+  | { t: 'controllerSettings'; settings: ControllerSettings }
+  /** Host or remote forces a specific projector controller/game mode. */
+  | { t: 'controllerMode'; mode: GameModeId }
+  /** Toggle the button-mapping cheat-sheet overlay on the projector screen. */
+  | { t: 'controllerHelp'; on: boolean }
+  /** Live gamepad state forwarded from the control window when HUD has focus or keyboard test is active. */
+  | { t: 'gamepadInput'; seq: number; pads: NormalizedPad[]; keyboardTest?: boolean }
+  /** Discrete show action emitted by the guest controller for guardrail evaluation. */
+  | { t: 'gamepadAction'; action: GamepadDiscreteAction }
+  /** Haptic rumble forwarded from output to control when control window holds the gamepad. */
+  | { t: 'gamepadRumble'; strong: number; weak: number; durationMs: number; padIndex?: number }
+  /** Throttled live controller and mini-game status reported by the output window. */
+  | { t: 'controllerStatus'; status: ControllerStatus }
   | {
       t: 'snapshot';
       /** The control page's performance.timeOrigin: the shared clock reference. */
@@ -67,6 +90,9 @@ export type ChannelMessage =
       stingCounts: StingCounts;
       stingWeights?: Record<string, number>;
       qr?: QrOverlayState;
+      controllerSettings?: ControllerSettings;
+      controllerMode?: GameModeId;
+      controllerHelp?: boolean;
     }
   | { t: 'ping'; t1: number }
   | { t: 'pong'; t1: number; t2: number; timeOrigin: number }

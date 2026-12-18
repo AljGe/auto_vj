@@ -20,6 +20,10 @@
 
 import { ChannelBus } from '../control/bus';
 import type { ChannelMessage, OutputSettings, QrOverlayState } from '../control/bus';
+import { GamepadPoller } from '../gamepad/poller';
+import { DEFAULT_CONTROLLER_SETTINGS, GAMEPAD_BUTTONS, emptyButtons } from '../gamepad/types';
+import type { ButtonFlags, ControllerSettings, NormalizedPad } from '../gamepad/types';
+import { GameOverlay } from '../games/overlay';
 import { loadShowroomVideos } from '../control/showroomVideos';
 import { canvasDpr, classifyGpuRenderer, defaultFpsCap, gpuFramesInFlight, useDedicatedVisuals } from './gpuProfile';
 import { imageLimits, preloadScenes } from './imageCache';
@@ -31,6 +35,7 @@ import { median } from '../control/latency';
 
 const stage = document.getElementById('stage') as HTMLDivElement;
 const canvas = document.getElementById('show') as HTMLCanvasElement;
+const gameCanvas = document.getElementById('game') as HTMLCanvasElement | null;
 const overlay = document.getElementById('stings') as HTMLDivElement;
 const idle = document.getElementById('idle') as HTMLDivElement;
 const hint = document.getElementById('hint') as HTMLDivElement;
@@ -135,6 +140,16 @@ const startedAt = performance.now();
 let dedicatedGpu: boolean | null = null;
 /** Style set whose images are loaded ahead; null until the first mod message. */
 let preloadStyle: string | undefined | null = null;
+let controllerSettings: ControllerSettings = { ...DEFAULT_CONTROLLER_SETTINGS };
+let remotePads: NormalizedPad[] = [];
+let remotePadsAt = 0;
+let remotePadsSeq = -1;
+let remotePadsConsumedSeq = -1;
+let remoteKeyboardTest = false;
+let lastLocalPadCount = 0;
+const remotePendingEdges = new Map<number, { pressed: ButtonFlags; released: ButtonFlags }>();
+let lastControllerStatusAt = 0;
+let lastControllerStatusKey = '';
 
 const state = new ShowState(() => (performance.now() + offsetMs + presentLeadMs) / 1000);
 const renderer = new Renderer(canvas);
@@ -144,6 +159,25 @@ void loadShowroomVideos(renderer);
 const scaler = new RenderScaleController();
 const stings = new StingLayer(overlay);
 state.onSting((event) => stings.onEvent(event));
+
+const padPoller = new GamepadPoller();
+const gameOverlay = gameCanvas
+  ? new GameOverlay(gameCanvas, {
+      onLiveFx: (fx) => state.setLiveFx(fx),
+      onClearLiveFx: (immediate) => state.clearLiveFx(immediate),
+      onBurst: (amp) => state.triggerLiveBurst(amp),
+      onAction: (action) => bus.post({ t: 'gamepadAction', action }),
+      onRumble: (strong, weak, durationMs, padIndex) => {
+        if (!controllerSettings.haptics) return;
+        if (lastLocalPadCount === 0) {
+          bus.post({ t: 'gamepadRumble', strong, weak, durationMs, padIndex });
+        } else {
+          padPoller.rumble(controllerSettings.haptics, strong, weak, durationMs, padIndex);
+        }
+      },
+    })
+  : null;
+padPoller.setOnDisconnect(() => gameOverlay?.onDisconnect());
 
 function chooseClock(): void {
   if (originOffsetMs === null) {
@@ -218,7 +252,7 @@ function applySnapshot(msg: Extract<ChannelMessage, { t: 'snapshot' }>): void {
   applyOutputSettings(msg.settings);
   if (!Array.isArray(msg.scenes)) return;
   setScenes(msg.scenes);
-  state.onSettings(msg.settings);
+  state.onSettings({ ...msg.settings, flashSafety: msg.settings.flashSafety });
   if (msg.grid) {
     state.onGrid(msg.grid);
     lastGridAt = performance.now();
@@ -230,6 +264,16 @@ function applySnapshot(msg: Extract<ChannelMessage, { t: 'snapshot' }>): void {
   if (msg.stingCounts && typeof msg.stingCounts === 'object') stings.counts = msg.stingCounts;
   stings.setWeights(msg.stingWeights ?? {});
   applyQrOverlay(msg.qr);
+  if (msg.controllerSettings) {
+    controllerSettings = { ...msg.controllerSettings };
+    gameOverlay?.setSettings(controllerSettings);
+  }
+  if (msg.controllerMode && gameOverlay && gameOverlay.activeMode !== msg.controllerMode) {
+    gameOverlay.setMode(msg.controllerMode, false);
+  }
+  if (typeof msg.controllerHelp === 'boolean') {
+    gameOverlay?.setHelpOpen(msg.controllerHelp, false);
+  }
   snapshotSeen = true;
 }
 
@@ -285,7 +329,7 @@ function onBusMessage(msg: ChannelMessage): void {
     }
     case 'settings':
       applyOutputSettings(msg);
-      state.onSettings(msg);
+      state.onSettings({ ...msg, flashSafety: msg.flashSafety });
       break;
     case 'stings':
       stings.setStings(Array.isArray(msg.stings) ? msg.stings : []);
@@ -302,6 +346,44 @@ function onBusMessage(msg: ChannelMessage): void {
     case 'qrOverlay':
       applyQrOverlay(msg.qr);
       break;
+    case 'controllerSettings':
+      controllerSettings = { ...msg.settings };
+      gameOverlay?.setSettings(controllerSettings);
+      break;
+    case 'controllerMode':
+      gameOverlay?.setMode(msg.mode, true);
+      break;
+    case 'controllerHelp':
+      gameOverlay?.setHelpOpen(msg.on, false);
+      if (msg.on) hideHint();
+      break;
+    case 'gamepadInput':
+      if (msg.seq > remotePadsSeq) {
+        remotePadsSeq = msg.seq;
+        remotePads = Array.isArray(msg.pads) ? msg.pads : [];
+        remotePadsAt = performance.now();
+        remoteKeyboardTest = msg.keyboardTest === true;
+        for (const pad of remotePads) {
+          let pending = remotePendingEdges.get(pad.index);
+          for (const btn of GAMEPAD_BUTTONS) {
+            if (pad.pressed?.[btn]) {
+              if (!pending) {
+                pending = { pressed: emptyButtons(), released: emptyButtons() };
+                remotePendingEdges.set(pad.index, pending);
+              }
+              pending.pressed[btn] = true;
+            }
+            if (pad.released?.[btn]) {
+              if (!pending) {
+                pending = { pressed: emptyButtons(), released: emptyButtons() };
+                remotePendingEdges.set(pad.index, pending);
+              }
+              pending.released[btn] = true;
+            }
+          }
+        }
+      }
+      break;
     case 'raise':
       if (msg.close && !snapshotSeen) window.close();
       else window.focus();
@@ -310,8 +392,14 @@ function onBusMessage(msg: ChannelMessage): void {
       // The control window went away: go dark and ask again until a new one answers.
       lastGridAt = Number.NEGATIVE_INFINITY;
       snapshotSeen = false;
+      remotePads = [];
+      remotePadsSeq = -1;
+      remotePadsConsumedSeq = -1;
+      remotePendingEdges.clear();
+      lastLocalPadCount = 0;
       stings.clear();
       applyQrOverlay(undefined);
+      gameOverlay?.reset();
       state.restore({ sceneId: 'nebula', blackout: true, strobe: null });
       break;
     default:
@@ -395,9 +483,40 @@ function loop(): void {
     viewH = h;
     viewDpr = dpr;
     renderer.resize(w, h, dpr);
+    gameOverlay?.resize(w, h, dpr);
   }
   presentLeadMs = displayMs;
   const frame = state.frame();
+  if (gameOverlay) {
+    const localPads = padPoller.poll(controllerSettings.deadzone);
+    lastLocalPadCount = localPads.length;
+    const remoteFresh = now - remotePadsAt < 350 && remotePads.length > 0;
+    if (!remoteFresh) remotePendingEdges.clear();
+    let activePads: readonly NormalizedPad[] = localPads;
+    if (
+      remoteFresh &&
+      (remoteKeyboardTest ||
+        localPads.length === 0 ||
+        (!document.hasFocus() && (remotePads.some((p) => p.hasActivity) || remotePendingEdges.size > 0)))
+    ) {
+      if (remotePadsConsumedSeq === remotePadsSeq && remotePendingEdges.size === 0) {
+        activePads = remotePads.map((p) => ({ ...p, pressed: emptyButtons(), released: emptyButtons() }));
+      } else {
+        remotePadsConsumedSeq = remotePadsSeq;
+        activePads = remotePads.map((p) => {
+          const pending = remotePendingEdges.get(p.index);
+          if (!pending) return { ...p, pressed: emptyButtons(), released: emptyButtons() };
+          return { ...p, pressed: pending.pressed, released: pending.released, hasActivity: true };
+        });
+        remotePendingEdges.clear();
+      }
+    }
+    gameOverlay.update(frame, activePads, now);
+    if (gameOverlay.activeMode !== 'vj' || gameOverlay.isHelpOpen || activePads.some((p) => p.hasActivity)) hideHint();
+    document.body.dataset.gameMode = gameOverlay.activeMode;
+    document.body.dataset.helpOverlay = String(gameOverlay.isHelpOpen);
+    document.body.dataset.pads = String(activePads.length);
+  }
   scaler.configure(renderScale, renderAuto, fpsCap > 0 ? 1000 / fpsCap : 0);
   renderer.setSceneScale(
     scaler.update(
@@ -408,6 +527,16 @@ function loop(): void {
   stings.update(frame);
   if (stings.activeCount > 0) hideHint();
   renderer.render(frame, scenes);
+  gameOverlay?.draw(frame);
+  if (gameOverlay) {
+    const status = gameOverlay.getStatus(remoteKeyboardTest);
+    const key = `${status.mode}|${status.switcherOpen}|${status.helpOpen}|${status.pads.length}|${status.score}|${status.keyboardTest}`;
+    if (key !== lastControllerStatusKey || now - lastControllerStatusAt >= 250) {
+      lastControllerStatusKey = key;
+      lastControllerStatusAt = now;
+      bus.post({ t: 'controllerStatus', status });
+    }
+  }
   // The read is asynchronous: a blocking one would stall the CPU on the GPU every sample.
   const palette = renderer.takeColors();
   if (palette && (!lastPalette || paletteDelta(palette, lastPalette) > SAMPLE_EPSILON)) {

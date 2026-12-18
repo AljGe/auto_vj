@@ -1,15 +1,82 @@
 /** Crowd moderation, influence, voting override, and session control tab for the VJ phone. */
 
-import type { CrowdVjState } from '../remote/protocol';
+import { GAME_MODE_LABELS, GAME_MODES } from '../gamepad/types';
+import type { CrowdVjState, VjStateSnapshot } from '../remote/protocol';
 import { SafeSvg } from '../play/SafeSvg';
 import type { VjClient } from './client';
 
-export function CrowdTab({ client, crowd }: { client: VjClient; crowd: CrowdVjState | null }) {
+export function CrowdTab({
+  client,
+  crowd,
+  host,
+}: {
+  client: VjClient;
+  crowd: CrowdVjState | null;
+  host: VjStateSnapshot | null;
+}) {
+  const cs = host?.settings.controller;
+  const ctl = host?.controller;
+  const controllerSection =
+    cs && ctl ? (
+      <section className="vj-section">
+        <div className="vj-section-head">
+          <h2>Guest controller</h2>
+          <span className="vj-item-meta">
+            {ctl.pads.length > 0 ? `${ctl.pads[0].label} (${ctl.pads.length})` : 'No pad'}
+          </span>
+        </div>
+        <div className="vj-pads">
+          <button
+            type="button"
+            className={cs.enabled ? 'vj-pad active' : 'vj-pad danger'}
+            aria-pressed={cs.enabled}
+            onClick={() => client.send({ action: 'setControllerSettings', patch: { enabled: !cs.enabled } })}
+          >
+            {cs.enabled ? 'Controller live' : 'Controller locked'}
+            <small>{cs.enabled ? GAME_MODE_LABELS[ctl.mode] : 'Tap to unlock'}</small>
+          </button>
+          <button
+            type="button"
+            className={cs.allowGames ? 'vj-pad active' : 'vj-pad'}
+            aria-pressed={cs.allowGames}
+            onClick={() => client.send({ action: 'setControllerSettings', patch: { allowGames: !cs.allowGames } })}
+          >
+            Mini-games
+            <small>{cs.allowGames ? 'Allowed on screen' : 'Locked'}</small>
+          </button>
+        </div>
+        <div className="vj-chips">
+          {GAME_MODES.map((id) => (
+            <button
+              key={id}
+              type="button"
+              disabled={id !== 'vj' && !cs.allowGames}
+              className={ctl.mode === id ? 'vj-chip active' : 'vj-chip off'}
+              onClick={() => client.send({ action: 'setControllerMode', mode: id })}
+            >
+              {GAME_MODE_LABELS[id]}
+            </button>
+          ))}
+          <button
+            type="button"
+            aria-pressed={ctl.helpOpen}
+            className={ctl.helpOpen ? 'vj-chip active' : 'vj-chip off'}
+            onClick={() => client.send({ action: 'setControllerHelp', on: !ctl.helpOpen })}
+          >
+            Button map
+          </button>
+        </div>
+      </section>
+    ) : null;
+
   if (!crowd) {
     return (
-      <div className="vj-item">
-        <span className="vj-item-meta">Waiting for crowd state from bridge...</span>
-      </div>
+      <>
+        {controllerSection}
+        <div className="vj-item">
+          <span className="vj-item-meta">Waiting for crowd state from bridge...</span>
+        </div>
+      </>
     );
   }
 
@@ -19,6 +86,7 @@ export function CrowdTab({ client, crowd }: { client: VjClient; crowd: CrowdVjSt
 
   return (
     <>
+      {controllerSection}
       <div className="vj-pads">
         <button
           type="button"

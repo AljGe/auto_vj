@@ -13,6 +13,7 @@ import type { SceneParam } from '@autovj/visuals';
 import type { AudioInput } from '../audio/inputs';
 import type { QrOverlayState } from '../control/bus';
 import type { StingPatch } from '../control/engine';
+import type { ControllerSettings, ControllerStatus, GameModeId } from '../gamepad/types';
 import type { PerfWarning } from '../control/perfWatch';
 import type { AppSettings, AppState, MidiDevice, SourceKind } from '../control/store';
 import type { SyncPreset } from '../control/syncCalibration';
@@ -62,6 +63,7 @@ export interface VjStateSnapshot {
   blackout: boolean;
   manualStrobe: boolean;
   qrOverlay: QrOverlayState;
+  controller: ControllerStatus;
   stings: RemoteStingSummary[];
   selectedSting: string | null;
   syncPresets: SyncPreset[];
@@ -114,6 +116,9 @@ export type VjCommandPayload =
   | { action: 'flash'; amp?: number }
   | { action: 'strobe'; on: boolean; subdivision?: StrobeSubdivision }
   | { action: 'setQrOverlay'; on: boolean; url?: string; label?: string }
+  | { action: 'setControllerSettings'; patch: Partial<ControllerSettings> }
+  | { action: 'setControllerMode'; mode: GameModeId }
+  | { action: 'setControllerHelp'; on: boolean }
   | { action: 'applySettings'; patch: Partial<AppSettings> }
   | { action: 'cutToScene'; id: string }
   | { action: 'setSceneEnabled'; id: string; enabled: boolean }

@@ -76,6 +76,7 @@ export function buildVjState(state: AppState, stageMode: boolean): VjStateSnapsh
     blackout: state.blackout,
     manualStrobe: state.manualStrobe,
     qrOverlay: state.qrOverlay,
+    controller: state.controller,
     stings: state.stings.map(({ svg, ...rest }) => ({ ...rest, hasSvg: svg.length > 0 })),
     selectedSting: state.selectedSting,
     syncPresets: state.syncPresets,
@@ -458,6 +459,15 @@ export class HostLink {
           e.setQrOverlay({ on: cmd.on, url, label: cmd.label ?? 'Join visuals', rows });
           break;
         }
+        case 'setControllerSettings':
+          e.setControllerSettings(cmd.patch);
+          break;
+        case 'setControllerMode':
+          e.setControllerMode(cmd.mode);
+          break;
+        case 'setControllerHelp':
+          e.setControllerHelp(cmd.on);
+          break;
         case 'applySettings':
           if (cmd.patch.styleSet !== undefined || cmd.patch.autoDirector !== undefined) {
             this.lastVjOverrideAt = Date.now();
