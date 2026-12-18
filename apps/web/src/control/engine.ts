@@ -1315,12 +1315,12 @@ export class ControlEngine {
       await this.wledRequest('/api/wled/test', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ durationMs: 3000 }),
+        body: JSON.stringify({ durationMs: 6000 }),
       });
       this.store.set({
         wled: {
           ...this.store.get().wled,
-          notice: 'Zone test running (3 s): upper cyan, lower magenta, room white front -> back.',
+          notice: 'Zone test (6 s): upper cyan, lower magenta, room blue with amber front -> green back white sweep.',
           error: null,
         },
       });

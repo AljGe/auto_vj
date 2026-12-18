@@ -549,14 +549,14 @@ export async function startBridge(options: BridgeOptions = {}): Promise<Bridge> 
     }
     if (url.pathname === '/api/wled/test' && req.method === 'POST') {
       if (!wled.current) return json(res, 404, { error: 'no WLED target connected' });
-      let durationMs = 3000;
+      let durationMs = 6000;
       try {
         const body = await readJson(req);
         if (typeof body.durationMs === 'number' && Number.isFinite(body.durationMs)) {
           durationMs = body.durationMs;
         }
       } catch {
-        // Empty body defaults to 3000 ms.
+        // Empty body defaults to 6000 ms.
       }
       const ok = wled.triggerZoneTest(durationMs);
       return json(res, ok ? 200 : 500, { ok });
