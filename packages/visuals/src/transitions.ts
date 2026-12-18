@@ -1773,7 +1773,7 @@ vec3 transition(vec2 uv, float p) {
   dnPose.glass = CH_GLASS;
   float zt = CH_GLASS - 0.05 + (1.0 - c) * 1.6;
   dnPose.pos = vec3(s * zt / CH_F, zt) - dnToWorld(vec3(0.0, -0.05, -1.25));
-  vec4 dino = dnRender(vec3(0.0), normalize(vec3(q, CH_F)), 1.0 / (uResolution.y * CH_F), accent() * 1.2, uPalette[1] + 0.3, 0.55);
+  vec4 dino = dnRender(vec3(0.0), normalize(vec3(q, CH_F)), 1.0 / (uResolution.y * CH_F), accent() * 1.2, uPalette[1] + 0.3, 0.55, 0.0);
   col = mix(col, dino.rgb, dino.a);
   // The latest bite's glass flies out at the crowd, white flash on impact.
   if (k >= 0.0 && k < n - 1.0) {
@@ -1785,16 +1785,21 @@ vec3 transition(vec2 uv, float p) {
   return col;
 }`,
 
-  // Donk: A is an eggshell. It rocks and a zigzag crack runs across it on the
-  // beats; on the last beat it splits, the halves fly apart and a baby rex
-  // pops up, looks around, squeaks at the crowd and ducks out of frame.
+  // Donk: the screen turns into an egg. It rocks and a zigzag crack runs across it on the
+  // beats; two knocks lift the top in the half-beat before it splits on the beat. The halves
+  // fly apart and a baby rex pops up, looks around, squeaks at the crowd on the next beat
+  // and ducks out of frame.
   'egg-hatch': `${REX}
 const float EG_F = 1.6;
+const float EG_W = 0.74;
+const float EG_H = 0.98;
+const float EG_SPAN = 2.0 * EG_W;
+vec3 egNest() { return vec3(0.06, 0.04, 0.03); }
 float egVert(float i) {
   return (mod(i, 2.0) < 0.5 ? 1.0 : -1.0) * (0.03 + 0.04 * hash11(i + uSeed.x * 13.0)) - 0.03;
 }
 float egCrack(float x) {
-  float u = (x / ASP + 0.5) * 7.0;
+  float u = clamp(x / EG_SPAN + 0.5, 0.0, 1.0) * 7.0;
   float i = floor(u);
   return mix(egVert(i), egVert(i + 1.0), u - i);
 }
@@ -1802,108 +1807,123 @@ float egSeg(vec2 p, vec2 a, vec2 b) {
   vec2 pa = p - a, ba = b - a;
   return length(pa - ba * clamp(dot(pa, ba) / dot(ba, ba), 0.0, 1.0));
 }
-// The crack in A's frame, run from the side to front (0..1 of the width), with a spur off each vertex it has passed.
+// The crack across the egg, run from the side to front (0..1 of its width), with a spur off each vertex it has passed.
 float egLine(vec2 a, float front, float side, float px) {
-  float run = side * a.x / ASP + 0.5;
+  float run = side * a.x / EG_SPAN + 0.5;
   float d = run < front ? abs(a.y - egCrack(a.x)) * 0.87 : 1.0;
-  float i = floor((a.x / ASP + 0.5) * 7.0 + 0.5);
-  vec2 v = vec2((i / 7.0 - 0.5) * ASP, egVert(i));
+  float i = floor((a.x / EG_SPAN + 0.5) * 7.0 + 0.5);
+  vec2 v = vec2((i / 7.0 - 0.5) * EG_SPAN, egVert(i));
   float h = hash11(i * 5.3 + uSeed.y * 7.0);
   float ang = (egVert(i) > -0.03 ? 0.5 : -0.5) * PI + (h - 0.5) * 1.3;
-  if (side * v.x / ASP + 0.5 < front && h > 0.25) d = min(d, egSeg(a, v, v + vec2(cos(ang), sin(ang)) * (0.03 + 0.06 * h)) + 0.0004);
-  return 1.0 - smoothstep(0.9 * px, 2.2 * px, d);
+  if (side * v.x / EG_SPAN + 0.5 < front && h > 0.25) d = min(d, egSeg(a, v, v + vec2(cos(ang), sin(ang)) * (0.03 + 0.06 * h)) + 0.0004);
+  return 1.0 - smoothstep(1.4 * px, 3.2 * px, d);
 }
-// The screen turning into an egg: speckled cream shell closing in from the corners (amt 0..1).
-vec3 egEgg(vec2 a, vec3 col, float amt, float px) {
-  vec2 e = a / vec2(0.47 * ASP * (1.0 - 0.18 * a.y), 0.6);
-  float r = length(e);
+// Distance-like value to the egg's outline in egg space (y up, pointed at the top); negative inside.
+float egOutline(vec2 a) {
+  vec2 e = a / vec2(EG_W * (1.0 - 0.2 * clamp(a.y / EG_H, -1.0, 1.0)), EG_H);
+  return (length(e) - 1.0) * EG_H;
+}
+vec3 egShellColor(vec2 a) {
   vec3 shell = vec3(0.97, 0.91, 0.79) * (0.82 + 0.18 * vnoise(a * 25.0 + uSeed.x * 9.0));
   shell *= 1.0 - 0.45 * step(0.82, vnoise(a * 110.0 + 3.0));
-  shell *= 0.7 + 0.3 * smoothstep(1.4, 0.95, r);
-  float m = smoothstep(1.0 - 2.0 * px, 1.0, r - 0.35 * (1.0 - amt));
-  col = mix(col, shell, m * smoothstep(0.0, 0.15, amt));
-  return col * (1.0 - 0.5 * exp(-abs(r - 1.0 - 0.35 * (1.0 - amt)) * 60.0) * smoothstep(0.0, 0.15, amt));
+  vec2 e = a / vec2(EG_W, EG_H);
+  shell *= 0.72 + 0.28 * smoothstep(1.3, 0.55, length(e));
+  shell *= 0.86 + 0.14 * smoothstep(1.1, 0.0, length(e - vec2(-0.35, 0.4)));
+  return shell;
 }
-// A half of the shell: A with the cream thickness of the shell along its broken edge (e: distance from it).
-vec3 egShell(vec2 a, float e, float px) {
-  e *= 0.87;
-  vec3 col = egEgg(a, getA(clamp(toUv(a), 0.0, 1.0)), 1.0, px) * (1.0 - 0.35 * exp(-e * 70.0));
-  vec3 shell = vec3(1.0, 0.95, 0.84) * (0.75 + 0.35 * smoothstep(0.0, 0.011, e));
-  col = mix(shell, col, smoothstep(0.011, 0.011 + 1.2 * px, e));
-  return mix(vec3(0.1, 0.07, 0.05), col, smoothstep(0.0, 1.5 * px, e));
+// One half of the shell in its own frame (the top when top is 1): the cream thickness of the
+// shell along its broken edge; rgb and coverage.
+vec4 egShell(vec2 a, float top, float px) {
+  float e = (top > 0.5 ? a.y - egCrack(a.x) : egCrack(a.x) - a.y) * 0.87;
+  float cov = (1.0 - smoothstep(-px, px, egOutline(a))) * smoothstep(-px, px, e);
+  if (cov <= 0.001) return vec4(0.0);
+  vec3 col = egShellColor(a) * (1.0 - 0.35 * exp(-e * 70.0));
+  vec3 thick = vec3(1.0, 0.95, 0.84) * (0.75 + 0.35 * smoothstep(0.0, 0.011, e));
+  col = mix(thick, col, smoothstep(0.011, 0.011 + 1.2 * px, e));
+  return vec4(mix(vec3(0.1, 0.07, 0.05), col, smoothstep(0.0, 1.5 * px, e)), cov);
+}
+// The egg grows up from its bottom over the first fifth of a beat, with a small overshoot.
+float egPop(float b) {
+  float x = clamp(b / 0.2, 0.0, 1.0);
+  return x < 0.7 ? smooth01(x / 0.7) * 1.06 : 1.06 - 0.06 * smooth01((x - 0.7) / 0.3);
 }
 vec3 transition(vec2 uv, float p) {
   if (p <= 0.0) return getA(uv);
   if (p >= 1.0) return getB(uv);
   float S = uSpan > 0.25 ? uSpan : 4.0;
   float b = p * S;
-  float n, gap, last;
-  if (S >= 2.0) {
-    last = S - 1.0;
-    n = clamp(floor(last + 0.5), 1.0, 4.0);
-    gap = max(1.0, floor(last / n));
-  } else {
-    last = 0.6 * S;
-    n = 1.0;
-    gap = last;
-  }
-  float first = last - gap * n;
-  float k = clamp(floor((b - first) / gap), -1.0, n - 1.0);
-  float since = b - (first + k * gap);
-  float front = k < 0.0 ? 0.0 : mix(-0.02, 1.02, (k + smooth01(since / min(0.25, 0.5 * gap))) / n);
+  // The hatch act (split, baby, duck) runs two beats; at least one beat stays for the egg and its crack.
+  float hatch = S < 2.0 ? 0.6 * S : min(2.0, S - 1.0);
+  float split = S - hatch;
+  float steps = clamp(floor(split + 0.001) - 1.0, 1.0, 4.0);
+  float first = split - steps;
   float side = uSeed.z < 0.5 ? 1.0 : -1.0;
   float px = 1.0 / uResolution.y;
   vec2 q = toQ(uv);
-  float t = clamp((b - last) / max(S - last, 1e-3), 0.0, 1.0);
 
-  if (t <= 0.0) {
-    // Each crack rocks the egg about the bottom of the frame.
+  if (b < split) {
+    float k = clamp(floor(b - first), -1.0, steps - 1.0);
+    float since = b - (first + k);
+    float front = k < 0.0 ? 0.0 : (k + smooth01(since / 0.25)) / steps;
+    // Each crack rocks the egg about its bottom.
     float rk = k >= 0.0 ? exp(-since * 4.0) * sin(since * 22.0) * 0.045 * (mod(k, 2.0) < 0.5 ? side : -side) : 0.0;
-    vec2 piv = vec2(0.0, -0.75);
-    vec2 a = rot(rk) * (q - piv) + piv;
-    vec3 col = egEgg(a, getA(mirror(toUv(a))), smooth01(min(b / max(last, 1e-3), 1.0)), px);
-    float l = egLine(a, front, side, px);
+    vec2 piv = vec2(0.0, -EG_H);
+    vec2 a = piv + rot(rk) * (q - piv) / max(egPop(b), 1e-4);
+    vec3 col = mix(getA(uv), egNest(), smooth01(b / 0.12));
+    if (front >= 1.0) {
+      // Cracked through: two knocks from inside lift the top half a little in the half-beat before the split.
+      float s = abs(sin((b - split + 0.5) * 4.0 * PI));
+      float knock = s * s * s * 0.02;
+      vec4 bottom = egShell(a, 0.0, px);
+      vec4 top = egShell(a - vec2(0.0, knock), 1.0, px);
+      col = mix(col, bottom.rgb, bottom.a);
+      return mix(col, top.rgb, top.a);
+    }
+    float inside = 1.0 - smoothstep(-px, px, egOutline(a));
+    vec3 egg = egShellColor(a);
     float fresh = k >= 0.0 ? exp(-since * 6.0) : 0.0;
     float glow = egLine(a - vec2(0.0, 2.5 * px), front, side, px);
-    col = mix(col, vec3(1.0, 0.96, 0.86) * (1.0 + fresh), glow * 0.5);
-    return mix(col, vec3(0.06, 0.04, 0.03), l * 0.9);
+    egg = mix(egg, vec3(1.0, 0.96, 0.86) * (1.0 + fresh), glow * 0.5);
+    egg = mix(egg, vec3(0.06, 0.04, 0.03), egLine(a, front, side, px) * 0.9);
+    return mix(col, egg, inside);
   }
 
-  vec3 col = getB(uv);
-  // The baby: rises out of the bottom half, looks left and right, squeaks, ducks.
-  float rise = smooth01((t - 0.04) / 0.2) - smooth01((t - 0.7) / 0.24);
+  // Hatch act time in beats, so it plays at the same speed whatever the span.
+  float hb = (b - split) * 2.0 / hatch;
+  float t = hb * 0.5;
+  vec3 col = mix(egNest(), getB(uv), smooth01(hb / 0.3));
+  // The baby: rises out of the bottom half, looks left and right, squeaks at the crowd, ducks.
+  float rise = smooth01((hb - 0.02) / 0.35) - smooth01((hb - 1.45) / 0.45);
   if (rise > 0.0) {
-    float look = mix(0.8, -0.8, smooth01((t - 0.16) / 0.16));
-    look = mix(look, 0.3, smooth01((t - 0.38) / 0.07));
-    float squeak = smooth01((t - 0.46) / 0.05) * (1.0 - smooth01((t - 0.62) / 0.06));
-    float hop = abs(sin(min(t / 0.24, 1.0) * PI * 2.0)) * 0.05 * (1.0 - smooth01((t - 0.2) / 0.1));
-    dnPose.yaw = look * side + 0.05 * sin(b * 40.0) * squeak;
+    float look = mix(0.8, -0.8, smooth01((hb - 0.3) / 0.3));
+    look = mix(look, 0.3, smooth01((hb - 0.8) / 0.15));
+    float squeak = smooth01((hb - 0.95) / 0.06) * (1.0 - smooth01((hb - 1.3) / 0.1));
+    float hop = abs(sin(min(hb / 0.4, 1.0) * PI * 2.0)) * 0.05 * (1.0 - smooth01((hb - 0.35) / 0.15));
+    dnPose.yaw = look * side + 0.05 * sin(hb * 40.0) * squeak;
     dnPose.pitch = 0.1 + 0.3 * squeak;
     dnPose.jaw = 0.05 + 0.8 * squeak;
     dnPose.glass = -10.0;
     float zt = 3.6;
     vec2 s = vec2(0.04 * side, mix(-1.25, -0.06, rise) + hop);
     dnPose.pos = vec3(s * zt / EG_F, zt) - dnToWorld(vec3(0.0, 0.1, -0.3));
-    vec4 dino = dnRender(vec3(0.0), normalize(vec3(q, EG_F)), px / EG_F, accent() * 1.2, uPalette[1] + 0.3, 0.55);
+    vec4 dino = dnRender(vec3(0.0), normalize(vec3(q, EG_F)), px / EG_F, accent() * 1.2, uPalette[1] + 0.3, 0.55, 0.0);
     col = mix(col, dino.rgb, dino.a);
   }
   // Bottom half: holds while the baby climbs out, then drops.
-  float fall = smooth01((t - 0.22) / 0.78);
+  float fall = smooth01((hb - 0.4) / 1.6);
   vec2 offB = vec2(-0.06 * side * fall, -2.3 * fall * fall);
-  vec2 ab = rot(0.15 * side * fall) * (q - offB);
-  float eb = egCrack(ab.x) - ab.y;
-  if (inside(toUv(ab)) > 0.5 && eb > 0.0) col = egShell(ab, eb, px);
+  vec4 bottom = egShell(rot(0.15 * side * fall) * (q - offB), 0.0, px);
+  col = mix(col, bottom.rgb, bottom.a);
   // Top half: pops up and spins away.
   vec2 offT = vec2(0.3 * side * t, 0.12 * smooth01(t * 6.0) + 1.9 * t * t);
-  vec2 at = rot(0.8 * side * t) * (q - offT);
-  float et = at.y - egCrack(at.x);
-  if (inside(toUv(at)) > 0.5 && et > 0.0) col = egShell(at, et, px);
+  vec4 top = egShell(rot(0.8 * side * t) * (q - offT), 1.0, px);
+  col = mix(col, top.rgb, top.a);
   return col;
 }`,
 
-  // Donk: an old cartoon iris closes on A one beat at a time and shuts. Then a
-  // rex bursts through the black card, roars at the crowd, and drops away as
-  // the torn hole springs open onto B.
+  // Donk: an old cartoon iris closes on A one beat at a time and shuts to a dot. Light of B
+  // cracks through the black card as the rex leans on it from behind, then the rex bursts
+  // through, roars at the crowd, and drops away as the torn hole springs open onto B.
   'iris-peek': `${REX}
 const float IP_F = 1.6;
 float ipSpring(float x) { return 1.0 - exp(-x * 9.0) * cos(x * 11.0); }
@@ -1937,8 +1957,26 @@ vec3 transition(vec2 uv, float p) {
     float r0 = diag * pow(DOT / diag, max(k, 0.0) / steps);
     float r1 = diag * pow(DOT / diag, (k + 1.0) / steps);
     float r = k < 0.0 ? diag : mix(r0, r1, ipSpring(since / gap));
-    r *= 1.0 - smooth01((b - burst + 0.35 * gap) / (0.3 * gap));
-    return getA(uv) * (1.0 - smoothstep(-px, px, length(d) - max(r, 0.0)));
+    vec3 col = getA(uv) * (1.0 - smoothstep(-px, px, length(d) - r));
+    // The rex leans on the card from behind: B's light leaks through cracks that run out from the dot.
+    float leak = smooth01((b - burst + 0.8 * gap) / (0.8 * gap));
+    if (leak > 0.001) {
+      float rr = length(d);
+      float ang = atan(d.y, d.x);
+      float lines = 0.0;
+      for (int i = 0; i < 7; i++) {
+        float fi = float(i);
+        float h = hash11(fi * 3.7 + uSeed.x * 11.0);
+        float dir = 2.0 * PI * (fi + 0.8 * h) / 7.0 + 0.3 * (vnoise(vec2(rr * 6.0, fi * 7.0 + uSeed.y)) - 0.5);
+        float len = DOT + (0.35 + 0.6 * hash11(fi + uSeed.z * 5.3)) * diag * leak;
+        float da = ang - dir;
+        float on = step(0.0, cos(da)) * smoothstep(len, len * 0.8, rr);
+        lines = max(lines, on * (1.0 - smoothstep(1.0 * px, 2.4 * px, rr * abs(sin(da)))));
+      }
+      vec3 lb = getB(uv);
+      col += min(lb * (0.6 / max(luma(lb), 0.05)), 1.0) * lines;
+    }
+    return col;
   }
 
   float sb = b - burst;
@@ -1963,13 +2001,14 @@ vec3 transition(vec2 uv, float p) {
   dnPose.jaw = 0.05 + 0.85 * roar;
   dnPose.glass = -10.0;
   dnPose.pos = vec3(s * zt / IP_F, zt) - dnToWorld(vec3(0.0, -0.05, -1.25));
-  vec4 dino = dnRender(vec3(0.0), normalize(vec3(q, IP_F)), px / IP_F, accent() * 1.2, uPalette[1] + 0.3, 0.55);
+  vec4 dino = dnRender(vec3(0.0), normalize(vec3(q, IP_F)), px / IP_F, accent() * 1.2, uPalette[1] + 0.3, 0.55, 0.0);
   return mix(col, dino.rgb, dino.a);
 }`,
 
   // Donk: something behind the screen claws through it. Three-talon slashes
-  // rip A on the beats, then the talons hook the torn top and peel A down like
-  // wallpaper, showing the cream back of the print, onto B.
+  // rip A on the beats, talons pale in the tears and drawn back out, then they
+  // hook the torn top and peel A down like wallpaper, showing the cream back
+  // of the print, onto B.
   'claw-tear': `
 const float CT_LEN = 0.95;
 const float CT_GAP = 0.075;
@@ -2017,6 +2056,7 @@ vec3 ctFlat(vec2 q, float h, vec3 under, float px) {
   vec3 paper = mix(a, vec3(1.0, 0.97, 0.9) * 1.15, clamp(lip, 0.0, 1.0) * 0.85);
   return mix(hole, paper, smoothstep(-0.7 * px, 0.7 * px, h));
 }
+const float CT_TALON = 0.2;
 // One talon, tip at tip pointing along fwd, hooked to its right; toe adds the scaly digit behind it.
 vec4 ctTalon(vec2 q, vec2 tip, vec2 fwd, float len, float toe, float px) {
   vec2 rel = q - tip;
@@ -2025,14 +2065,14 @@ vec4 ctTalon(vec2 q, vec2 tip, vec2 fwd, float len, float toe, float px) {
   if (x > 0.05 || x < -8.0 * len || abs(y) > 1.2 * len) return vec4(0.0);
   float tt = clamp(-x / len, 0.0, 1.0);
   float dy = y + 0.35 * len * (1.0 - tt) * (1.0 - tt);
-  float hw = 0.22 * len * pow(tt, 0.7);
+  float hw = 0.16 * len * pow(tt, 0.7);
   float claw = x > 0.0 ? length(vec2(x, dy)) : abs(dy) - hw;
   if (x < -len) claw = max(abs(y) - hw, -x - 1.15 * len);
-  vec3 bone = mix(vec3(0.97, 0.92, 0.8), vec3(0.32, 0.24, 0.16), smoothstep(0.15, 1.0, tt));
+  vec3 bone = mix(vec3(0.99, 0.96, 0.88), vec3(0.55, 0.44, 0.28), smoothstep(0.2, 1.0, tt));
   bone *= 0.75 + 0.4 * clamp(dy / max(hw, 1e-4), -1.0, 1.0);
   float digit = toe > 0.0 ? max(abs(y) - 0.3 * len, x + 0.8 * len) : 1.0;
   float sc = sin(x * 260.0 / len * 0.1) * sin(y * 260.0 / len * 0.1);
-  vec3 skin = vec3(0.2, 0.46, 0.12) * (0.8 + 0.2 * sc) * (0.75 + 0.35 * clamp(y / (0.3 * len), -1.0, 1.0));
+  vec3 skin = vec3(0.34, 0.62, 0.2) * (0.8 + 0.2 * sc) * (0.75 + 0.35 * clamp(y / (0.3 * len), -1.0, 1.0));
   float d = min(claw, digit);
   vec3 col = claw < digit ? bone : skin;
   col = mix(vec3(0.04, 0.03, 0.02), col, smoothstep(1.2 * px, 2.4 * px, -d));
@@ -2074,7 +2114,6 @@ vec3 transition(vec2 uv, float p) {
     col = under * (1.0 - 0.45 * exp(-dq * 22.0));
   } else {
     col = ctFlat(q, h, under, px);
-    col += accent() * 0.7 * jolt * exp(-abs(h) * 90.0);
     vec2 src = q - 2.0 * dq * nf;
     if (inside(toUv(src)) > 0.5) {
       // The peeled flap, folded over: the back of the print, rolled bright at the fold.
@@ -2088,19 +2127,22 @@ vec3 transition(vec2 uv, float p) {
     }
   }
 
-  // Talons: through the tear while it is cut, then hooked over the flap's edge.
+  // Talons: through the tear while it is cut, then drawn back out of it; later hooked over the flap's edge.
   vec2 c, dir;
   ctSlash(max(k, 0.0), c, dir);
   vec2 side = vec2(-dir.y, dir.x);
   float run = k >= 0.0 && t <= 0.0 ? since / sw : 9.0;
   vec4 claw = vec4(0.0);
-  if (run < 1.45) {
+  if (run < 4.35) {
+    // Through the tear while it is cut, then drawn slowly back out of it, fading as it goes.
+    float sj0 = run < 1.45 ? run : 1.45 - (run - 1.45) * 1.2;
+    float fade = run < 1.45 ? 1.0 : 1.0 - (run - 1.45) / 2.9;
     for (int j = 0; j < 3; j++) {
       float fj = float(j) - 1.0;
-      float sj = run - 0.07 * abs(fj);
+      float sj = sj0 - 0.07 * abs(fj);
       vec2 tip = c + dir * CT_LEN * (sj - 0.5) + side * fj * CT_GAP * (1.0 + 0.3 * sj);
-      vec4 tl = ctTalon(q, tip, dir, 0.12, 0.0, px);
-      claw = mix(claw, tl, tl.a);
+      vec4 tl = ctTalon(q, tip, dir, CT_TALON, 0.0, px);
+      claw = mix(claw, vec4(tl.rgb, tl.a * fade), tl.a * fade);
     }
   }
   if (t > 0.0) {
@@ -2112,7 +2154,7 @@ vec3 transition(vec2 uv, float p) {
       vec2 tan2 = vec2(nf.y, -nf.x);
       for (int j = 0; j < 3; j++) {
         float fj = float(j) - 1.0;
-        vec4 tl = ctTalon(q, m + tan2 * fj * 0.09 + nf * 0.06, nf, 0.12, 1.0, px);
+        vec4 tl = ctTalon(q, m + tan2 * fj * 0.15 + nf * 0.06, nf, CT_TALON, 1.0, px);
         claw = mix(claw, tl, tl.a);
       }
     }

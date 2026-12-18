@@ -193,8 +193,8 @@ describe('built-in scenes', () => {
     }
   });
 
-  it('keeps post bloom off the 3D Bloom scenes only', () => {
+  it('keeps post bloom off the 3D Bloom scenes and Glass Rex', () => {
     const off = BUILT_IN_SCENES.filter((s) => s.bloom === 0).map((s) => s.id).sort();
-    expect(off).toEqual(['bloom-3d', 'bloom-chain', 'bloom-prism', 'bloom-vortex', 'petal-garden', 'petal-morph']);
+    expect(off).toEqual(['bloom-3d', 'bloom-chain', 'bloom-prism', 'bloom-vortex', 'glass-rex', 'petal-garden', 'petal-morph']);
   });
 });

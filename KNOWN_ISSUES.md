@@ -281,7 +281,9 @@ devices in Chromium.
   stills at 480x270 driven by synthetic beat times, not in motion or against real audio. On
   lavapipe `glass-rex` measured 28-160 ms a frame at 480x270 (very noisy between runs; the
   head fills much of the frame) and `chomp` 8-9 ms at 640x360, the most expensive transition.
-  Expect `glass-rex` to need render scale 0.75 or lower on integrated graphics. `chomp` times
+  Expect `glass-rex` to need render scale 0.75 or lower on integrated graphics. With its
+  snout squashed on the glass the impact frame took 25-27 ms against 19-23 ms for the lunge
+  before it at 640x360 on lavapipe (1.1-1.4x, noisy). `chomp` times
   its bites from `uSpan` (transition length in beats, new in `FrameState.xfadeBeats`) and
   assumes the cut starts on a beat; with an unknown span it assumes one bar. The glass cracks,
   shards and the white impact flash on each bite brighten small areas on every beat and were
@@ -291,20 +293,33 @@ devices in Chromium.
   later than with the other punch transitions. Not tried on real audio.
 - `egg-hatch`, `iris-peek` and `claw-tear` (transitions) were judged on stills at 512x288
   with `uSpan` 4 and 1 and two seeds, not in motion, on real scenes or against real audio.
-  On lavapipe they measured 0.5, 1.4-1.6 and 1.2-1.5 ms a frame at 640x360 in the transitions
+  On lavapipe they measured 0.6, 0.4-1.8 and 1.2-2.1 ms a frame at 640x360 in the transitions
   e2e. `iris-peek` and `egg-hatch` raymarch the rex head for part of their length (not in that
   mid-point timing) and will cost about as much as `chomp` there. Like `chomp` they time their
-  beats from `uSpan` and assume the cut starts on a beat. `iris-peek` goes fully black for part
-  of a beat before the rex bursts through; the slash flashes of `claw-tear` were not measured
-  against a flash-safety limit.
+  beats from `uSpan` and assume the cut starts on a beat.
 - The rex head is a baked 60x84x120 distance volume (CC0 Quaternius T-rex). It loads as an
   image, so `glass-rex` and the rex transitions draw no head until it has loaded (about
   220 kB). The jaw is cut from the head along a measured mouth line and hinges as one
-  piece; the flat cut at the back of the lower jaw shows when the mouth opens wide. The
-  transitions e2e binds no image, so it checks those transitions without the head; the
-  head was checked on stills from a scratch harness and in the HUD preview on lavapipe,
-  where frames with the head on screen took 12-23 ms at 512x288 (noisy). Not measured on
-  a GPU.
+  piece; the flat cut at the back of the lower jaw was reported when the mouth opens wide,
+  but was not found again in a profile frame or a 0.85-0.9 rad roar, so it is still open.
+  The transitions e2e binds the volume and checks that `chomp`, `egg-hatch` and `iris-peek`
+  draw the head. Not measured on a GPU.
+- The rex 4th-wall moments were reworked in December 2026 and judged on stills and frame
+  sequences on lavapipe only (`apps/web/e2e/dino.spec.ts`: 320x180 raw frames, their contact
+  sheets and three 1280x720 output-window screenshots), not in motion, against real audio or
+  on a GPU. `glass-rex` has no post bloom (`bloom: 0`) at exposure 1.6; on the real composite
+  at the demo level the mean luma of 24 output frames was 51-53 against 48 with bloom at 1.28,
+  so it is a few percent brighter than before rather than level. Its snout is spread 1.6x
+  where it meets the glass and held there for 0.2 beats (0.32 on a bar line); the pale
+  pressed patch covers 11-20 % of the frame and is not HDR. It, the cream egg shell and the
+  light lines through the iris card were not measured against a flash-safety limit. The bar
+  accent reads `uDownbeat` to tell a bar line from a beat; that was checked at 128 BPM in 4/4
+  only. While the hold lasts on a bar line the jaw starts to open, and the teeth that cross
+  the screen plane show as separate cones over the backdrop. The transitions still get the
+  composite bloom: taking it off them needs an optional `bloom` field on `TransitionDef`,
+  read in `ShowState` where the scenes' `bloom` is blended and ramped back in over the last
+  quarter of the cut. `Glass Rex plays in the output window` asserts nothing about the pose;
+  two of sixteen extra frames showed the pressed snout.
 - The stag (`lumen-stag`, and `forest-moon`, where it now and then crosses the clearing)
   is a baked side-view sprite: it can only be seen side on and its legs blend between 16
   frames, so fast tempos show some ghosting. Its stride is not matched to how far it

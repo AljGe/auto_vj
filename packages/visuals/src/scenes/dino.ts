@@ -12,9 +12,10 @@ export const REX_IMAGE: SceneImage = { url: 'models/rex-head.png', encoding: 'li
 /**
  * Self-contained GLSL (every name starts with `dn`). Define DN_TEX (the sampler
  * holding REX_IMAGE) and DN_READY (true once it has loaded) first, set `dnPose`
- * and call `dnRender`. Head space: snout towards -z, up +y, about 2.9 long; the
- * world camera sits at the origin looking down +z. `glass` is the world z of
- * the screen surface the head squashes flat against.
+ * and call `dnRender`; its `squash` (0..1.3) spreads the head on the glass and
+ * the transitions pass 0. Head space: snout towards -z, up +y, about 2.9 long;
+ * the world camera sits at the origin looking down +z. `glass` is the world z
+ * of the screen surface the head squashes flat against.
  */
 export const DINO_HEAD = `
 struct DinoPose {
@@ -26,6 +27,7 @@ struct DinoPose {
 };
 DinoPose dnPose;
 float dnMat;
+float dnSquash;
 mat3 dnInvRot;
 vec2 dnJawCS;
 
@@ -88,9 +90,23 @@ const vec3 DN_NECK1 = vec3(0.0, -2.0, 2.6);
 // Where the lips meet; the lower jaw is everything under it in front of the hinge.
 float dnLips(float z) { return mix(-0.27, -0.08, smoothstep(-0.25, 0.3, z)) - 0.05 * smoothstep(0.35, 0.6, z); }
 vec3 dnSample;
+// The point of the unsquashed head that lands on w: from the glass back, the head is spread
+// from the snout axis by up to 0.6 * squash (the spread builds up over the 0.5 in front of
+// the glass), so a squashing head comes out fat where it meets the glass. squash 0 is the identity.
+vec3 dnUnsquash(vec3 w, float squash) {
+  float d = w.z - (dnPose.glass - 0.5);
+  if (squash <= 0.001 || d <= 0.0) return w;
+  vec2 c = (dnPose.pos + dnToWorld(vec3(0.0, -0.05, -1.25 - d))).xy;
+  return vec3(c + (w.xy - c) / (1.0 + 0.6 * squash * min(d / 0.5, 1.0)), w.z);
+}
+// Distances inside the spread zone are shorter by the spread; marching needs that scale.
+float dnScale(vec3 w, float squash) {
+  float d = w.z - (dnPose.glass - 0.5);
+  return squash <= 0.001 || d <= 0.0 ? 1.0 : 1.0 + 0.6 * squash * min(d / 0.5, 1.0);
+}
 // Materials: 0 skin, 1 lower jaw, 2 teeth, 3 eye, 4 inside of the mouth, 5 pressed on the glass.
-float dnHead(vec3 w) {
-  vec3 p = dnToLocal(w);
+float dnHeadRaw(vec3 u) {
+  vec3 p = dnToLocal(u);
   vec3 j = dnRotJaw(p - DN_HINGE) + DN_HINGE;
   float neck = dnCap(p, DN_NECK0, DN_NECK1, 0.4, 0.62);
   float boxP = dnBox(p);
@@ -126,6 +142,9 @@ float dnHead(vec3 w) {
   else if (dnMat < 2.0 && dnSample.z > 0.5) dnMat = 4.0;
   return r;
 }
+float dnHead(vec3 w) {
+  return dnHeadRaw(dnUnsquash(w, dnSquash)) / dnScale(w, dnSquash);
+}
 float dnMap(vec3 w) {
   float r = dnHead(w);
   float g = dnPose.glass - w.z;
@@ -139,13 +158,14 @@ vec3 dnNormal(vec3 w) {
 }
 // rgb and coverage. px: pixel size at unit distance. jank 0..1: faceted
 // normals and posterized light, the mid-2000s box-art look.
-vec4 dnRender(vec3 ro, vec3 rd, float px, vec3 rim, vec3 fill, float jank) {
+vec4 dnRender(vec3 ro, vec3 rd, float px, vec3 rim, vec3 fill, float jank, float squash) {
   vec3 oc = ro - dnPose.pos;
   float b = dot(oc, rd);
   if (!(DN_READY)) return vec4(0.0);
   float h = b * b - dot(oc, oc) + 11.0;
   if (h < 0.0) return vec4(0.0);
   dnPreparePose();
+  dnSquash = squash;
   float t = max(-b - sqrt(h), 0.0);
   float tmax = -b + sqrt(h);
   float best = 1e9;
@@ -162,7 +182,7 @@ vec4 dnRender(vec3 ro, vec3 rd, float px, vec3 rim, vec3 fill, float jank) {
   vec3 w = ro + rd * t;
   vec3 n = dnNormal(w);
   vec3 ns = normalize(mix(n, normalize(floor(n * 2.5 + 0.5)), jank * 0.8));
-  vec3 l = dnToLocal(w);
+  vec3 l = dnToLocal(dnUnsquash(w, dnSquash));
   vec3 lm = vec3(abs(l.x), l.yz);
   vec3 nl = dnInvRot * n;
   float spec = 0.45, shin = 18.0, emit = 0.0;
@@ -189,9 +209,9 @@ vec4 dnRender(vec3 ro, vec3 rd, float px, vec3 rim, vec3 fill, float jank) {
     alb = mix(alb, vec3(0.08, 0.22, 0.06), stripe * 0.7);
     alb = mix(alb, vec3(0.8, 0.68, 0.36), smoothstep(-0.3, -0.75, nl.y) * (mat == 1.0 ? 1.0 : step(-0.3, -l.y)));
     if (mat == 5.0) {
-      float pen = clamp(-dnHead(w) / 0.06, 0.0, 1.0);
-      alb = mix(alb * 0.35, mix(alb, vec3(0.9, 0.85, 0.7), 0.45) * 1.3, pen);
-      spec = 1.6;
+      float pen = clamp(-dnHead(w) * dnScale(w, dnSquash) / 0.06, 0.0, 1.0);
+      alb = mix(alb * 0.35, mix(alb, vec3(0.84, 0.8, 0.68), 0.5), pen);
+      spec = 1.2;
       shin = 60.0;
     }
   }
@@ -200,7 +220,8 @@ vec4 dnRender(vec3 ro, vec3 rd, float px, vec3 rim, vec3 fill, float jank) {
   vec3 L3 = normalize(vec3(0.2, -0.8, -0.3));
   float dif = max(dot(ns, L1), 0.0);
   dif = mix(dif, floor(dif * 4.0 + 0.5) / 4.0, jank);
-  float occ = clamp(0.25 + 0.75 * dnMap(w + n * 0.2) / 0.2, 0.0, 1.0);
+  vec3 wao = w + n * 0.2;
+  float occ = clamp(0.25 + 0.75 * dnMap(wao) * dnScale(wao, dnSquash) / 0.2, 0.0, 1.0);
   vec3 col = alb * (vec3(1.35, 1.12, 0.85) * dif + fill * 0.45 * max(dot(ns, L3), 0.0) + 0.1) * occ;
   float fres = pow(max(1.0 - max(dot(-rd, n), 0.0), 1e-6), 3.0);
   col += rim * fres * (0.8 + 1.4 * max(dot(ns, L2), 0.0)) * (0.4 + 0.6 * occ);
@@ -214,9 +235,11 @@ vec4 dnRender(vec3 ro, vec3 rd, float px, vec3 rim, vec3 fill, float jank) {
 /**
  * Glass Rex: a giant T-rex head behind the LED wall headbangs into the glass
  * on every beat: it rears up roaring, lunges, snaps its jaws shut on the beat
- * and squashes its snout flat on the screen, which cracks where it hit. The
- * cracks of the last four beats linger. Backdrop: box-art sunburst, lava
- * horizon and a neon grid floor. Params: lunge, cracks, jank.
+ * and splats its snout flat and wide on the screen and springs back; the hit
+ * that opens a bar is the harder one and stays down longer. The screen cracks
+ * where it hit and the cracks of the last four beats linger. Backdrop:
+ * box-art sunburst, lava horizon and a neon grid floor. No post bloom.
+ * Params: lunge, cracks, jank.
  */
 const GLASS_REX = `${COMMON}
 #define DN_TEX iChannel1
@@ -234,16 +257,23 @@ vec2 grAim(float k) {
 float grLunge(float ph) {
   return max(pow(max(smoothstep(0.45, 1.0, ph), 1e-6), 3.0), exp(-ph * 9.0));
 }
+float grSquash;
+float grBar;
+// Squash on the glass, its spring-back and the bar accent of the beat being hit.
 void grPose(float bt, float reach) {
   float n = floor(bt);
   float ph = fract(bt);
   float c = grLunge(ph);
+  // This beat opened a bar when the downbeat pulse, undone by its decay since the beat, is still high.
+  grBar = step(0.5, uDownbeat * exp(ph * 60.0 / (0.2 * max(uBpm, 20.0))));
+  grSquash = max(smoothstep(0.92, 1.0, ph), 1.0 - smoothstep(0.06, mix(0.2, 0.32, grBar), ph)) * mix(1.0, 1.3, grBar);
   vec2 s = mix(grAim(n), grAim(n + 1.0), smoothstep(0.2, 0.8, ph));
   dnPose.yaw = clamp(s.x * 4.0, -1.0, 1.0) * (1.0 - 0.45 * c);
   dnPose.pitch = 0.32 * smoothstep(0.2, 0.65, ph) * (1.0 - smoothstep(0.8, 1.0, ph)) - 0.15 * c;
   dnPose.jaw = 0.05 + 0.72 * smoothstep(0.12, 0.5, ph) * (1.0 - smoothstep(0.86, 0.99, ph));
   dnPose.glass = GR_GLASS;
-  float zt = GR_GLASS - 0.06 + (1.0 - c) * reach;
+  // Squashing, the head is held on the glass and pushed on until the snout is pressed 0.04 into it.
+  float zt = GR_GLASS - 0.06 + (1.0 - max(c, grSquash)) * reach - grSquash * 0.04;
   dnPose.pos = vec3(s * zt / GR_F, zt) - dnToWorld(vec3(0.0, -0.05, -1.25));
 }
 // Spider crack around c on the glass; age in beats.
@@ -309,13 +339,13 @@ void mainImage(out vec4 outColor, in vec2 fragCoord) {
   float ph = fract(bt);
   float reach = mix(0.8, 2.2, uParams[0]);
   float jolt = exp(-ph * 10.0);
-  vec2 shake = (hash22(vec2(floor(uSceneTime * 40.0), 3.0)) - 0.5) * 0.025 * jolt * uParams[0];
+  grPose(bt, reach);
+  vec2 shake = (hash22(vec2(floor(uSceneTime * 40.0), 3.0)) - 0.5) * 0.025 * jolt * uParams[0] * (1.0 + 0.6 * grBar);
   q += shake;
   vec3 col = grBackdrop(q);
-  grPose(bt, reach);
   vec3 rim = mix(vec3(0.3, 0.9, 1.4), rich(uPalette[2], 0.9) * 1.3, 0.4);
   vec3 fill = mix(vec3(0.9, 0.2, 1.0), rich(uPalette[1], 0.8), 0.4);
-  vec4 dino = dnRender(vec3(0.0), normalize(vec3(q, GR_F)), px / GR_F, rim, fill, uParams[2]);
+  vec4 dino = dnRender(vec3(0.0), normalize(vec3(q, GR_F)), px / GR_F, rim, fill, uParams[2], grSquash);
   col = mix(col, dino.rgb, dino.a);
 
   float cracks = 0.0;
@@ -345,7 +375,8 @@ export const DINO_SCENES: SceneSpec[] = [
     styles: ['extinct'],
     feedback: false,
     enabled: true,
-    exposure: 1.28,
+    bloom: 0,
+    exposure: 1.6,
     params: [param('Lunge', 0.6), param('Cracks', 0.6), param('Jank', 0.7)],
     images: [REX_IMAGE],
     source: GLASS_REX,
