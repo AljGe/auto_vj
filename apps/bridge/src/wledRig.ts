@@ -280,12 +280,12 @@ function cutMarkerAt(fx: string, u: number, cutT: number, idx: number, nowMs: nu
 /** Perceptual gamma for linear UDP input (`live.no-gc: true` on WLED). */
 function gammaRgb(v: number): number {
   if (v <= 0.004) return 0;
-  return clamp255(Math.pow(clamp01(v), 2.1) * 255);
+  return clamp255(Math.pow(clamp01(v), 1.35) * 255);
 }
 
 function gammaW(v: number): number {
   if (v <= 0.004) return 0;
-  return clamp255(Math.pow(clamp01(v), 1.9) * 255);
+  return clamp255(Math.pow(clamp01(v), 1.25) * 255);
 }
 
 /** Estimates total controller + LED draw in mA for a 4-byte-per-pixel RGBW frame. */
@@ -419,18 +419,18 @@ function renderZoneTest(
   }
 
   forZone(rig.rodUpper, leds, (idx) => {
-    addPixel(accent, idx, 0, 0.85, 0.95, 0);
+    addPixel(accent, idx, 0, 0.65, 0.75, 0);
   });
   forZone(rig.rodLower, leds, (idx) => {
-    addPixel(accent, idx, 0.95, 0, 0.85, 0);
+    addPixel(accent, idx, 0.75, 0, 0.65, 0);
   });
   const roomLen = Math.max(1, Math.floor(rig.room.len));
   forZone(rig.room, leds, (idx, k, u) => {
-    // Dim blue bed across the whole 5m strip confirms every pixel is reachable.
-    addPixel(wash, idx, 0.0, 0.05, 0.32, 0);
-    // Amber Front anchor (near DJ booth/rod), Green Back anchor (far end of 5m strip).
-    if (k < 5) addPixel(accent, idx, 0.95, 0.45, 0.0, 0);
-    else if (k >= roomLen - 5) addPixel(accent, idx, 0.0, 0.95, 0.35, 0);
+    // Visible blue bed across the whole 5m strip confirms every pixel is reachable.
+    addPixel(wash, idx, 0.0, 0.0, 0.24, 0);
+    // Amber Front anchor (first 5 px near DJ booth), Green Back anchor (last 6 px at far end).
+    if (k < 5) addPixel(accent, idx, 0.95, 0.42, 0.0, 0);
+    else if (k >= roomLen - 6) addPixel(accent, idx, 0.0, 0.95, 0.2, 0);
     const comet = Math.exp(-Math.abs(u - sweep) * 14);
     if (comet > 0.05) addPixel(accent, idx, 0, 0, 0, comet);
   });
@@ -614,11 +614,11 @@ export function renderRigRgbw(
         switch (dir) {
           case 'AMBIENT': {
             const drift = isUpper ? slowClock : 1 - slowClock;
-            const orb = Math.exp(-Math.pow(Math.sin(Math.PI * (u - drift)), 2) * 14);
-            wr = (dark[0] * 0.14 + base[0] * orb * 0.55) * dualityWash;
-            wg = (dark[1] * 0.14 + base[1] * orb * 0.55) * dualityWash;
-            wb = (dark[2] * 0.14 + base[2] * orb * 0.55) * dualityWash;
-            const glint = hash(idx, Math.floor(nowMs / 150)) > 0.92 ? air * 0.75 : 0;
+            const orb = Math.exp(-Math.pow(Math.sin(Math.PI * (u - drift)), 2) * 10);
+            wr = (dark[0] * 0.28 + base[0] * orb * 0.85) * dualityWash;
+            wg = (dark[1] * 0.28 + base[1] * orb * 0.85) * dualityWash;
+            wb = (dark[2] * 0.28 + base[2] * orb * 0.85) * dualityWash;
+            const glint = hash(idx, Math.floor(nowMs / 150)) > 0.91 ? Math.max(0.35, air) * 0.85 : 0;
             aw = glint * dualityWhite;
             break;
           }
@@ -750,22 +750,22 @@ export function renderRigRgbw(
     } else {
       switch (dir) {
         case 'AMBIENT': {
-          // Sparse longitudinal Front->Back breathing waves (~65% negative space).
-          const wave = Math.max(0, Math.sin(TAU * (u * 2.5 - slowClock)));
-          const lobe = Math.pow(wave, 2.8) * (0.35 + 0.65 * Math.max(mid, air));
-          wr = (dark[0] * 0.06 + base[0] * lobe * 0.55) * dualityWash;
-          wg = (dark[1] * 0.06 + base[1] * lobe * 0.55) * dualityWash;
-          wb = (dark[2] * 0.06 + base[2] * lobe * 0.55) * dualityWash;
-          const star = hash(idx, Math.floor(nowMs / 180)) > 0.955 ? air * 0.65 : 0;
+          // Longitudinal Front->Back breathing waves across the full 5m room strip.
+          const wave = Math.max(0, Math.sin(TAU * (u * 2.0 - slowClock)));
+          const lobe = Math.pow(wave, 1.8) * (0.55 + 0.45 * Math.max(mid, air));
+          wr = (dark[0] * 0.16 + base[0] * lobe * 0.85) * dualityWash;
+          wg = (dark[1] * 0.16 + base[1] * lobe * 0.85) * dualityWash;
+          wb = (dark[2] * 0.16 + base[2] * lobe * 0.85) * dualityWash;
+          const star = hash(idx, Math.floor(nowMs / 180)) > 0.945 ? Math.max(0.3, air) * 0.8 : 0;
           aw = star * dualityWhite;
           break;
         }
         case 'COOLDOWN': {
           // Smooth receding Front->Back tide dissolving into dark room ambience.
-          const tide = Math.pow(0.5 + 0.5 * Math.sin(TAU * (u * 1.5 - slowClock * 1.5)), 2.4);
-          wr = (dark[0] * 0.08 + br * tide * (0.28 + 0.35 * mid)) * dualityWash;
-          wg = (dark[1] * 0.08 + bg * tide * (0.28 + 0.35 * mid)) * dualityWash;
-          wb = (dark[2] * 0.08 + bb * tide * (0.28 + 0.35 * mid)) * dualityWash;
+          const tide = Math.pow(0.5 + 0.5 * Math.sin(TAU * (u * 1.5 - slowClock * 1.5)), 1.7);
+          wr = (dark[0] * 0.16 + br * tide * (0.48 + 0.4 * mid)) * dualityWash;
+          wg = (dark[1] * 0.16 + bg * tide * (0.48 + 0.4 * mid)) * dualityWash;
+          wb = (dark[2] * 0.16 + bb * tide * (0.48 + 0.4 * mid)) * dualityWash;
           break;
         }
         case 'BUILDUP': {
@@ -814,34 +814,34 @@ export function renderRigRgbw(
           }
           // Traveling kick comet shooting Front -> Back from the rod.
           const kickHead = phase * 1.15;
-          const kickWave = kick * Math.exp(-Math.abs(u - kickHead) * 16);
-          wr = (dark[0] * 0.06 + br * zoneEnergy * 0.45) * dualityWash;
-          wg = (dark[1] * 0.06 + bg * zoneEnergy * 0.45) * dualityWash;
-          wb = (dark[2] * 0.06 + bb * zoneEnergy * 0.45) * dualityWash;
-          ar = bright[0] * zoneEnergy * 0.7 + palAccent[0] * kickWave * 0.95;
-          ag = bright[1] * zoneEnergy * 0.7 + palAccent[1] * kickWave * 0.9;
-          ab = bright[2] * zoneEnergy * 0.7 + palAccent[2] * kickWave * 0.85;
-          const snareBlock = snare > 0.35 && ((zone + beatIdx) & 1) === 1 ? snare * 0.65 * bevel : 0;
-          aw = clamp01(kickWave * 0.45 + snareBlock + whiteRim + (zone === 0 ? downbeat * 0.55 : 0)) * dualityWhite;
+          const kickWave = kick * Math.exp(-Math.abs(u - kickHead) * 12);
+          wr = (dark[0] * 0.12 + br * zoneEnergy * 0.65) * dualityWash;
+          wg = (dark[1] * 0.12 + bg * zoneEnergy * 0.65) * dualityWash;
+          wb = (dark[2] * 0.12 + bb * zoneEnergy * 0.65) * dualityWash;
+          ar = bright[0] * zoneEnergy * 0.85 + palAccent[0] * kickWave * 1.0;
+          ag = bright[1] * zoneEnergy * 0.85 + palAccent[1] * kickWave * 0.95;
+          ab = bright[2] * zoneEnergy * 0.85 + palAccent[2] * kickWave * 0.9;
+          const snareBlock = snare > 0.3 && ((zone + beatIdx) & 1) === 1 ? snare * 0.75 * bevel : 0;
+          aw = clamp01(kickWave * 0.55 + snareBlock + whiteRim + (zone === 0 ? downbeat * 0.65 : 0)) * dualityWhite;
           break;
         }
         case 'GROOVE':
         default: {
           // Segmented 1m architectural color blocks + Front->Back kick wave!
           const activeZone = (zone + barIdx) % 5;
-          const blockOn = activeZone === 0 || activeZone === 2;
+          const blockOn = activeZone === 0 || activeZone === 2 || activeZone === 4;
           const pat = patternAt(state.pattern, u, phase, k, nowMs, state);
           const kickHead = phase * 1.15;
-          const kickWave = (0.35 + 0.65 * kick) * Math.exp(-Math.abs(u - kickHead) * 14) * Math.max(kick, 0.25);
-          wr = (dark[0] * 0.06 + br * (blockOn ? 0.32 * bevel : 0.04)) * dualityWash;
-          wg = (dark[1] * 0.06 + bg * (blockOn ? 0.32 * bevel : 0.04)) * dualityWash;
-          wb = (dark[2] * 0.06 + bb * (blockOn ? 0.32 * bevel : 0.04)) * dualityWash;
-          ar = bright[0] * pat * 0.45 * bevel + palAccent[0] * kickWave * 0.85;
-          ag = bright[1] * pat * 0.45 * bevel + palAccent[1] * kickWave * 0.8;
-          ab = bright[2] * pat * 0.45 * bevel + palAccent[2] * kickWave * 0.75;
+          const kickWave = (0.45 + 0.55 * kick) * Math.exp(-Math.abs(u - kickHead) * 11) * Math.max(kick, 0.35);
+          wr = (dark[0] * 0.14 + br * (blockOn ? 0.58 * bevel : 0.12)) * dualityWash;
+          wg = (dark[1] * 0.14 + bg * (blockOn ? 0.58 * bevel : 0.12)) * dualityWash;
+          wb = (dark[2] * 0.14 + bb * (blockOn ? 0.58 * bevel : 0.12)) * dualityWash;
+          ar = bright[0] * pat * 0.72 * bevel + palAccent[0] * kickWave * 0.95;
+          ag = bright[1] * pat * 0.72 * bevel + palAccent[1] * kickWave * 0.9;
+          ab = bright[2] * pat * 0.72 * bevel + palAccent[2] * kickWave * 0.85;
           // Crisp pure-W accents on front/back rim during snare + downbeat front anchor.
-          const rimSnare = (zone === 0 || zone === 4) ? snare * 0.55 * bevel : 0;
-          aw = clamp01(rimSnare + (u < 0.16 ? downbeat * 0.45 : 0)) * dualityWhite;
+          const rimSnare = (zone === 0 || zone === 4) ? snare * 0.68 * bevel : 0;
+          aw = clamp01(rimSnare + (u < 0.16 ? downbeat * 0.55 : 0)) * dualityWhite;
           break;
         }
       }

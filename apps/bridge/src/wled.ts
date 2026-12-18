@@ -548,8 +548,14 @@ export interface WledSinkOptions {
   leds: number;
   /** Frames per second; WLED's own limit is about 43. */
   fps?: number;
-  /** Whether the target strip has a dedicated W channel (uses DRGBW). */
+  /** Whether the target strip has a dedicated W channel. */
   rgbw?: boolean;
+  /**
+   * WLED bus auto-white mode (`hw.led.ins[].rgbwm`): 0 = Manual/None (raw
+   * DRGBW drives W directly), 2 = Accurate (DRGB equal-RGB is extracted by
+   * WLED onto the pure W diode; raw DRGBW W=255 with RGB=0 gets wiped to 0).
+   */
+  autoWhiteMode?: number;
   /** Spatial fixture layout; defaults to single bar unless specified. */
   rig?: WledRigConfig;
   /** ABL power ceiling parameters for RGBW rendering. */
@@ -575,6 +581,7 @@ export class WledSink {
   private readonly leds: number;
   private readonly fps: number;
   private readonly rgbw: boolean;
+  private readonly autoWhiteMode: number;
   private rig: WledRigConfig;
   private readonly power: WledPowerConfig;
   private readonly send: (packet: Buffer) => void;
@@ -591,6 +598,10 @@ export class WledSink {
     );
     this.fps = Math.min(60, Math.max(1, options.fps ?? 40));
     this.rgbw = Boolean(options.rgbw);
+    this.autoWhiteMode =
+      typeof options.autoWhiteMode === 'number' && Number.isFinite(options.autoWhiteMode)
+        ? Math.floor(options.autoWhiteMode)
+        : 2;
     this.rig = options.rig
       ? normalizeRigConfig(options.rig, this.leds) ?? defaultRigForHardware(this.leds, this.rgbw)
       : defaultRigForHardware(this.leds, false);
@@ -642,7 +653,12 @@ export class WledSink {
   packets(nowMs: number): Buffer[] {
     if (this.rgbw || this.rig.mode === 'party-rod-room') {
       const rgbw = this.frameRgbw(nowMs);
-      return this.rgbw ? encodeRealtimeRgbw(rgbw) : encodeRealtime(foldRgbwToRgb(rgbw));
+      // In WLED's Accurate/Auto-white modes (rgbwm != 0), WLED computes
+      // w = min(r,g,b) and strips RGB, so sending DRGB with W folded into
+      // equal RGB drives the dedicated W diode at 100% while keeping saturated
+      // hues at W=0. Only send raw DRGBW when autoWhiteMode === 0 (Manual).
+      if (this.rgbw && this.autoWhiteMode === 0) return encodeRealtimeRgbw(rgbw);
+      return encodeRealtime(foldRgbwToRgb(rgbw));
     }
     return encodeRealtime(this.frame(nowMs));
   }
@@ -860,8 +876,10 @@ export interface WledTarget {
   mac?: string;
   /** Device name from `/json/info`. */
   name?: string;
-  /** True when the strip exposes a dedicated W channel (uses DRGBW). */
+  /** True when the strip exposes a dedicated W channel. */
   rgbw?: boolean;
+  /** WLED auto-white mode (`0` Manual DRGBW, `2` Accurate DRGB->W extraction). */
+  autoWhiteMode?: number;
   /** Automatic Brightness Limiter ceiling in mA, from `/json/info`. */
   maxPowerMa?: number;
   /** Per-pixel full-RGBW draw in mA, from `/json/cfg`. */
@@ -937,6 +955,7 @@ export class WledController {
       leds: target.leds,
       fps: target.fps,
       rgbw: target.rgbw,
+      autoWhiteMode: target.autoWhiteMode,
       rig: target.rig,
       power:
         target.maxPowerMa !== undefined || target.ledMa !== undefined
@@ -1121,6 +1140,8 @@ export interface WledDevice {
   name?: string;
   /** True when WLED reports an RGBW bus (`leds.rgbw`). */
   rgbw?: boolean;
+  /** Bus auto-white mode from `/json/cfg` (`hw.led.ins[].rgbwm`). */
+  autoWhiteMode?: number;
   /** Automatic Brightness Limiter ceiling in mA (`leds.maxpwr`). */
   maxPowerMa?: number;
   /** Per-pixel full-RGBW draw in mA (`hw.led.ins[].ledma`). */
@@ -1168,6 +1189,7 @@ export async function detectWled(host: string, httpPort = 80, timeoutMs = 1500):
     // Best-effort hardware bus readout from `/json/cfg` for auto-selecting multi-zone rigs.
     let buses: WledBusInfo[] | undefined;
     let ledMa: number | undefined;
+    let autoWhiteMode: number | undefined;
     if (rgbw !== undefined || maxPowerMa !== undefined) {
       try {
         const cfgRes = await fetch(`http://${host}:${httpPort}/json/cfg`, {
@@ -1182,13 +1204,28 @@ export async function detectWled(host: string, httpPort = 80, timeoutMs = 1500):
             const parsed: WledBusInfo[] = [];
             for (const entry of ins) {
               if (typeof entry !== 'object' || entry === null) continue;
-              const bus = entry as { start?: unknown; len?: unknown; rev?: unknown; ledma?: unknown };
+              const bus = entry as {
+                start?: unknown;
+                len?: unknown;
+                rev?: unknown;
+                ledma?: unknown;
+                rgbwm?: unknown;
+              };
               if (typeof bus.start === 'number' && typeof bus.len === 'number' && bus.len > 0) {
                 const busMa =
                   typeof bus.ledma === 'number' && Number.isFinite(bus.ledma) && bus.ledma > 0
                     ? Math.floor(bus.ledma)
                     : undefined;
                 if (busMa !== undefined && ledMa === undefined) ledMa = busMa;
+                if (
+                  autoWhiteMode === undefined &&
+                  typeof bus.rgbwm === 'number' &&
+                  Number.isFinite(bus.rgbwm) &&
+                  bus.rgbwm >= 0 &&
+                  bus.rgbwm <= 10
+                ) {
+                  autoWhiteMode = Math.floor(bus.rgbwm);
+                }
                 parsed.push({
                   start: Math.max(0, Math.floor(bus.start)),
                   len: Math.floor(bus.len),
@@ -1211,6 +1248,7 @@ export async function detectWled(host: string, httpPort = 80, timeoutMs = 1500):
       ...(typeof info.mac === 'string' && info.mac !== '' ? { mac: info.mac } : {}),
       ...(typeof info.name === 'string' && info.name !== '' ? { name: info.name } : {}),
       ...(rgbw !== undefined ? { rgbw } : {}),
+      ...(autoWhiteMode !== undefined ? { autoWhiteMode } : {}),
       ...(maxPowerMa !== undefined ? { maxPowerMa } : {}),
       ...(ledMa !== undefined ? { ledMa } : {}),
       ...(fps !== undefined ? { fps } : {}),

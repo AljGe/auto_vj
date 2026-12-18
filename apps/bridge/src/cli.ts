@@ -75,7 +75,10 @@ function buildWledTarget(
   host: string,
   httpPort: number,
   detected: WledDevice | null,
-  fallback: Pick<WledTarget, 'leds' | 'port' | 'fps' | 'mac' | 'name' | 'rgbw' | 'maxPowerMa' | 'ledMa' | 'rig'> | null,
+  fallback: Pick<
+    WledTarget,
+    'leds' | 'port' | 'fps' | 'mac' | 'name' | 'rgbw' | 'autoWhiteMode' | 'maxPowerMa' | 'ledMa' | 'rig'
+  > | null,
 ): WledTarget {
   const leds = parseCount(
     flag('--wled-leds') ?? String(detected?.leds ?? fallback?.leds ?? 30),
@@ -92,6 +95,7 @@ function buildWledTarget(
   const mac = detected?.mac ?? fallback?.mac;
   const name = detected?.name ?? fallback?.name;
   const rgbw = detected?.rgbw ?? fallback?.rgbw;
+  const autoWhiteMode = detected?.autoWhiteMode ?? fallback?.autoWhiteMode;
   const maxPowerMa = detected?.maxPowerMa ?? fallback?.maxPowerMa;
   const ledMa = detected?.ledMa ?? fallback?.ledMa;
   const rigFlag = flag('--wled-rig');
@@ -111,6 +115,7 @@ function buildWledTarget(
     ...(name ? { name } : {}),
     ...(fps !== undefined ? { fps } : {}),
     ...(rgbw !== undefined ? { rgbw } : {}),
+    ...(autoWhiteMode !== undefined ? { autoWhiteMode } : {}),
     ...(maxPowerMa !== undefined ? { maxPowerMa } : {}),
     ...(ledMa !== undefined ? { ledMa } : {}),
     ...(rig ? { rig } : {}),
@@ -218,6 +223,10 @@ async function loadConfig(path: string): Promise<BridgeConfig> {
     const mac = 'mac' in wled && typeof wled.mac === 'string' && wled.mac !== '' ? wled.mac : undefined;
     const name = 'name' in wled && typeof wled.name === 'string' && wled.name !== '' ? wled.name : undefined;
     const rgbw = 'rgbw' in wled && typeof wled.rgbw === 'boolean' ? wled.rgbw : undefined;
+    const autoWhiteMode =
+      'autoWhiteMode' in wled && typeof wled.autoWhiteMode === 'number' && Number.isInteger(wled.autoWhiteMode)
+        ? wled.autoWhiteMode
+        : undefined;
     const maxPowerMa =
       'maxPowerMa' in wled && typeof wled.maxPowerMa === 'number' && wled.maxPowerMa > 0
         ? Math.floor(wled.maxPowerMa)
@@ -237,6 +246,7 @@ async function loadConfig(path: string): Promise<BridgeConfig> {
         ...(mac !== undefined ? { mac } : {}),
         ...(name !== undefined ? { name } : {}),
         ...(rgbw !== undefined ? { rgbw } : {}),
+        ...(autoWhiteMode !== undefined ? { autoWhiteMode } : {}),
         ...(maxPowerMa !== undefined ? { maxPowerMa } : {}),
         ...(ledMa !== undefined ? { ledMa } : {}),
         ...(rig !== undefined ? { rig } : {}),
