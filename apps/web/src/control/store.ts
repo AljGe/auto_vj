@@ -73,6 +73,29 @@ export interface TapSyncState {
   applied: boolean;
 }
 
+export interface WledZoneSpanState {
+  start: number;
+  len: number;
+  reverse?: boolean;
+}
+
+export interface WledRigState {
+  mode: 'single' | 'party-rod-room';
+  rodUpper: WledZoneSpanState;
+  rodLower: WledZoneSpanState;
+  room: WledZoneSpanState;
+}
+
+export interface WledTargetState {
+  host: string;
+  leds: number;
+  mac?: string;
+  name?: string;
+  rgbw?: boolean;
+  maxPowerMa?: number;
+  rig?: WledRigState;
+}
+
 export interface AppState {
   ready: boolean;
   progress: number;
@@ -117,7 +140,7 @@ export interface AppState {
   bridge: { url: string; connected: boolean };
   /** WLED target and discovery, from the bridge's HTTP API. */
   wled: {
-    target: { host: string; leds: number; mac?: string; name?: string } | null;
+    target: WledTargetState | null;
     /** Device master brightness (0..1), read from WLED's JSON API. */
     deviceBrightness: number | null;
     /** Whether the bridge's last health check reached the device; null before the first. */
@@ -128,6 +151,8 @@ export interface AppState {
     scanned: boolean;
     /** A connect request is in flight. */
     connecting: boolean;
+    /** Brief status line for one-shot actions like zone test or saving presets. */
+    notice: string | null;
     error: string | null;
   };
   /** `scale`: scene resolution the output window renders at (null before it reports). */
@@ -244,6 +269,7 @@ export const INITIAL_STATE: AppState = {
     scanning: false,
     scanned: false,
     connecting: false,
+    notice: null,
     error: null,
   },
   output: { open: false, connected: false, fps: 0, webgl: true, scale: null, gpuTimed: false, refreshHz: null },

@@ -3,6 +3,35 @@
 State after the review and rework of December 2026. Everything here is either not
 fixed, not implemented, or implemented but never verified outside the test rig.
 
+## WLED 3-Zone RGBW Party Rig (December 2026)
+
+- Upgraded WLED output (`apps/bridge/src/wledRig.ts`, `wled.ts`, `server.ts`, `cli.ts`,
+  and HUD `WledCard.tsx`) with 4-channel DRGBW (`protocol = 3`, 570 B packets at 40 FPS),
+  perceptual gamma shaping (`2.1` RGB / `1.9` W for `live.no-gc: true`), two-tier ABL power
+  budgeting (protected pure-W/hero accents over elastic room wash, reserving 100 mA MCU +
+  1 mA/LED quiescent draw), 3-zone club/rave choreography (`rodUpper 0..20`, `rodLower 21..41`,
+  `room 42..141` Front→Back), 3-second zone test overlay, and 5 onboard fallback presets
+  (Presets 2–6; Preset 1 preserved).
+- Verified in unit tests (`apps/bridge/src/wled.test.ts` 43/43, `bridge.test.ts` 59/59,
+  all 126/126 bridge tests) and live against the ESP8266 WLED 16.0.1 controller at
+  `192.168.178.54`:
+  - `detectWled()` read `142` LEDs, `rgbw: true`, `maxPowerMa: 2050`, `ledMa: 75`, and buses
+    `[0..42, 42..142]`, auto-selecting `party-rod-room`.
+  - Live DRGBW streaming reported `live: true`, `lm: "UDP"`, `ZONE_TEST` at `1569 mA` and
+    `AMBIENT` at `261 mA`. (Note: an existing older bridge process from `/home/archliNix/auto_vj`
+    was concurrently sending un-budgeted DRGB packets during the live probe, interleaving
+    `2013 mA` readings during active states; stop the old bridge before running the upgraded
+    one for clean un-interleaved ABL measurements.)
+  - Onboard Presets `2..6` (`Party Idle`, `Warm Lounge`, `Rave Fallback`, `Clean White`,
+    `Blackout Ready`) saved via `/json` with `"o": true` and verified in `/presets.json`
+    with exact 3-segment boundaries (`0..21`, `21..42`, `42..142`), leaving Preset 1 (`Fire`)
+    untouched. Boot preset (`def.ps`) updated to Preset `2` (`Party Idle`, `bri: 220`), and
+    `cli.ts` now auto-enriches older saved `bridge.json` targets with `rgbw`, `maxPowerMa`,
+    and `rig` on startup.
+- Not yet verified by eye on real party music: live visual balance between the 1m rod and 5m
+  room strip across all six director states, pure-W strobe intensity in a dark room, and
+  un-interleaved `leds.pwr` peak readings with only the upgraded bridge running.
+
 ## Dog Showroom Velocity Zoom / Orbit (December 2026)
 
 - Replaced the five old garage car-commercial scenes (`dog-reveal`, `dog-stance`,

@@ -2,14 +2,24 @@ import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
+  buildPartyPresets,
+  compositeWithPowerBudget,
+  DEFAULT_POWER_CONFIG,
+  defaultRigForHardware,
   DRGB_MAX_LEDS,
+  DRGBW_MAX_LEDS,
   detectWled,
   encodeDnrgb,
   encodeDrgb,
+  encodeDrgbw,
   encodeRealtime,
+  encodeRealtimeRgbw,
+  estimateRgbwCurrentMa,
   initialWledState,
   MAX_WLED_LEDS,
+  PARTY_ROD_ROOM_RIG,
   renderBar,
+  renderRigRgbw,
   WledController,
   WledSink,
   type Rgb,
@@ -473,5 +483,194 @@ describe('detectWled', () => {
 
   it('returns null when the device is unreachable', async () => {
     expect(await detectWled('127.0.0.1', 1, 200)).toBeNull();
+  });
+
+  it('reads RGBW, power ceiling and multi-bus geometry from /json/info and /json/cfg', async () => {
+    const server = createServer((req, res) => {
+      res.setHeader('Content-Type', 'application/json');
+      if (req.url === '/json/cfg') {
+        res.end(
+          JSON.stringify({
+            hw: {
+              led: {
+                ins: [
+                  { start: 0, len: 42, rev: false, ledma: 75 },
+                  { start: 42, len: 100, rev: false, ledma: 75 },
+                ],
+              },
+            },
+          }),
+        );
+        return;
+      }
+      res.end(
+        JSON.stringify({
+          leds: { count: 142, rgbw: true, maxpwr: 2050, fps: 42 },
+          udpport: 21324,
+          mac: 'd48c4934f08c',
+          name: 'WLED',
+        }),
+      );
+    });
+    const listening = Promise.withResolvers<void>();
+    server.listen(0, '127.0.0.1', () => listening.resolve());
+    await listening.promise;
+    const port = (server.address() as AddressInfo).port;
+    try {
+      const detected = await detectWled('127.0.0.1', port);
+      expect(detected).toEqual({
+        leds: 142,
+        udpPort: 21324,
+        mac: 'd48c4934f08c',
+        name: 'WLED',
+        rgbw: true,
+        maxPowerMa: 2050,
+        ledMa: 75,
+        fps: 42,
+        buses: [
+          { start: 0, len: 42, reverse: false, ledMa: 75 },
+          { start: 42, len: 100, reverse: false, ledMa: 75 },
+        ],
+      });
+      expect(defaultRigForHardware(detected!.leds, detected!.rgbw, detected!.buses)).toEqual(PARTY_ROD_ROOM_RIG);
+    } finally {
+      server.close();
+    }
+  });
+});
+
+describe('DRGBW and 3-zone RGBW party rig', () => {
+  it('encodes DRGBW packets and falls back to DNRGB past 367 LEDs', () => {
+    const packet = encodeDrgbw(new Uint8Array([10, 20, 30, 255, 0, 0, 0, 128]), 2);
+    expect(packet[0]).toBe(3);
+    expect(packet[1]).toBe(2);
+    expect(packet.length).toBe(2 + 8);
+    expect([...packet.subarray(2)]).toEqual([10, 20, 30, 255, 0, 0, 0, 128]);
+    expect(() => encodeDrgbw(new Uint8Array((DRGBW_MAX_LEDS + 1) * 4))).toThrow(/367/);
+    const big = encodeRealtimeRgbw(new Uint8Array((DRGBW_MAX_LEDS + 10) * 4).fill(100));
+    expect(big[0][0]).toBe(4);
+  });
+
+  it('ducks background wash before hero accents to stay under the 2050 mA ABL ceiling', () => {
+    const n = 142;
+    const wash = new Float32Array(n * 4).fill(1); // ~10,650 mA if unbudgeted
+    const accent = new Float32Array(n * 4);
+    // Pure-W hero blinder on pixel 10 (center of Upper Rod).
+    accent[10 * 4 + 3] = 1;
+    const out = compositeWithPowerBudget(wash, accent, 1, DEFAULT_POWER_CONFIG);
+    const ma = estimateRgbwCurrentMa(out, DEFAULT_POWER_CONFIG);
+    expect(ma).toBeLessThanOrEqual(DEFAULT_POWER_CONFIG.maxPowerMa + 1);
+    // Protected pure-W accent stays at 100% (255), while room wash is ducked down.
+    expect(out[10 * 4 + 3]).toBe(255);
+    expect(out[80 * 4]).toBeLessThan(120);
+  });
+
+  it('renders pure-W flash-safe strobes without RGB bleed or exceeding ABL', () => {
+    const s = state({ bpm: 150, strobe: { on: true, subdivision: 4, maxHz: 3 } });
+    // At 3 Hz cap, t=0 is lit, t=170ms is dark, t=340ms is lit again.
+    const lit = renderRigRgbw(s, 0, 142, PARTY_ROD_ROOM_RIG, s, 1, DEFAULT_POWER_CONFIG);
+    const dark = renderRigRgbw(s, 170, 142, PARTY_ROD_ROOM_RIG, s, 1, DEFAULT_POWER_CONFIG);
+    expect(dark.every((v) => v === 0)).toBe(true);
+    // Every lit rod pixel uses pure W (R=G=B=0, W=255).
+    for (let i = 0; i < 42; i++) {
+      expect(lit[i * 4]).toBe(0);
+      expect(lit[i * 4 + 1]).toBe(0);
+      expect(lit[i * 4 + 2]).toBe(0);
+      expect(lit[i * 4 + 3]).toBe(255);
+    }
+    expect(estimateRgbwCurrentMa(lit, DEFAULT_POWER_CONFIG)).toBeLessThanOrEqual(DEFAULT_POWER_CONFIG.maxPowerMa + 1);
+  });
+
+  it('propagates a Front->Back pure-W shockwave on DROP and stays within ABL across all states', () => {
+    const states: WledState['director'][] = ['AMBIENT', 'GROOVE', 'BUILDUP', 'DROP', 'PEAK', 'COOLDOWN'];
+    for (const director of states) {
+      const s = state({
+        director,
+        beatDueMs: 0,
+        periodMs: 500,
+        downbeatDueMs: 0,
+        dropDueMs: director === 'DROP' ? 0 : null,
+        kick: 1,
+        snare: 0.9,
+        mid: 0.8,
+        air: 0.8,
+        tension: 0.9,
+        paletteFrom: RED,
+        paletteTo: RED,
+      });
+      const frame = renderRigRgbw(s, 60, 142, PARTY_ROD_ROOM_RIG, s, 1, DEFAULT_POWER_CONFIG);
+      expect(estimateRgbwCurrentMa(frame, DEFAULT_POWER_CONFIG)).toBeLessThanOrEqual(
+        DEFAULT_POWER_CONFIG.maxPowerMa + 1,
+      );
+    }
+
+    // Verify DROP shockwave starts at Front (px 42) and moves toward Back (px 141).
+    const dropState = state({ director: 'DROP', beatDueMs: 0, periodMs: 500, dropDueMs: 0, kick: 1 });
+    const early = renderRigRgbw(dropState, 80, 142, PARTY_ROD_ROOM_RIG, dropState, 1, DEFAULT_POWER_CONFIG);
+    const late = renderRigRgbw(dropState, 560, 142, PARTY_ROD_ROOM_RIG, dropState, 1, DEFAULT_POWER_CONFIG);
+    const frontEarlyW = early[48 * 4 + 3];
+    const backEarlyW = early[130 * 4 + 3];
+    const backLateW = late[122 * 4 + 3];
+    expect(frontEarlyW).toBeGreaterThan(backEarlyW);
+    expect(backLateW).toBeGreaterThan(backEarlyW);
+  });
+
+  it('compresses to a dark pre-drop vacuum with a central rod pinpoint when dropIn <= 1', () => {
+    const s = state({
+      director: 'BUILDUP',
+      beatDueMs: 0,
+      periodMs: 500,
+      tension: 0.95,
+      dropConf: 0.85,
+      dropIn: 0.5,
+      dropAtMs: 250,
+    });
+    const frame = renderRigRgbw(s, 0, 142, PARTY_ROD_ROOM_RIG, s, 1, DEFAULT_POWER_CONFIG);
+    // Center of Upper Rod (px 10) has high pure-W pinpoint; back of room (px 135) is near black.
+    expect(frame[10 * 4 + 3]).toBeGreaterThan(150);
+    expect(frame[135 * 4] + frame[135 * 4 + 1] + frame[135 * 4 + 2] + frame[135 * 4 + 3]).toBeLessThan(20);
+  });
+
+  it('renders color-coded zones during zone test (Upper Cyan, Lower Magenta, Room White sweep)', () => {
+    const s = state({ zoneTestUntilMs: 3000 });
+    const frame = renderRigRgbw(s, 100, 142, PARTY_ROD_ROOM_RIG, s, 1, DEFAULT_POWER_CONFIG);
+    // Upper Rod (px 5): Cyan (G & B high, R=0)
+    expect(frame[5 * 4]).toBe(0);
+    expect(frame[5 * 4 + 1]).toBeGreaterThan(100);
+    expect(frame[5 * 4 + 2]).toBeGreaterThan(100);
+    // Lower Rod (px 26): Magenta (R & B high, G=0)
+    expect(frame[26 * 4]).toBeGreaterThan(100);
+    expect(frame[26 * 4 + 1]).toBe(0);
+    expect(frame[26 * 4 + 2]).toBeGreaterThan(100);
+    // Room front anchor (px 42): Warm Amber (R > G > 0)
+    expect(frame[42 * 4]).toBeGreaterThan(frame[42 * 4 + 1]);
+  });
+
+  it('emits 570-byte DRGBW packets from WledSink for a 142-LED RGBW party rig', () => {
+    const sink = new WledSink({
+      leds: 142,
+      rgbw: true,
+      rig: PARTY_ROD_ROOM_RIG,
+      power: DEFAULT_POWER_CONFIG,
+      send: () => {},
+      now: () => 0,
+    });
+    sink.handle({ t: 'beat', leadMs: 0, bpm: 128, beatIndex: 4, barIndex: 1, downbeat: true }, 0);
+    sink.handle({ t: 'mod', state: 'PEAK', tension: 0.6, world: 'light', palette: RED }, 0);
+    sink.handle({ t: 'env', kick: 1, snare: 0.4, mid: 0.7, air: 0.5 }, 0);
+    const packets = sink.packets(0);
+    expect(packets).toHaveLength(1);
+    expect(packets[0][0]).toBe(3); // DRGBW
+    expect(packets[0].length).toBe(2 + 142 * 4);
+  });
+
+  it('builds 5 ABL-safe onboard fallback presets covering exact 3-zone boundaries', () => {
+    const presets = buildPartyPresets(PARTY_ROD_ROOM_RIG);
+    expect(presets.map((p) => p.psave)).toEqual([2, 3, 4, 5, 6]);
+    for (const preset of presets) {
+      expect(preset.seg[0]).toMatchObject({ id: 0, start: 0, stop: 21 });
+      expect(preset.seg[1]).toMatchObject({ id: 1, start: 21, stop: 42 });
+      expect(preset.seg[2]).toMatchObject({ id: 2, start: 42, stop: 142 });
+    }
   });
 });

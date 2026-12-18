@@ -265,6 +265,7 @@ Connect.
 | `--wled-leds <n>` | detected | LEDs to drive (read from `/json/info` when omitted) |
 | `--wled-udp <port>` | detected | WLED realtime UDP port (21324 when detection fails) |
 | `--wled-fps <n>` | `40` | frames per second sent to the bar (WLED's own limit is about 43) |
+| `--wled-rig <mode>` | auto | rig layout (`single` or `party-rod-room`, auto-selected from `/json/cfg` buses) |
 
 Security: the bridge listens on loopback only unless `--host` says otherwise. A WebSocket
 is accepted from the bridge's own origin and from the localhost dev/preview ports
@@ -309,22 +310,33 @@ reacts on receipt lands on the beat.
 
 ### WLED
 
-Point the bridge at a WLED device and it renders the show to the bar over WLED's UDP
-realtime protocol (DRGB, or DNRGB above 490 LEDs):
+Point the bridge at a WLED device and it renders the show over WLED's UDP realtime protocol
+(DRGBW for RGBW strips up to 367 LEDs, DRGB up to 490 RGB LEDs, or DNRGB above that):
 
 ```sh
-pnpm bridge --wled 192.168.1.141
-# or: reuse the saved bar, else scan the LAN
+pnpm bridge --wled 192.168.178.54
+# or: reuse the saved device, else scan the LAN
 pnpm bridge --wled auto
 ```
 
-The bridge reads the LED count and realtime UDP port from the device's `/json/info` at
-startup; `--wled-leds` and `--wled-udp` override them when the device is unreachable or
-behind a non-default HTTP port (`--wled host:8080`). `--wled auto` reuses the saved
-target when it still answers, otherwise it scans the bridge host's private /24s and
-`wled.local` and matches the saved device by MAC or name (or uses the only device it
-finds). The target, including its MAC and name, is saved in
+The bridge reads the LED count, realtime UDP port, RGBW capability, ABL power ceiling (`maxpwr`)
+and bus layout from `/json/info` and `/json/cfg` at startup; `--wled-leds`, `--wled-udp` and
+`--wled-rig` override them when needed (`--wled host:8080` for a non-default HTTP port).
+`--wled auto` reuses the saved target when it still answers, otherwise it scans the bridge host's
+private /24s and `wled.local` and matches the saved device by MAC or name (or uses the only device
+it finds). The target, including its MAC, name and rig layout, is saved in
 `~/.config/autovj/bridge.json`.
+
+When a two-bus RGBW rig (1m dual-rail rod on `0..41` + 5m Front→Back room strip on `42..141`) is
+detected or selected (`party-rod-room`), the renderer (`apps/bridge/src/wledRig.ts`) maps all six
+director states (`AMBIENT`, `GROOVE`, `BUILDUP`, `DROP`, `PEAK`, `COOLDOWN`), drop forecasts
+(converging Back→Front vacuum + pre-drop pinpoint), Duality sides/crossings, beat/bar counters and
+5-zone room chases across the three physical zones. Saturated colours stay on RGB while strobes,
+drop blinders, snare hits and cut markers drive the dedicated `W` channel directly, and a two-tier
+ABL power budgeter ducks elastic background wash before protected hero accents so the strip never
+globally browns out under WLED's current limiter. The HUD's WLED card adds a Layout selector,
+zone reverse toggles, a 3-second **Test zones** wiring check, and **Save presets** (installs
+onboard 3-segment fallback Presets 2–6 while leaving Preset 1 untouched).
 
 While a target is set the bridge checks `/json/info` every 10 s. After two failures it
 marks the bar unreachable, logs it, and rescans the LAN, so a DHCP move is picked up

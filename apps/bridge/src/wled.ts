@@ -7,6 +7,38 @@
 
 import { createSocket, type Socket } from 'node:dgram';
 import { MAX_LEAD_MS, parseBridgeMessage, type BridgeMessage } from './messages.js';
+import {
+  buildPartyPresets,
+  DEFAULT_POWER_CONFIG,
+  defaultRigForHardware,
+  normalizeRigConfig,
+  PARTY_ROD_ROOM_RIG,
+  renderRigRgbw,
+  type WledBusInfo,
+  type WledPowerConfig,
+  type WledPresetPayload,
+  type WledRigConfig,
+  type WledRigMode,
+  type WledZoneSpan,
+} from './wledRig.js';
+
+export {
+  buildPartyPresets,
+  compositeWithPowerBudget,
+  DEFAULT_POWER_CONFIG,
+  defaultRigForHardware,
+  estimateRgbwCurrentMa,
+  normalizeRigConfig,
+  PARTY_ROD_ROOM_RIG,
+  renderRigRgbw,
+  SINGLE_BAR_RIG,
+  type WledBusInfo,
+  type WledPowerConfig,
+  type WledPresetPayload,
+  type WledRigConfig,
+  type WledRigMode,
+  type WledZoneSpan,
+} from './wledRig.js';
 
 export type DirectorState = 'AMBIENT' | 'GROOVE' | 'BUILDUP' | 'DROP' | 'COOLDOWN' | 'PEAK';
 export type Rgb = [number, number, number];
@@ -28,6 +60,10 @@ export interface WledState {
   periodMs: number;
   /** Beats per bar, from the grid; scales the palette crossfade. */
   meter: number;
+  /** Monotonic beat counter from the grid (drives odd/even rail alternation). */
+  beatIndex: number;
+  /** Monotonic bar counter from the grid (rotates multi-bar room choreographies). */
+  barIndex: number;
   downbeatDueMs: number | null;
   bpm: number;
   kick: number;
@@ -36,6 +72,18 @@ export interface WledState {
   air: number;
   director: DirectorState;
   tension: number;
+  /** Active style set name, when set. */
+  style: string;
+  /** Duality side (`light` | `dark`), or empty outside Duality mode. */
+  world: '' | 'light' | 'dark';
+  /** Forecast beats until the next drop (64 when none). */
+  dropIn: number;
+  /** 0..1 confidence in the drop forecast. */
+  dropConf: number;
+  /** Wall time of the forecast drop on the sink's clock, or null when none. */
+  dropAtMs: number | null;
+  /** Wall time the most recent DROP landed, driving the Front->Back shockwave. */
+  dropDueMs: number | null;
   blackout: boolean;
   strobe: { on: boolean; subdivision: number; maxHz: number } | null;
   flash: { amp: number; dueMs: number } | null;
@@ -54,7 +102,9 @@ export interface WledState {
   bloom: number;
   pattern: PatternFamily;
   /** The last cut's transition effect, for a short marker on the bar. */
-  cut: { fx: string; dueMs: number } | null;
+  cut: { fx: string; dueMs: number; cross?: 'light' | 'dark' } | null;
+  /** Wall time until which the color-coded zone wiring test overrides the show. */
+  zoneTestUntilMs: number | null;
 }
 
 function defaultPalette(): Rgb[] {
@@ -71,6 +121,8 @@ export function initialWledState(): WledState {
     beatDueMs: null,
     periodMs: 500,
     meter: 4,
+    beatIndex: 0,
+    barIndex: 0,
     downbeatDueMs: null,
     bpm: 120,
     kick: 0,
@@ -79,6 +131,12 @@ export function initialWledState(): WledState {
     air: 0,
     director: 'GROOVE',
     tension: 0,
+    style: '',
+    world: '',
+    dropIn: 64,
+    dropConf: 0,
+    dropAtMs: null,
+    dropDueMs: null,
     blackout: false,
     strobe: null,
     flash: null,
@@ -94,11 +152,14 @@ export function initialWledState(): WledState {
     bloom: 0.7,
     pattern: 'chase',
     cut: null,
+    zoneTestUntilMs: null,
   };
 }
 
 /** WLED's DRGB packet carries at most 490 LEDs (1470 colour bytes). */
 export const DRGB_MAX_LEDS = 490;
+/** WLED's DRGBW packet carries at most 367 LEDs (1468 RGBW bytes). */
+export const DRGBW_MAX_LEDS = 367;
 /** Hard ceiling on a bar's LED count, so a bad request cannot allocate gigabytes. */
 export const MAX_WLED_LEDS = 4096;
 /** Seconds without a packet before WLED returns to its own effect. */
@@ -211,6 +272,8 @@ function patternFor(style: string, scene: string): PatternFamily {
       return 'orbit';
     case 'fossil-record':
       return 'confetti';
+    case 'dog-showroom':
+      return 'chase';
     default: {
       const families: PatternFamily[] = ['chase', 'wave', 'bars', 'sparkle', 'orbit', 'confetti'];
       return families[hashString(scene) % families.length];
@@ -440,15 +503,54 @@ export function encodeDnrgb(rgb: Uint8Array, timeoutS = REALTIME_TIMEOUT_S): Buf
   return packets;
 }
 
+/** DRGBW: `[3, timeout, r, g, b, w, ...]` for up to 367 RGBW LEDs. */
+export function encodeDrgbw(rgbw: Uint8Array, timeoutS = REALTIME_TIMEOUT_S): Buffer {
+  const leds = rgbw.length / 4;
+  if (leds > DRGBW_MAX_LEDS) throw new Error(`DRGBW carries at most ${DRGBW_MAX_LEDS} LEDs`);
+  const packet = Buffer.allocUnsafe(2 + rgbw.length);
+  packet[0] = 3;
+  packet[1] = Math.min(255, Math.max(1, Math.round(timeoutS)));
+  packet.set(rgbw, 2);
+  return packet;
+}
+
+/** Folds a 4-byte RGBW buffer into 3-byte RGB for non-RGBW strips or >367 LEDs. */
+export function foldRgbwToRgb(rgbw: Uint8Array): Uint8Array {
+  const leds = Math.floor(rgbw.length / 4);
+  const rgb = new Uint8Array(leds * 3);
+  for (let i = 0; i < leds; i++) {
+    const o4 = i * 4;
+    const o3 = i * 3;
+    const w = rgbw[o4 + 3];
+    rgb[o3] = Math.min(255, rgbw[o4] + w);
+    rgb[o3 + 1] = Math.min(255, rgbw[o4 + 1] + w);
+    rgb[o3 + 2] = Math.min(255, rgbw[o4 + 2] + w);
+  }
+  return rgb;
+}
+
 /** Picks the smallest realtime protocol that carries the whole bar. */
 export function encodeRealtime(rgb: Uint8Array, timeoutS = REALTIME_TIMEOUT_S): Buffer[] {
   return rgb.length / 3 <= DRGB_MAX_LEDS ? [encodeDrgb(rgb, timeoutS)] : encodeDnrgb(rgb, timeoutS);
+}
+
+/** Encodes a 4-byte RGBW frame using DRGBW (<= 367 LEDs) or DNRGB fallback. */
+export function encodeRealtimeRgbw(rgbw: Uint8Array, timeoutS = REALTIME_TIMEOUT_S): Buffer[] {
+  return rgbw.length / 4 <= DRGBW_MAX_LEDS
+    ? [encodeDrgbw(rgbw, timeoutS)]
+    : encodeDnrgb(foldRgbwToRgb(rgbw), timeoutS);
 }
 
 export interface WledSinkOptions {
   leds: number;
   /** Frames per second; WLED's own limit is about 43. */
   fps?: number;
+  /** Whether the target strip has a dedicated W channel (uses DRGBW). */
+  rgbw?: boolean;
+  /** Spatial fixture layout; defaults to single bar unless specified. */
+  rig?: WledRigConfig;
+  /** ABL power ceiling parameters for RGBW rendering. */
+  power?: Partial<WledPowerConfig>;
   send: (packet: Buffer) => void;
   now?: () => number;
   log?: (message: string) => void;
@@ -469,6 +571,9 @@ export class WledSink {
   brightness = 1;
   private readonly leds: number;
   private readonly fps: number;
+  private readonly rgbw: boolean;
+  private rig: WledRigConfig;
+  private readonly power: WledPowerConfig;
   private readonly send: (packet: Buffer) => void;
   private readonly now: () => number;
   private readonly log: (message: string) => void;
@@ -482,9 +587,39 @@ export class WledSink {
       Math.max(1, Math.floor(Number.isFinite(options.leds) ? options.leds : 1)),
     );
     this.fps = Math.min(60, Math.max(1, options.fps ?? 40));
+    this.rgbw = Boolean(options.rgbw);
+    this.rig = options.rig
+      ? normalizeRigConfig(options.rig, this.leds) ?? defaultRigForHardware(this.leds, this.rgbw)
+      : defaultRigForHardware(this.leds, false);
+    this.power = {
+      maxPowerMa:
+        typeof options.power?.maxPowerMa === 'number' && options.power.maxPowerMa > 0
+          ? options.power.maxPowerMa
+          : DEFAULT_POWER_CONFIG.maxPowerMa,
+      ledMa:
+        typeof options.power?.ledMa === 'number' && options.power.ledMa > 0
+          ? options.power.ledMa
+          : DEFAULT_POWER_CONFIG.ledMa,
+      baseMa:
+        typeof options.power?.baseMa === 'number' && options.power.baseMa >= 0
+          ? options.power.baseMa
+          : DEFAULT_POWER_CONFIG.baseMa,
+    };
     this.send = options.send;
     this.now = options.now ?? (() => performance.now());
     this.log = options.log ?? (() => {});
+  }
+
+  /** Updates the spatial rig mapping live without interrupting packet output. */
+  setRig(rig: WledRigConfig): void {
+    const normalized = normalizeRigConfig(rig, this.leds);
+    if (normalized) this.rig = normalized;
+  }
+
+  /** Triggers the 3-second color-coded zone verification overlay. */
+  triggerZoneTest(durationMs = 3000, nowMs = this.now()): void {
+    const dur = Math.max(500, Math.min(10_000, Number.isFinite(durationMs) ? durationMs : 3000));
+    this.state.zoneTestUntilMs = nowMs - this.offsetMs + dur;
   }
 
   start(): void {
@@ -500,14 +635,25 @@ export class WledSink {
   }
 
   packets(nowMs: number): Buffer[] {
+    if (this.rgbw || this.rig.mode === 'party-rod-room') {
+      const rgbw = this.frameRgbw(nowMs);
+      return this.rgbw ? encodeRealtimeRgbw(rgbw) : encodeRealtime(foldRgbwToRgb(rgbw));
+    }
     return encodeRealtime(this.frame(nowMs));
   }
 
-  /** Renders one frame, applying any cues that are due. */
+  /** Renders one 3-byte RGB frame, applying any cues that are due. */
   frame(nowMs: number): Uint8Array {
     const t = nowMs - this.offsetMs;
     this.flush(t);
     return renderBar(this.state, t, this.leds, this.envAt(t), this.brightness);
+  }
+
+  /** Renders one 4-byte RGBW frame for the configured rig, applying due cues. */
+  frameRgbw(nowMs: number): Uint8Array {
+    const t = nowMs - this.offsetMs;
+    this.flush(t);
+    return renderRigRgbw(this.state, t, this.leds, this.rig, this.envAt(t), this.brightness, this.power);
   }
 
   onMessage(text: string, nowMs: number): void {
@@ -524,6 +670,12 @@ export class WledSink {
         }
         const meter = num(msg.meter, 4);
         if (meter >= 1 && meter <= 16) this.state.meter = meter;
+        if (typeof msg.beatIndex === 'number' && Number.isFinite(msg.beatIndex)) {
+          this.state.beatIndex = Math.max(0, Math.floor(msg.beatIndex));
+        }
+        if (typeof msg.barIndex === 'number' && Number.isFinite(msg.barIndex)) {
+          this.state.barIndex = Math.max(0, Math.floor(msg.barIndex));
+        }
         const due = nowMs + Math.min(MAX_LEAD_MS, Math.max(-MAX_LEAD_MS, num(msg.leadMs)));
         this.state.beatDueMs = due;
         if (msg.downbeat === true) this.state.downbeatDueMs = due;
@@ -543,8 +695,28 @@ export class WledSink {
         break;
       }
       case 'mod': {
-        if (isDirectorState(msg.state)) this.state.director = msg.state;
+        const prevDir = this.state.director;
+        if (isDirectorState(msg.state)) {
+          this.state.director = msg.state;
+          if (msg.state === 'DROP' && prevDir !== 'DROP') {
+            this.state.dropDueMs = nowMs;
+          }
+        }
         this.state.tension = clamp01(num(msg.tension));
+        if (typeof msg.style === 'string') this.state.style = msg.style;
+        if (msg.world === 'light' || msg.world === 'dark' || msg.world === '') {
+          this.state.world = msg.world;
+        }
+        if (msg.dropConf !== undefined || msg.dropIn !== undefined) {
+          const dropConf = clamp01(num(msg.dropConf, 0));
+          const dropIn = clamp(num(msg.dropIn, 64), -4, 64);
+          this.state.dropConf = dropConf;
+          this.state.dropIn = dropIn;
+          this.state.dropAtMs =
+            dropConf > 0 && dropIn < 64 && this.state.periodMs > 0
+              ? nowMs + dropIn * this.state.periodMs
+              : null;
+        }
         const palette = parsePalette(msg.palette);
         const colorsFresh = this.state.colorsAt !== null && nowMs - this.state.colorsAt <= COLORS_HOLD_MS;
         if (palette && !colorsFresh && paletteChanged(this.state.paletteTo, palette)) {
@@ -615,8 +787,13 @@ export class WledSink {
       case 'cut': {
         const style = typeof msg.style === 'string' ? msg.style : '';
         const scene = typeof msg.scene === 'string' ? msg.scene : detail;
+        const cross = msg.cross === 'light' || msg.cross === 'dark' ? msg.cross : undefined;
         this.state.pattern = patternFor(style, scene);
-        this.state.cut = { fx: typeof msg.fx === 'string' ? msg.fx : '', dueMs };
+        this.state.cut = {
+          fx: typeof msg.fx === 'string' ? msg.fx : '',
+          dueMs,
+          ...(cross ? { cross } : {}),
+        };
         break;
       }
       case 'blackout':
@@ -636,6 +813,7 @@ export class WledSink {
         break;
       case 'sting':
         this.state.sting = { color: stingColor(detail), dueMs };
+        if (detail === 'drop') this.state.dropDueMs = dueMs;
         break;
       default:
         break;
@@ -677,6 +855,14 @@ export interface WledTarget {
   mac?: string;
   /** Device name from `/json/info`. */
   name?: string;
+  /** True when the strip exposes a dedicated W channel (uses DRGBW). */
+  rgbw?: boolean;
+  /** Automatic Brightness Limiter ceiling in mA, from `/json/info`. */
+  maxPowerMa?: number;
+  /** Per-pixel full-RGBW draw in mA, from `/json/cfg`. */
+  ledMa?: number;
+  /** Spatial fixture mapping for multi-zone party setups. */
+  rig?: WledRigConfig;
 }
 
 export interface WledControllerOptions {
@@ -745,6 +931,15 @@ export class WledController {
     const sink = new WledSink({
       leds: target.leds,
       fps: target.fps,
+      rgbw: target.rgbw,
+      rig: target.rig,
+      power:
+        target.maxPowerMa !== undefined || target.ledMa !== undefined
+          ? {
+              ...(target.maxPowerMa !== undefined ? { maxPowerMa: target.maxPowerMa } : {}),
+              ...(target.ledMa !== undefined ? { ledMa: target.ledMa } : {}),
+            }
+          : undefined,
       send: (packet) => {
         try {
           socket.send(packet, target.port, target.host, (err) => {
@@ -774,6 +969,62 @@ export class WledController {
 
   handle(msg: BridgeMessage, nowMs: number): void {
     this.sink?.handle(msg, nowMs);
+  }
+
+  /** Updates the spatial rig mapping on the live target without reconnecting. */
+  setRig(rig: WledRigConfig): WledTarget | null {
+    if (!this.target || !this.sink) return null;
+    const normalized = normalizeRigConfig(rig, this.target.leds);
+    if (!normalized) return null;
+    this.sink.setRig(normalized);
+    this.target = { ...this.target, rig: normalized };
+    return this.target;
+  }
+
+  /** Fires a 3-second zone wiring verification pattern on the active rig. */
+  triggerZoneTest(durationMs = 3000): boolean {
+    if (!this.sink) return false;
+    this.sink.triggerZoneTest(durationMs);
+    return true;
+  }
+
+  /** Installs ABL-safe 3-segment fallback presets (slots 2..6) on the WLED device. */
+  async pushPartyPresets(activatePreset = 2): Promise<{ ok: boolean; saved: number[] }> {
+    const target = this.target;
+    if (!target) return { ok: false, saved: [] };
+    const presets: WledPresetPayload[] = buildPartyPresets(target.rig ?? PARTY_ROD_ROOM_RIG);
+    const url = `http://${target.host}:${target.httpPort ?? 80}/json`;
+    const stateUrl = `http://${target.host}:${target.httpPort ?? 80}/json/state`;
+    const saved: number[] = [];
+    for (const preset of presets) {
+      try {
+        const res = await fetch(url, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(preset),
+          signal: AbortSignal.timeout(2500),
+        });
+        if (!res.ok) return { ok: false, saved };
+        saved.push(preset.psave);
+        // Brief yield so ESP8266 LittleFS finishes committing each preset slot.
+        await new Promise((r) => setTimeout(r, 120));
+      } catch {
+        return { ok: false, saved };
+      }
+    }
+    if (activatePreset > 0 && saved.includes(activatePreset)) {
+      try {
+        await fetch(stateUrl, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ ps: activatePreset }),
+          signal: AbortSignal.timeout(2000),
+        });
+      } catch {
+        // Presets are already saved; activating the fallback is best-effort.
+      }
+    }
+    return { ok: saved.length === presets.length, saved };
   }
 
   /** Sets the device's master brightness (0..1) through its JSON API. */
@@ -863,10 +1114,21 @@ export interface WledDevice {
   mac?: string;
   /** Device name from `/json/info`. */
   name?: string;
+  /** True when WLED reports an RGBW bus (`leds.rgbw`). */
+  rgbw?: boolean;
+  /** Automatic Brightness Limiter ceiling in mA (`leds.maxpwr`). */
+  maxPowerMa?: number;
+  /** Per-pixel full-RGBW draw in mA (`hw.led.ins[].ledma`). */
+  ledMa?: number;
+  /** Device-reported FPS ceiling (`leds.fps`). */
+  fps?: number;
+  /** Hardware LED output buses from `/json/cfg` (`hw.led.ins`). */
+  buses?: WledBusInfo[];
 }
 
 /**
- * Reads the LED count and realtime UDP port from a WLED device's `/json/info`.
+ * Reads the LED count, realtime UDP port, RGBW capability, power limit and
+ * hardware bus layout from a WLED device's `/json/info` (and `/json/cfg`).
  * Returns null when the device is unreachable or answers something unexpected;
  * the caller then falls back to explicit flags.
  */
@@ -877,7 +1139,7 @@ export async function detectWled(host: string, httpPort = 80, timeoutMs = 1500):
     });
     if (!response.ok) return null;
     const info = (await response.json()) as {
-      leds?: { count?: unknown };
+      leds?: { count?: unknown; rgbw?: unknown; maxpwr?: unknown; fps?: unknown };
       udpport?: unknown;
       mac?: unknown;
       name?: unknown;
@@ -888,11 +1150,66 @@ export async function detectWled(host: string, httpPort = 80, timeoutMs = 1500):
       typeof info.udpport === 'number' && Number.isFinite(info.udpport) && info.udpport > 0
         ? Math.min(65535, Math.floor(info.udpport))
         : 21324;
+    const rgbw = typeof info.leds?.rgbw === 'boolean' ? info.leds.rgbw : undefined;
+    const maxPowerMa =
+      typeof info.leds?.maxpwr === 'number' && Number.isFinite(info.leds.maxpwr) && info.leds.maxpwr > 0
+        ? Math.floor(info.leds.maxpwr)
+        : undefined;
+    const fps =
+      typeof info.leds?.fps === 'number' && Number.isFinite(info.leds.fps) && info.leds.fps >= 10
+        ? Math.min(60, Math.floor(info.leds.fps))
+        : undefined;
+
+    // Best-effort hardware bus readout from `/json/cfg` for auto-selecting multi-zone rigs.
+    let buses: WledBusInfo[] | undefined;
+    let ledMa: number | undefined;
+    if (rgbw !== undefined || maxPowerMa !== undefined) {
+      try {
+        const cfgRes = await fetch(`http://${host}:${httpPort}/json/cfg`, {
+          signal: AbortSignal.timeout(Math.min(timeoutMs, 1200)),
+        });
+        if (cfgRes.ok) {
+          const cfg = (await cfgRes.json()) as {
+            hw?: { led?: { ins?: unknown } };
+          };
+          const ins = cfg.hw?.led?.ins;
+          if (Array.isArray(ins) && ins.length > 0) {
+            const parsed: WledBusInfo[] = [];
+            for (const entry of ins) {
+              if (typeof entry !== 'object' || entry === null) continue;
+              const bus = entry as { start?: unknown; len?: unknown; rev?: unknown; ledma?: unknown };
+              if (typeof bus.start === 'number' && typeof bus.len === 'number' && bus.len > 0) {
+                const busMa =
+                  typeof bus.ledma === 'number' && Number.isFinite(bus.ledma) && bus.ledma > 0
+                    ? Math.floor(bus.ledma)
+                    : undefined;
+                if (busMa !== undefined && ledMa === undefined) ledMa = busMa;
+                parsed.push({
+                  start: Math.max(0, Math.floor(bus.start)),
+                  len: Math.floor(bus.len),
+                  ...(typeof bus.rev === 'boolean' ? { reverse: bus.rev } : {}),
+                  ...(busMa !== undefined ? { ledMa: busMa } : {}),
+                });
+              }
+            }
+            if (parsed.length > 0) buses = parsed;
+          }
+        }
+      } catch {
+        // Older firmware or proxies without `/json/cfg` still work cleanly.
+      }
+    }
+
     return {
       leds: Math.floor(leds),
       udpPort,
       ...(typeof info.mac === 'string' && info.mac !== '' ? { mac: info.mac } : {}),
       ...(typeof info.name === 'string' && info.name !== '' ? { name: info.name } : {}),
+      ...(rgbw !== undefined ? { rgbw } : {}),
+      ...(maxPowerMa !== undefined ? { maxPowerMa } : {}),
+      ...(ledMa !== undefined ? { ledMa } : {}),
+      ...(fps !== undefined ? { fps } : {}),
+      ...(buses !== undefined ? { buses } : {}),
     };
   } catch {
     return null;

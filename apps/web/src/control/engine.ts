@@ -45,7 +45,7 @@ import {
 } from './settings';
 import type { Persisted, SceneParamValues } from './settings';
 import { EngineStore, MODEL_FILES, modelOnGpu } from './store';
-import type { AppSettings, AppState, TapSyncState } from './store';
+import type { AppSettings, AppState, TapSyncState, WledRigState, WledTargetState } from './store';
 import { removeSyncPreset, upsertSyncPreset } from './syncCalibration';
 import { acceptTap, flashEvery, solveTapSync, summarizePhase, tapAsynchrony } from './tapSync';
 import type { TapPhase, TapSample } from './tapSync';
@@ -1189,7 +1189,7 @@ export class ControlEngine {
   async refreshWled(): Promise<void> {
     try {
       const data = (await this.wledRequest('/api/wled')) as {
-        target?: { host: string; leds: number; mac?: string; name?: string } | null;
+        target?: WledTargetState | null;
         deviceBrightness?: number | null;
         reachable?: boolean | null;
       };
@@ -1241,14 +1241,14 @@ export class ControlEngine {
   }
 
   async connectWled(host: string): Promise<void> {
-    this.store.set({ wled: { ...this.store.get().wled, connecting: true, error: null } });
+    this.store.set({ wled: { ...this.store.get().wled, connecting: true, notice: null, error: null } });
     try {
       const data = (await this.wledRequest('/api/wled', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ host }),
       })) as {
-        target?: { host: string; leds: number; mac?: string; name?: string } | null;
+        target?: WledTargetState | null;
         detected?: boolean;
       };
       this.store.set({
@@ -1256,6 +1256,7 @@ export class ControlEngine {
           ...this.store.get().wled,
           target: data.target ?? null,
           reachable: data.detected ?? null,
+          notice: null,
           error: null,
           connecting: false,
         },
@@ -1275,7 +1276,73 @@ export class ControlEngine {
     try {
       await this.wledRequest('/api/wled', { method: 'DELETE' });
       this.store.set({
-        wled: { ...this.store.get().wled, target: null, reachable: null, error: null, connecting: false },
+        wled: {
+          ...this.store.get().wled,
+          target: null,
+          reachable: null,
+          notice: null,
+          error: null,
+          connecting: false,
+        },
+      });
+    } catch (err) {
+      this.store.set({ wled: { ...this.store.get().wled, error: err instanceof Error ? err.message : String(err) } });
+    }
+  }
+
+  async setWledRig(rig: WledRigState): Promise<void> {
+    try {
+      const data = (await this.wledRequest('/api/wled/rig', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ rig }),
+      })) as { target?: WledTargetState | null };
+      this.store.set({
+        wled: {
+          ...this.store.get().wled,
+          target: data.target ?? this.store.get().wled.target,
+          notice: null,
+          error: null,
+        },
+      });
+    } catch (err) {
+      this.store.set({ wled: { ...this.store.get().wled, error: err instanceof Error ? err.message : String(err) } });
+    }
+  }
+
+  async testWledZones(): Promise<void> {
+    try {
+      await this.wledRequest('/api/wled/test', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ durationMs: 3000 }),
+      });
+      this.store.set({
+        wled: {
+          ...this.store.get().wled,
+          notice: 'Zone test running (3 s): upper cyan, lower magenta, room white front -> back.',
+          error: null,
+        },
+      });
+    } catch (err) {
+      this.store.set({ wled: { ...this.store.get().wled, error: err instanceof Error ? err.message : String(err) } });
+    }
+  }
+
+  async installWledPresets(): Promise<void> {
+    try {
+      const data = (await this.wledRequest('/api/wled/presets', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ activatePreset: 2 }),
+      })) as { ok?: boolean; saved?: number[] };
+      const saved = data.saved ?? [];
+      this.store.set({
+        wled: {
+          ...this.store.get().wled,
+          notice: saved.length > 0 ? `Saved WLED fallback presets ${saved.join(', ')}.` : 'No presets saved.',
+          error: null,
+        },
       });
     } catch (err) {
       this.store.set({ wled: { ...this.store.get().wled, error: err instanceof Error ? err.message : String(err) } });
