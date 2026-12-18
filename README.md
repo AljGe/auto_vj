@@ -463,14 +463,15 @@ botanical transitions (petal unfurl, corolla iris, petal cascade, kaleido bloom,
 lotus fold — all synced to the cut's beat span `uSpan`) and extinct novelty ones, the **Donk** family (star wipe,
 heart wipe, newspaper spin, tube off, dial-up, goo, meteor, hypno spiral, jelly, Rex
 chomp: a T-rex behind the screen bites through the glass on the beats, cracking it and
-knocking shards out, then drags the rest away; egg hatch: the screen cracks like an
-eggshell on the beats and a baby rex pops out; iris peek: a cartoon iris shuts, a rex
-bursts through the black card and roars; claw tear: talon slashes rip the screen, then
-peel it off like wallpaper). Each effect names the sets the director may pick it in, and
-the Transitions card prints that next to the name: dissolve, iris and light wipe in
-every set; luma fade and film burn in Inner Landscape; ripple and swirl in Inner
-Landscape, Bloom and Light Lab; kaleidoscope in Extinct Futures, Bloom, Warehouse and
-Light Lab; zoom punch in Extinct Futures, Bloom and Warehouse; glitch, whip pan, slices,
+knocking shards out, then drags the rest away; egg hatch: the screen turns into an egg
+that rocks and cracks on the beats, then splits and a baby rex pops out, looks around and
+squeaks; iris peek: a cartoon iris shuts to a dot, light cracks through the black card and
+a rex bursts through and roars; claw tear: talon slashes rip the screen and are drawn back
+out, then hook the torn top and peel it off like wallpaper). Each effect names the sets the
+director may pick it in, and the Transitions card prints that next to the name: dissolve,
+iris and light wipe in every set; luma fade and film burn in Inner Landscape; ripple and
+swirl in Inner Landscape, Bloom and Light Lab; kaleidoscope in Extinct Futures, Bloom, Warehouse
+and Light Lab; zoom punch in Extinct Futures, Bloom and Warehouse; glitch, whip pan, slices,
 pixelate and shatter in Extinct Futures and Warehouse; cube, flip, doors and blinds in
 Extinct Futures; page curl, crumpled paper and checkerboard in Fossil Record; the Inner
 Landscape family in Inner Landscape; the Extinct Futures wipes in Extinct Futures; the Bloom
@@ -491,8 +492,10 @@ over the **Fire length**, and untick it to keep the director from picking it; **
 A transition is one fragment program (`packages/visuals/src/transitions.ts`) that mixes
 the outgoing slot (`texA`) into the incoming one (`texB`) at linear progress
 `uProgress`, with `uSeed` (per cut) and `uPalette`. It must return exactly A at 0 and
-exactly B at 1; `apps/web/e2e/transitions.spec.ts` checks that for every effect and
-writes a contact sheet to `e2e-artifacts/transitions.png`.
+exactly B at 1; `apps/web/e2e/transitions.spec.ts` checks that for every effect, with the
+rex volume bound for the Rex gags, and writes a contact sheet to
+`e2e-artifacts/transitions.png`; `apps/web/e2e/dino.spec.ts` holds the Rex moments: the
+snout squash on the glass, and the egg, iris and claw timelines.
 
 The Scenes card shows a rendered thumbnail of every scene, filterable by style set.
 Hover a thumbnail to see that scene live, driven by the current music; click it to cut
