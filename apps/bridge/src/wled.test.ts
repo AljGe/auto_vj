@@ -651,22 +651,40 @@ describe('DRGBW and 3-zone RGBW party rig', () => {
     expect(frame[141 * 4]).toBe(0);
   });
 
-  it('emits 570-byte DRGBW packets from WledSink for a 142-LED RGBW party rig', () => {
-    const sink = new WledSink({
+  it('emits DRGB (Accurate auto-white) by default and raw DRGBW when autoWhiteMode is 0', () => {
+    const accurateSink = new WledSink({
       leds: 142,
       rgbw: true,
+      autoWhiteMode: 2,
       rig: PARTY_ROD_ROOM_RIG,
       power: DEFAULT_POWER_CONFIG,
       send: () => {},
       now: () => 0,
     });
-    sink.handle({ t: 'beat', leadMs: 0, bpm: 128, beatIndex: 4, barIndex: 1, downbeat: true }, 0);
-    sink.handle({ t: 'mod', state: 'PEAK', tension: 0.6, world: 'light', palette: RED }, 0);
-    sink.handle({ t: 'env', kick: 1, snare: 0.4, mid: 0.7, air: 0.5 }, 0);
-    const packets = sink.packets(0);
-    expect(packets).toHaveLength(1);
-    expect(packets[0][0]).toBe(3); // DRGBW
-    expect(packets[0].length).toBe(2 + 142 * 4);
+    accurateSink.handle({ t: 'beat', leadMs: 0, bpm: 128, beatIndex: 4, barIndex: 1, downbeat: true }, 0);
+    accurateSink.handle({ t: 'mod', state: 'PEAK', tension: 0.6, world: 'light', palette: RED }, 0);
+    accurateSink.handle({ t: 'env', kick: 1, snare: 0.4, mid: 0.7, air: 0.5 }, 0);
+    const drgbPackets = accurateSink.packets(0);
+    expect(drgbPackets).toHaveLength(1);
+    expect(drgbPackets[0][0]).toBe(2); // DRGB so WLED Accurate extracts min(R,G,B) -> pure W diode
+    expect(drgbPackets[0].length).toBe(2 + 142 * 3);
+
+    const manualSink = new WledSink({
+      leds: 142,
+      rgbw: true,
+      autoWhiteMode: 0,
+      rig: PARTY_ROD_ROOM_RIG,
+      power: DEFAULT_POWER_CONFIG,
+      send: () => {},
+      now: () => 0,
+    });
+    manualSink.handle({ t: 'beat', leadMs: 0, bpm: 128, beatIndex: 4, barIndex: 1, downbeat: true }, 0);
+    manualSink.handle({ t: 'mod', state: 'PEAK', tension: 0.6, world: 'light', palette: RED }, 0);
+    manualSink.handle({ t: 'env', kick: 1, snare: 0.4, mid: 0.7, air: 0.5 }, 0);
+    const drgbwPackets = manualSink.packets(0);
+    expect(drgbwPackets).toHaveLength(1);
+    expect(drgbwPackets[0][0]).toBe(3); // DRGBW
+    expect(drgbwPackets[0].length).toBe(2 + 142 * 4);
   });
 
   it('builds 5 ABL-safe onboard fallback presets covering exact 3-zone boundaries', () => {

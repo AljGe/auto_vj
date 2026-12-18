@@ -342,6 +342,11 @@ export async function startBridge(options: BridgeOptions = {}): Promise<Bridge> 
         ...(detected.name ? { name: detected.name } : {}),
         ...(lost.fps !== undefined ? { fps: lost.fps } : {}),
         ...(detected.rgbw !== undefined ? { rgbw: detected.rgbw } : lost.rgbw !== undefined ? { rgbw: lost.rgbw } : {}),
+        ...(detected.autoWhiteMode !== undefined
+          ? { autoWhiteMode: detected.autoWhiteMode }
+          : lost.autoWhiteMode !== undefined
+            ? { autoWhiteMode: lost.autoWhiteMode }
+            : {}),
         ...(detected.maxPowerMa !== undefined
           ? { maxPowerMa: detected.maxPowerMa }
           : lost.maxPowerMa !== undefined
@@ -483,6 +488,10 @@ export async function startBridge(options: BridgeOptions = {}): Promise<Bridge> 
       const port = typeof body.udpPort === 'number' ? body.udpPort : (detected?.udpPort ?? 21324);
       const fps = typeof body.fps === 'number' ? body.fps : undefined;
       const rgbw = typeof body.rgbw === 'boolean' ? body.rgbw : detected?.rgbw;
+      const autoWhiteMode =
+        typeof body.autoWhiteMode === 'number' && Number.isInteger(body.autoWhiteMode)
+          ? body.autoWhiteMode
+          : detected?.autoWhiteMode;
       const maxPowerMa =
         typeof body.maxPowerMa === 'number' && Number.isFinite(body.maxPowerMa) && body.maxPowerMa > 0
           ? Math.floor(body.maxPowerMa)
@@ -506,6 +515,7 @@ export async function startBridge(options: BridgeOptions = {}): Promise<Bridge> 
         ...(detected?.name ? { name: detected.name } : {}),
         ...(fps !== undefined ? { fps } : {}),
         ...(rgbw !== undefined ? { rgbw } : {}),
+        ...(autoWhiteMode !== undefined ? { autoWhiteMode } : {}),
         ...(maxPowerMa !== undefined ? { maxPowerMa } : {}),
         ...(ledMa !== undefined ? { ledMa } : {}),
         ...(autoRig ? { rig: autoRig } : {}),
