@@ -156,15 +156,24 @@ function saturate(c: Rgb, amount: number): Rgb {
   ];
 }
 
-/** Strips common neutral gray from RGB stops so saturated colors stay rich on RGBW. */
-function purifyColor(c: Rgb, boost = 1.15): Rgb {
+/**
+ * Normalizes a screen-sampled or director RGB stop for LED fixtures: strips
+ * excess neutral gray to keep hues saturated on RGBW, then scales the peak
+ * channel to `targetPeak` so dark/moody scenes still drive bright, vivid LEDs.
+ */
+function vividLedColor(c: Rgb, targetPeak: number): Rgb {
+  const maxC = Math.max(c[0], c[1], c[2]);
   const minC = Math.min(c[0], c[1], c[2]);
-  const strip = minC * 0.65;
-  return [
-    clamp01((c[0] - strip) * boost),
-    clamp01((c[1] - strip) * boost),
-    clamp01((c[2] - strip) * boost),
-  ];
+  if (maxC < 0.015) return [0, targetPeak * 0.6, targetPeak];
+  const chroma = maxC - minC;
+  const strip = chroma > 0.04 ? minC * 0.52 : minC * 0.15;
+  const r = Math.max(0, c[0] - strip);
+  const g = Math.max(0, c[1] - strip);
+  const b = Math.max(0, c[2] - strip);
+  const peak = Math.max(r, g, b);
+  if (peak < 1e-4) return [targetPeak, targetPeak, targetPeak];
+  const scale = targetPeak / peak;
+  return [clamp01(r * scale), clamp01(g * scale), clamp01(b * scale)];
 }
 
 function beatPhase(state: WledState, nowMs: number): number {
@@ -277,15 +286,15 @@ function cutMarkerAt(fx: string, u: number, cutT: number, idx: number, nowMs: nu
   }
 }
 
-/** Perceptual gamma for linear UDP input (`live.no-gc: true` on WLED). */
+/** Light perceptual curve for linear UDP input (`live.no-gc: true` on WLED). */
 function gammaRgb(v: number): number {
-  if (v <= 0.004) return 0;
-  return clamp255(Math.pow(clamp01(v), 1.35) * 255);
+  if (v <= 0.008) return 0;
+  return clamp255(Math.pow(clamp01(v), 1.15) * 255);
 }
 
 function gammaW(v: number): number {
-  if (v <= 0.004) return 0;
-  return clamp255(Math.pow(clamp01(v), 1.25) * 255);
+  if (v <= 0.008) return 0;
+  return clamp255(Math.pow(clamp01(v), 1.1) * 255);
 }
 
 /** Estimates total controller + LED draw in mA for a 4-byte-per-pixel RGBW frame. */
@@ -482,8 +491,11 @@ export function renderRigRgbw(
     return compositeWithPowerBudget(wash, accent, brightness, power);
   }
 
-  // Extract pure saturated RGB stops (W stays 0 for colors).
-  const rawPal = paletteAt(state, nowMs).map((c) => purifyColor(saturate(c, state.saturation)));
+  // Normalize palette stops for bright, vivid LED output regardless of dark screen scenes.
+  const palPeaks = [0.55, 0.9, 1.0, 1.0];
+  const rawPal = paletteAt(state, nowMs).map((c, idx) =>
+    vividLedColor(saturate(c, Math.max(1.15, state.saturation)), palPeaks[idx] ?? 1.0),
+  );
   const dark = rawPal[0];
   const base = rawPal[1];
   const bright = rawPal[2];
@@ -537,8 +549,8 @@ export function renderRigRgbw(
   const dropActive = state.director === 'DROP' || (sinceDropBeats >= 0 && sinceDropBeats < 2.0);
 
   // Duality side modulates dark negative space vs bright transient energy.
-  const dualityWash = state.world === 'dark' ? 0.68 : state.world === 'light' ? 1.05 : 0.9;
-  const dualityWhite = state.world === 'dark' ? 0.72 : 1.0;
+  const dualityWash = state.world === 'dark' ? 0.85 : state.world === 'light' ? 1.1 : 1.0;
+  const dualityWhite = state.world === 'dark' ? 0.85 : 1.0;
   const dir: DirectorState = idleNoBeat && !dropActive && state.director === 'GROOVE' ? 'AMBIENT' : state.director;
 
   // Buildup shutter: strictly <= 3 Hz flash-safe cap.
@@ -614,11 +626,11 @@ export function renderRigRgbw(
         switch (dir) {
           case 'AMBIENT': {
             const drift = isUpper ? slowClock : 1 - slowClock;
-            const orb = Math.exp(-Math.pow(Math.sin(Math.PI * (u - drift)), 2) * 10);
-            wr = (dark[0] * 0.28 + base[0] * orb * 0.85) * dualityWash;
-            wg = (dark[1] * 0.28 + base[1] * orb * 0.85) * dualityWash;
-            wb = (dark[2] * 0.28 + base[2] * orb * 0.85) * dualityWash;
-            const glint = hash(idx, Math.floor(nowMs / 150)) > 0.91 ? Math.max(0.35, air) * 0.85 : 0;
+            const orb = Math.exp(-Math.pow(Math.sin(Math.PI * (u - drift)), 2) * 7);
+            wr = (dark[0] * 0.35 + base[0] * orb * 0.95) * dualityWash;
+            wg = (dark[1] * 0.35 + base[1] * orb * 0.95) * dualityWash;
+            wb = (dark[2] * 0.35 + base[2] * orb * 0.95) * dualityWash;
+            const glint = hash(idx, Math.floor(nowMs / 140)) > 0.88 ? Math.max(0.45, air) * 0.95 : 0;
             aw = glint * dualityWhite;
             break;
           }
@@ -665,17 +677,18 @@ export function renderRigRgbw(
           }
           case 'GROOVE':
           default: {
-            // Alternating rail emphasis + style motion + center kick + crisp snare ends.
+            // Punchy dual-rail counter-sweeps + beat kick slam + crisp snare ends.
             const pat = patternAt(state.pattern, u, phase, k + railBit * 17, nowMs, state, !isUpper);
-            const lvl = 0.2 + 0.6 * mid;
-            wr = (dark[0] * 0.15 + br * lvl * 0.35 * beatEmphasis) * dualityWash;
-            wg = (dark[1] * 0.15 + bg * lvl * 0.35 * beatEmphasis) * dualityWash;
-            wb = (dark[2] * 0.15 + bb * lvl * 0.35 * beatEmphasis) * dualityWash;
-            const kickPunch = kick * centerEnv;
-            ar = bright[0] * pat * 0.85 * beatEmphasis + palAccent[0] * kickPunch * 0.7;
-            ag = bright[1] * pat * 0.85 * beatEmphasis + palAccent[1] * kickPunch * 0.65;
-            ab = bright[2] * pat * 0.85 * beatEmphasis + palAccent[2] * kickPunch * 0.6;
-            aw = clamp01(snare * edgeEnv * 0.85 + downbeat * centerEnv * 0.55 + kickPunch * 0.25) * dualityWhite;
+            const beatPulse = Math.exp(-phase * 3.5);
+            const lvl = 0.4 + 0.6 * Math.max(mid, beatPulse * 0.7);
+            wr = (dark[0] * 0.28 + br * lvl * 0.55 * beatEmphasis) * dualityWash;
+            wg = (dark[1] * 0.28 + bg * lvl * 0.55 * beatEmphasis) * dualityWash;
+            wb = (dark[2] * 0.28 + bb * lvl * 0.55 * beatEmphasis) * dualityWash;
+            const kickPunch = Math.max(kick, beatPulse * 0.65) * centerEnv;
+            ar = bright[0] * pat * 1.0 * beatEmphasis + palAccent[0] * kickPunch * 0.9;
+            ag = bright[1] * pat * 1.0 * beatEmphasis + palAccent[1] * kickPunch * 0.85;
+            ab = bright[2] * pat * 1.0 * beatEmphasis + palAccent[2] * kickPunch * 0.8;
+            aw = clamp01(snare * edgeEnv * 0.95 + downbeat * centerEnv * 0.7 + kickPunch * 0.45) * dualityWhite;
             break;
           }
         }
@@ -730,11 +743,11 @@ export function renderRigRgbw(
     let aw = 0;
 
     if (preDropVacuum) {
-      // Room plunges to dark embers right before impact; tiny glow pulled to front.
+      // Room plunges to near-black right before impact; tiny glow pulled to front.
       const frontPull = Math.exp(-u * 6);
-      wr = dark[0] * 0.15 + palAccent[0] * frontPull * 0.35;
-      wg = dark[1] * 0.15 + palAccent[1] * frontPull * 0.2;
-      wb = dark[2] * 0.15 + palAccent[2] * frontPull * 0.2;
+      wr = dark[0] * 0.03 + palAccent[0] * frontPull * 0.45;
+      wg = dark[1] * 0.03 + palAccent[1] * frontPull * 0.25;
+      wb = dark[2] * 0.03 + palAccent[2] * frontPull * 0.25;
     } else if (dropActive && sinceDropBeats < 2.0) {
       // Explosive Front -> Back pure-W + accent shockwave!
       const leadEdge = Math.exp(-Math.abs(u - shockFront) * 20) * Math.exp(-sinceDropBeats * 0.65);
@@ -750,13 +763,14 @@ export function renderRigRgbw(
     } else {
       switch (dir) {
         case 'AMBIENT': {
-          // Longitudinal Front->Back breathing waves across the full 5m room strip.
-          const wave = Math.max(0, Math.sin(TAU * (u * 2.0 - slowClock)));
-          const lobe = Math.pow(wave, 1.8) * (0.55 + 0.45 * Math.max(mid, air));
-          wr = (dark[0] * 0.16 + base[0] * lobe * 0.85) * dualityWash;
-          wg = (dark[1] * 0.16 + base[1] * lobe * 0.85) * dualityWash;
-          wb = (dark[2] * 0.16 + base[2] * lobe * 0.85) * dualityWash;
-          const star = hash(idx, Math.floor(nowMs / 180)) > 0.945 ? Math.max(0.3, air) * 0.8 : 0;
+          // Vivid longitudinal Front->Back waves across the full 5m room strip.
+          const waveA = Math.pow(0.5 + 0.5 * Math.sin(TAU * (u * 2.0 - slowClock)), 1.6);
+          const waveB = Math.pow(0.5 + 0.5 * Math.sin(TAU * (u * 1.2 + slowClock * 0.6)), 2.2);
+          const lobe = waveA * (0.65 + 0.35 * Math.max(mid, air));
+          wr = (dark[0] * 0.22 + base[0] * lobe * 0.9 + palAccent[0] * waveB * 0.35) * dualityWash;
+          wg = (dark[1] * 0.22 + base[1] * lobe * 0.9 + palAccent[1] * waveB * 0.35) * dualityWash;
+          wb = (dark[2] * 0.22 + base[2] * lobe * 0.9 + palAccent[2] * waveB * 0.35) * dualityWash;
+          const star = hash(idx, Math.floor(nowMs / 160)) > 0.93 ? Math.max(0.45, air) * 0.9 : 0;
           aw = star * dualityWhite;
           break;
         }
@@ -827,21 +841,23 @@ export function renderRigRgbw(
         }
         case 'GROOVE':
         default: {
-          // Segmented 1m architectural color blocks + Front->Back kick wave!
-          const activeZone = (zone + barIdx) % 5;
-          const blockOn = activeZone === 0 || activeZone === 2 || activeZone === 4;
+          // Beat-pumping 1m room zones + blazing Front->Back bass comet on every beat!
+          const beatPulse = Math.exp(-phase * 3.0);
+          const isLitZone = ((zone + beatIdx) & 1) === 0;
+          const zonePump = isLitZone ? (0.45 + 0.55 * beatPulse) * bevel : 0.2 * bevel;
           const pat = patternAt(state.pattern, u, phase, k, nowMs, state);
           const kickHead = phase * 1.15;
-          const kickWave = (0.45 + 0.55 * kick) * Math.exp(-Math.abs(u - kickHead) * 11) * Math.max(kick, 0.35);
-          wr = (dark[0] * 0.14 + br * (blockOn ? 0.58 * bevel : 0.12)) * dualityWash;
-          wg = (dark[1] * 0.14 + bg * (blockOn ? 0.58 * bevel : 0.12)) * dualityWash;
-          wb = (dark[2] * 0.14 + bb * (blockOn ? 0.58 * bevel : 0.12)) * dualityWash;
-          ar = bright[0] * pat * 0.72 * bevel + palAccent[0] * kickWave * 0.95;
-          ag = bright[1] * pat * 0.72 * bevel + palAccent[1] * kickWave * 0.9;
-          ab = bright[2] * pat * 0.72 * bevel + palAccent[2] * kickWave * 0.85;
-          // Crisp pure-W accents on front/back rim during snare + downbeat front anchor.
-          const rimSnare = (zone === 0 || zone === 4) ? snare * 0.68 * bevel : 0;
-          aw = clamp01(rimSnare + (u < 0.16 ? downbeat * 0.55 : 0)) * dualityWhite;
+          const kickDrive = Math.max(kick, beatPulse * 0.7);
+          const kickWave = Math.exp(-Math.abs(u - kickHead) * 10) * kickDrive;
+          wr = (dark[0] * 0.22 + br * zonePump * 0.82) * dualityWash;
+          wg = (dark[1] * 0.22 + bg * zonePump * 0.82) * dualityWash;
+          wb = (dark[2] * 0.22 + bb * zonePump * 0.82) * dualityWash;
+          ar = bright[0] * pat * 0.85 * bevel + palAccent[0] * kickWave * 1.0;
+          ag = bright[1] * pat * 0.85 * bevel + palAccent[1] * kickWave * 0.95;
+          ab = bright[2] * pat * 0.85 * bevel + palAccent[2] * kickWave * 0.9;
+          // Crisp pure-W comet tip + snare flashes on outer zones + downbeat front punch.
+          const rimSnare = (zone === 0 || zone === 4) ? snare * 0.85 * bevel : 0;
+          aw = clamp01(kickWave * 0.45 + rimSnare + (u < 0.2 ? downbeat * 0.7 : 0)) * dualityWhite;
           break;
         }
       }

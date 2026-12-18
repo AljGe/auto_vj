@@ -187,7 +187,9 @@ async function wledOptions(
 
 /** Upgrades an older saved target that predates RGBW / multi-zone rig detection. */
 async function enrichSavedWled(saved: WledTarget): Promise<{ target: WledTarget; upgraded: boolean }> {
-  if (saved.rgbw !== undefined && saved.rig !== undefined) return { target: saved, upgraded: false };
+  if (saved.rgbw !== undefined && saved.rig !== undefined && (!saved.rgbw || saved.autoWhiteMode !== undefined)) {
+    return { target: saved, upgraded: false };
+  }
   const detected = await detectWled(saved.host, saved.httpPort ?? 80);
   if (!detected) return { target: saved, upgraded: false };
   const sameDevice = !saved.mac || !detected.mac || saved.mac.toLowerCase() === detected.mac.toLowerCase();
