@@ -631,8 +631,8 @@ describe('DRGBW and 3-zone RGBW party rig', () => {
     expect(frame[135 * 4] + frame[135 * 4 + 1] + frame[135 * 4 + 2] + frame[135 * 4 + 3]).toBeLessThan(20);
   });
 
-  it('renders color-coded zones during zone test (Upper Cyan, Lower Magenta, Room White sweep)', () => {
-    const s = state({ zoneTestUntilMs: 3000 });
+  it('renders color-coded zones during zone test (Upper Cyan, Lower Magenta, Room Amber->Green White sweep)', () => {
+    const s = state({ zoneTestStartMs: 0, zoneTestUntilMs: 6000 });
     const frame = renderRigRgbw(s, 100, 142, PARTY_ROD_ROOM_RIG, s, 1, DEFAULT_POWER_CONFIG);
     // Upper Rod (px 5): Cyan (G & B high, R=0)
     expect(frame[5 * 4]).toBe(0);
@@ -644,6 +644,11 @@ describe('DRGBW and 3-zone RGBW party rig', () => {
     expect(frame[26 * 4 + 2]).toBeGreaterThan(100);
     // Room front anchor (px 42): Warm Amber (R > G > 0)
     expect(frame[42 * 4]).toBeGreaterThan(frame[42 * 4 + 1]);
+    // Room middle bed (px 90): Dim Blue so entire 5m strip reads alive
+    expect(frame[90 * 4 + 2]).toBeGreaterThan(0);
+    // Room back anchor (px 141): Green (G > R)
+    expect(frame[141 * 4 + 1]).toBeGreaterThan(100);
+    expect(frame[141 * 4]).toBe(0);
   });
 
   it('emits 570-byte DRGBW packets from WledSink for a 142-LED RGBW party rig', () => {

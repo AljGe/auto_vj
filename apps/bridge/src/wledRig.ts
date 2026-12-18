@@ -390,26 +390,29 @@ function forZone(
 }
 
 /**
- * Renders the 3-second zone wiring verification overlay:
- * Upper Rod = Cyan, Lower Rod = Magenta, Room = warm amber front anchor +
- * crisp pure-W comet sweeping Front -> Back.
+ * Renders the 6-second zone wiring verification overlay:
+ * Upper Rod = Cyan, Lower Rod = Magenta, Room = dim blue full-strip bed with
+ * Amber Front anchor (first 5 px), Green Back anchor (last 5 px), and a wide
+ * pure-W comet sweeping cleanly from Front (0%) -> Back (100%).
  */
 function renderZoneTest(
   leds: number,
   rig: WledRigConfig,
   nowMs: number,
+  startMs: number | null,
   brightness: number,
   power: WledPowerConfig,
 ): Uint8Array {
   const wash = new Float32Array(leds * 4);
   const accent = new Float32Array(leds * 4);
-  const sweep = ((nowMs % 1500) / 1500) * 1.15 - 0.05;
+  const elapsed = startMs !== null ? Math.max(0, nowMs - startMs) : nowMs;
+  const sweep = ((elapsed % 3000) / 3000) * 1.12 - 0.04;
 
   if (rig.mode === 'single') {
     for (let i = 0; i < leds; i++) {
       const u = leds <= 1 ? 0.5 : i / (leds - 1);
-      const comet = Math.exp(-Math.abs(u - sweep) * 20);
-      addPixel(wash, i, 0.0, 0.35, 0.45, 0);
+      const comet = Math.exp(-Math.abs(u - sweep) * 14);
+      addPixel(wash, i, 0.0, 0.25, 0.4, 0);
       addPixel(accent, i, 0, 0, 0, comet);
     }
     return compositeWithPowerBudget(wash, accent, brightness, power);
@@ -421,11 +424,15 @@ function renderZoneTest(
   forZone(rig.rodLower, leds, (idx) => {
     addPixel(accent, idx, 0.95, 0, 0.85, 0);
   });
+  const roomLen = Math.max(1, Math.floor(rig.room.len));
   forZone(rig.room, leds, (idx, k, u) => {
-    // First 4 pixels glow amber to mark Front (near rod/projector).
-    if (k < 4) addPixel(wash, idx, 0.95, 0.45, 0.0, 0);
-    const comet = Math.exp(-Math.abs(u - sweep) * 26);
-    if (comet > 0.04) addPixel(accent, idx, 0, 0, 0, comet);
+    // Dim blue bed across the whole 5m strip confirms every pixel is reachable.
+    addPixel(wash, idx, 0.0, 0.05, 0.32, 0);
+    // Amber Front anchor (near DJ booth/rod), Green Back anchor (far end of 5m strip).
+    if (k < 5) addPixel(accent, idx, 0.95, 0.45, 0.0, 0);
+    else if (k >= roomLen - 5) addPixel(accent, idx, 0.0, 0.95, 0.35, 0);
+    const comet = Math.exp(-Math.abs(u - sweep) * 14);
+    if (comet > 0.05) addPixel(accent, idx, 0, 0, 0, comet);
   });
   return compositeWithPowerBudget(wash, accent, brightness, power);
 }
@@ -448,7 +455,7 @@ export function renderRigRgbw(
   if (state.blackout) return new Uint8Array(n * 4);
 
   if (state.zoneTestUntilMs !== null && nowMs < state.zoneTestUntilMs) {
-    return renderZoneTest(n, rig, nowMs, brightness, power);
+    return renderZoneTest(n, rig, nowMs, state.zoneTestStartMs, brightness, power);
   }
 
   const wash = new Float32Array(n * 4);
@@ -488,7 +495,10 @@ export function renderRigRgbw(
   const bb = base[2] + (palAccent[2] - base[2]) * tension * 0.55;
 
   const periodMs = state.periodMs > 0 ? state.periodMs : 500;
-  const phase = beatPhase(state, nowMs);
+  // When no audio beats are arriving yet, animate smoothly across the full rig
+  // rather than parking at phase = 0 near the front of the 5m strip.
+  const idleNoBeat = state.beatDueMs === null || nowMs - state.beatDueMs > 4000;
+  const phase = idleNoBeat ? (nowMs / 1800) % 1 : beatPhase(state, nowMs);
   const beatIdx = Math.max(0, Math.floor(state.beatIndex));
   const barIdx = Math.max(0, Math.floor(state.barIndex));
   const evenBeat = (beatIdx & 1) === 0;
@@ -529,7 +539,7 @@ export function renderRigRgbw(
   // Duality side modulates dark negative space vs bright transient energy.
   const dualityWash = state.world === 'dark' ? 0.68 : state.world === 'light' ? 1.05 : 0.9;
   const dualityWhite = state.world === 'dark' ? 0.72 : 1.0;
-  const dir: DirectorState = state.director;
+  const dir: DirectorState = idleNoBeat && !dropActive && state.director === 'GROOVE' ? 'AMBIENT' : state.director;
 
   // Buildup shutter: strictly <= 3 Hz flash-safe cap.
   const buildHz = Math.min(3, (state.bpm > 0 ? state.bpm : 120) / 60 * (tension > 0.65 ? 2 : 1));

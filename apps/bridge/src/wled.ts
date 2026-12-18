@@ -103,6 +103,8 @@ export interface WledState {
   pattern: PatternFamily;
   /** The last cut's transition effect, for a short marker on the bar. */
   cut: { fx: string; dueMs: number; cross?: 'light' | 'dark' } | null;
+  /** Wall time the zone wiring test started, for a clean 0 -> 1 sweep. */
+  zoneTestStartMs: number | null;
   /** Wall time until which the color-coded zone wiring test overrides the show. */
   zoneTestUntilMs: number | null;
 }
@@ -152,6 +154,7 @@ export function initialWledState(): WledState {
     bloom: 0.7,
     pattern: 'chase',
     cut: null,
+    zoneTestStartMs: null,
     zoneTestUntilMs: null,
   };
 }
@@ -616,10 +619,12 @@ export class WledSink {
     if (normalized) this.rig = normalized;
   }
 
-  /** Triggers the 3-second color-coded zone verification overlay. */
-  triggerZoneTest(durationMs = 3000, nowMs = this.now()): void {
-    const dur = Math.max(500, Math.min(10_000, Number.isFinite(durationMs) ? durationMs : 3000));
-    this.state.zoneTestUntilMs = nowMs - this.offsetMs + dur;
+  /** Triggers a 6-second color-coded zone verification overlay starting cleanly at 0%. */
+  triggerZoneTest(durationMs = 6000, nowMs = this.now()): void {
+    const dur = Math.max(1000, Math.min(15_000, Number.isFinite(durationMs) ? durationMs : 6000));
+    const t = nowMs - this.offsetMs;
+    this.state.zoneTestStartMs = t;
+    this.state.zoneTestUntilMs = t + dur;
   }
 
   start(): void {
@@ -981,8 +986,8 @@ export class WledController {
     return this.target;
   }
 
-  /** Fires a 3-second zone wiring verification pattern on the active rig. */
-  triggerZoneTest(durationMs = 3000): boolean {
+  /** Fires a 6-second zone wiring verification pattern on the active rig. */
+  triggerZoneTest(durationMs = 6000): boolean {
     if (!this.sink) return false;
     this.sink.triggerZoneTest(durationMs);
     return true;
