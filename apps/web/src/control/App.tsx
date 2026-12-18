@@ -177,6 +177,13 @@ export function App({ engine }: { engine: ControlEngine }) {
       // Space on a focused control belongs to that control, not to the director.
       if (event.key === ' ' && target?.closest('button, a, summary, [role="button"]')) return;
       const settings = engine.store.get().settings;
+      if (event.key === 't' || event.key === 'T') {
+        if (!event.repeat && engine.store.get().tapSync) {
+          event.preventDefault();
+          engine.tap(event.timeStamp);
+        }
+        return;
+      }
       switch (event.key) {
         case 'n':
         case 'N':
@@ -814,7 +821,7 @@ export function App({ engine }: { engine: ControlEngine }) {
             <p className="hint">
               Hotkeys: N next scene, Y next style, R rex set / next act (Shift exit), B blackout, X stop source, S fire the selected sting,
               Space auto director, Left/Right visual offset (Shift fine), Up/Down intensity, O output,
-              F fullscreen, H hide panels.
+              F fullscreen, H hide panels, T tap (during tap sync).
             </p>
           </section>
         </div>

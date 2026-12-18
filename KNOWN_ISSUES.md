@@ -129,6 +129,34 @@ fixed, not implemented, or implemented but never verified outside the test rig.
 - Settings export and import were run in Chromium only. The download of an unattached anchor and
   the confirm dialog were not tried in Safari or Firefox.
 
+## Tap sync (December 2026)
+
+- Only tested in headless Chromium: taps were dispatched synthetically against the click grid,
+  and a projector step tapped 60 ms after the sound step came back as -60 ms (passing 3 of 3
+  runs, tolerance ±15 ms). It has not been tried by hand with a keyboard, a projector, a WLED
+  bar or a PA, and no result has been compared with an offset found by eye.
+- It assumes people tap with the same lag to sound as to light. Published tapping studies
+  suggest they don't: people tap further ahead of a sound than of a flash. If that holds
+  here, the measured offset is off by that difference, plausibly 10-30 ms, which the
+  fine-tune nudges then cover. Not measured.
+- Solver accuracy, measured on synthetic taps (`e2e/tapSync-unit.spec.ts`): exact without
+  jitter; with 15 ms jitter and about 26 kept taps a step, the error was within 8 ms (the
+  expected standard error of a step-to-step difference is about 4 ms).
+- In headless Chromium, the soundcheck click's beat times (from `getOutputTimestamp`) wandered
+  by up to 200 ms against the page clock for the first few seconds, and the pump skipped
+  beats under load. The browser test waits for the grid to settle. On real hardware, how long
+  the click takes to settle is not known; the 4 warm-up taps cover about 2 s.
+- Lags of half a beat or more cannot be told from a whole beat (250 ms at 120 BPM); the
+  result warns when it gets close.
+- Live music: the projector step uses a full-frame flash on the offbeat. "Beat border flash"
+  also makes the director add its own on-beat flash, so it is switched off for that step
+  and restored afterwards. The tap flash is shown to the audience if the step is run during
+  a show. WLED is calibrated with the click only.
+- WLED offsets apply unevenly. The bridge gets beat pulses without the visual offset, but
+  director cues with it (`cueForBridge`). Tap sync measures with beat pulses, so after it,
+  live WLED cue flashes are off by the visual offset. This was already the case and is not
+  fixed.
+
 ## Stings scoped to sets (December 2026)
 
 - Stings carry `styles`; the sting cue carries the set on screen. The Extinct pack plays in

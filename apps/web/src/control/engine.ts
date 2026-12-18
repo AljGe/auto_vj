@@ -42,8 +42,10 @@ import {
 } from './settings';
 import type { Persisted, SceneParamValues } from './settings';
 import { EngineStore, MODEL_FILES, modelOnGpu } from './store';
-import type { AppSettings, AppState } from './store';
+import type { AppSettings, AppState, TapSyncState } from './store';
 import { removeSyncPreset, upsertSyncPreset } from './syncCalibration';
+import { acceptTap, flashEvery, solveTapSync, summarizePhase, tapAsynchrony } from './tapSync';
+import type { TapPhase, TapSample } from './tapSync';
 
 /** The output window counts as gone when it has been silent this long (it reports every second). */
 const OUTPUT_SILENCE_MS = 4000;
@@ -58,6 +60,13 @@ const SETTINGS_PUSH_MS = 50;
 const SCENE_PARAM_MS = 33;
 /** Delay before the thumbnails are re-keyed after a slider move. */
 const PREVIEW_SYNC_MS = 250;
+/** Tap sync: how often the live-music offbeat flash pump runs, and how far ahead it posts flashes. */
+const TAP_PUMP_MS = 25;
+const TAP_FLASH_LEAD_S = 0.2;
+/** Strength of the live-music tap flash (a full-frame flash; the border flash would bring the director's on-beat one). */
+const TAP_FLASH_AMP = 0.6;
+/** Most recent taps kept for the HUD's dot strip. */
+const TAP_RECENT = 24;
 
 export type StingPatch = Partial<Omit<StingDef, 'id' | 'svg' | 'builtin'>>;
 
@@ -90,6 +99,13 @@ export class ControlEngine {
   private readonly soundcheck = new SoundcheckClick();
   private syncClickWithWled = true;
   private syncClickSavedFlash: boolean | null = null;
+  private tapSamples: TapSample[] = [];
+  private tapPrevSec: number | null = null;
+  /** Offsets in force while each phase was measured. */
+  private tapMeasuredAt: Partial<Record<TapPhase, { visual: number; wled: number }>> = {};
+  private tapPumpTimer: number | null = null;
+  private tapLiveSavedFlash: boolean | null = null;
+  private tapNextFlash = 0;
   private worker: Worker | null = null;
   private envWorker: Worker | null = null;
   private previewRenderer: Renderer | null = null;
@@ -396,6 +412,7 @@ export class ControlEngine {
    * still in flight are dropped).
    */
   private leaveSource(): void {
+    if (this.store.get().tapSync?.source === 'live') this.endTapSync();
     if (this.store.get().source === 'demo') {
       this.envWorker?.postMessage({ type: 'demo', on: false });
       this.worker?.postMessage({ type: 'demo', on: false });
@@ -445,8 +462,12 @@ export class ControlEngine {
   }
 
   applySettings(patch: Partial<AppSettings>): void {
-    const settings = { ...this.store.get().settings, ...patch };
+    const before = this.store.get().settings;
+    const settings = { ...before, ...patch };
     this.store.set({ settings });
+    if (settings.visualOffsetMs !== before.visualOffsetMs || settings.wledOffsetMs !== before.wledOffsetMs) {
+      this.tapOffsetsMoved();
+    }
     // A slider drag only moves continuous values: push those at most every
     // SETTINGS_PUSH_MS. Anything else (a toggle, a choice) goes out at once.
     const keys = Object.keys(patch);
@@ -1195,12 +1216,15 @@ export class ControlEngine {
           at: beat.wallSec + settings.visualOffsetMs / 1000,
           cue: { kind: 'flash', amp: beat.downbeat ? 1 : 0.75, border: true },
         };
+        const tapPhase = this.store.get().tapSync?.phase ?? 'result';
         this.lastGrid = gridMsg;
         this.local.post({ ...gridMsg, t: 'grid' });
         this.channel.post({ ...gridMsg, t: 'grid' });
-        this.local.post({ ...cueMsg, t: 'cue' });
-        this.channel.post({ ...cueMsg, t: 'cue' });
-        if (this.syncClickWithWled) {
+        if (tapPhase === 'projector' || tapPhase === 'result') {
+          this.local.post({ ...cueMsg, t: 'cue' });
+          this.channel.post({ ...cueMsg, t: 'cue' });
+        }
+        if (this.syncClickWithWled && (tapPhase === 'wled' || tapPhase === 'result')) {
           const leadMs = Math.max(0, Math.round((beat.wallSec - performance.now() / 1000) * 1000));
           this.sendBridge({ t: 'beat', leadMs, bpm: 120, downbeat: beat.downbeat });
           this.sendBridge({ t: 'cue', name: 'flash', detail: (beat.downbeat ? 1 : 0.75).toFixed(2), leadMs });
@@ -1220,6 +1244,7 @@ export class ControlEngine {
 
   /** Stop the soundcheck click and restore the previous Beat border flash setting. */
   stopSyncClick(): void {
+    if (this.store.get().tapSync?.source === 'click') this.endTapSync();
     const wasActive = this.soundcheck.active || this.store.get().syncClick;
     this.soundcheck.stop();
     this.restoreSyncFlash();
@@ -1235,8 +1260,205 @@ export class ControlEngine {
     }
   }
 
+  /**
+   * Start tap sync. `click` runs the soundcheck click as the beat (stopping any
+   * source); `live` uses the music playing now and its detected beat.
+   */
+  async startTapSync(source: 'click' | 'live', withWled: boolean): Promise<void> {
+    this.endTapSync();
+    if (source === 'live') {
+      const s = this.store.get();
+      if (s.source === 'none' || !this.lastGrid || !(this.lastGrid.period > 0)) {
+        this.store.set({ error: 'Tap sync on live music needs a playing source with a detected beat.' });
+        return;
+      }
+      this.stopSyncClick();
+    }
+    this.store.set({
+      tapSync: {
+        source,
+        phase: 'audio',
+        withWled: source === 'click' && withWled,
+        taps: 0,
+        recent: [],
+        periodMs: 0,
+        summaries: {},
+        result: null,
+        applied: false,
+      },
+    });
+    this.resetTapPhase();
+    if (source === 'click') {
+      await this.startSyncClick(withWled);
+      if (!this.soundcheck.active) this.endTapSync();
+    } else {
+      this.tapPumpTimer = window.setInterval(() => this.pumpTapFlash(), TAP_PUMP_MS);
+    }
+  }
+
+  /** One tap, at `timeMs` on the control page's `performance.now()` clock (an event's `timeStamp`). */
+  tap(timeMs: number): void {
+    const tap = this.store.get().tapSync;
+    const grid = this.lastGrid;
+    if (!tap || tap.phase === 'result' || !grid || !(grid.period > 0)) return;
+    const sec = timeMs / 1000;
+    if (!acceptTap(this.tapPrevSec, sec, grid.period)) return;
+    this.tapPrevSec = sec;
+    const shift = tap.source === 'live' && tap.phase === 'projector' ? grid.period / 2 : 0;
+    const async = tapAsynchrony(sec, grid, shift);
+    if (async === null) return;
+    this.tapSamples.push({ async, period: grid.period });
+    const summary = summarizePhase(this.tapSamples);
+    const next: TapSyncState = {
+      ...tap,
+      taps: this.tapSamples.length,
+      recent: [...tap.recent, async * 1000].slice(-TAP_RECENT),
+      periodMs: grid.period * 1000,
+      summaries: { ...tap.summaries, [tap.phase]: summary },
+    };
+    this.store.set({ tapSync: next });
+    if (summary.ready && summary.quality !== 'poor') this.nextTapPhase();
+  }
+
+  /** Move on from the current phase (also when its taps are uneven, at the operator's call). */
+  nextTapPhase(): void {
+    const tap = this.store.get().tapSync;
+    if (!tap || tap.phase === 'result') return;
+    const order: TapPhase[] = tap.withWled ? ['audio', 'projector', 'wled'] : ['audio', 'projector'];
+    const i = order.indexOf(tap.phase);
+    if (i + 1 < order.length) this.setTapPhase(order[i + 1]);
+    else this.finishTapSync();
+  }
+
+  /** Measure `phase` again from scratch. */
+  setTapPhase(phase: TapPhase): void {
+    const tap = this.store.get().tapSync;
+    if (!tap) return;
+    if (phase === 'wled' && !tap.withWled) return;
+    const summaries = { ...tap.summaries };
+    delete summaries[phase];
+    this.store.set({ tapSync: { ...tap, phase, taps: 0, recent: [], summaries, result: null, applied: false } });
+    this.resetTapPhase();
+  }
+
+  /** Write the measured offsets; the session stays open on the result so the dual flash can be checked. */
+  applyTapSync(): void {
+    const tap = this.store.get().tapSync;
+    if (!tap?.result || tap.applied) return;
+    const patch: Partial<AppSettings> = { visualOffsetMs: tap.result.visualOffsetMs };
+    if (tap.result.wledOffsetMs !== null) patch.wledOffsetMs = tap.result.wledOffsetMs;
+    this.applySettings(patch);
+    this.store.set({ tapSync: { ...tap, applied: true } });
+  }
+
+  /** Close tap sync, stopping its click and restoring the flash settings. */
+  cancelTapSync(): void {
+    const click = this.store.get().tapSync?.source === 'click';
+    this.endTapSync();
+    if (click) this.stopSyncClick();
+  }
+
+  private finishTapSync(): void {
+    const tap = this.store.get().tapSync;
+    const audio = tap?.summaries.audio;
+    const projector = tap?.summaries.projector;
+    if (!tap || !audio || !projector) return;
+    const at = this.tapMeasuredAt;
+    const settings = this.store.get().settings;
+    const result = solveTapSync({
+      audio,
+      projector,
+      wled: tap.withWled ? tap.summaries.wled ?? null : null,
+      visualAtMeasure: at.projector?.visual ?? settings.visualOffsetMs,
+      wledAtMeasure: at.wled?.wled ?? settings.wledOffsetMs,
+      projectorShiftMs: tap.source === 'live' ? tap.periodMs / 2 : 0,
+      periodMs: tap.periodMs,
+    });
+    this.store.set({ tapSync: { ...tap, phase: 'result', result, applied: false } });
+    this.applyTapOutputs('result', tap.source);
+  }
+
+  /** Fresh taps for the phase now in the store, and the outputs it needs. */
+  private resetTapPhase(): void {
+    this.tapSamples = [];
+    this.tapPrevSec = null;
+    const tap = this.store.get().tapSync;
+    if (!tap) return;
+    if (tap.phase !== 'result') {
+      const s = this.store.get().settings;
+      this.tapMeasuredAt = { ...this.tapMeasuredAt, [tap.phase]: { visual: s.visualOffsetMs, wled: s.wledOffsetMs } };
+    }
+    this.applyTapOutputs(tap.phase, tap.source);
+  }
+
+  /**
+   * Click: audible only while listening. Live: the director's on-beat border
+   * flash is off while the projector is tapped, so only the offbeat flash shows.
+   */
+  private applyTapOutputs(phase: TapPhase | 'result', source: 'click' | 'live'): void {
+    this.soundcheck.muted = source === 'click' && (phase === 'projector' || phase === 'wled');
+    if (source !== 'live') return;
+    if (phase === 'projector') {
+      if (this.tapLiveSavedFlash === null) this.tapLiveSavedFlash = this.store.get().settings.calibrationFlash;
+      if (this.store.get().settings.calibrationFlash) this.applySettings({ calibrationFlash: false });
+      this.tapNextFlash = 0;
+    } else {
+      this.restoreTapLiveFlash();
+    }
+  }
+
+  private restoreTapLiveFlash(): void {
+    if (this.tapLiveSavedFlash === null) return;
+    const prev = this.tapLiveSavedFlash;
+    this.tapLiveSavedFlash = null;
+    if (this.store.get().settings.calibrationFlash !== prev) this.applySettings({ calibrationFlash: prev });
+  }
+
+  /** Live music, projector step: full-frame flashes half a beat after each beat, within the flash-safety rate. */
+  private pumpTapFlash(): void {
+    const tap = this.store.get().tapSync;
+    const grid = this.lastGrid;
+    if (!tap || tap.source !== 'live' || tap.phase !== 'projector' || !grid || !(grid.period > 0)) return;
+    const settings = this.store.get().settings;
+    const now = performance.now() / 1000;
+    const offset = settings.visualOffsetMs / 1000;
+    const every = flashEvery(grid.period, settings.flashSafety ? 3 : 8);
+    const step = grid.period * every;
+    const horizon = now + TAP_FLASH_LEAD_S - offset;
+    const first = grid.beatWall + grid.period / 2;
+    // The grid moves with every beat; the 0.75-step guard keeps one flash per step across those updates.
+    let k = Math.ceil((Math.max(now - offset, this.tapNextFlash) - first) / step - 1e-6);
+    for (let at = first + k * step; at <= horizon; at = first + ++k * step) {
+      this.tapNextFlash = at + step * 0.75;
+      const msg: ChannelMessage = { t: 'cue', type: 'cue', at: at + offset, cue: { kind: 'flash', amp: TAP_FLASH_AMP } };
+      this.channel.post(msg);
+      this.local.post(msg);
+    }
+  }
+
+  /** An offset moved mid-phase: what was measured no longer matches, so the phase starts over. */
+  private tapOffsetsMoved(): void {
+    const tap = this.store.get().tapSync;
+    if (!tap || tap.phase === 'result' || tap.taps === 0) return;
+    this.setTapPhase(tap.phase);
+  }
+
+  private endTapSync(): void {
+    if (this.tapPumpTimer !== null) {
+      window.clearInterval(this.tapPumpTimer);
+      this.tapPumpTimer = null;
+    }
+    this.restoreTapLiveFlash();
+    this.soundcheck.muted = false;
+    this.tapSamples = [];
+    this.tapPrevSec = null;
+    this.tapMeasuredAt = {};
+    if (this.store.get().tapSync !== null) this.store.set({ tapSync: null });
+  }
+
   dispose(): void {
     this.stopSyncClick();
+    this.endTapSync();
     if (this.pendingTimer !== null) {
       window.clearTimeout(this.pendingTimer);
       this.pendingTimer = null;

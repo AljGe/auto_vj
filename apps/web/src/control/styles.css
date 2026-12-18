@@ -1068,6 +1068,36 @@ p {
   color: var(--warn);
 }
 
+.tap-pad {
+  width: 100%;
+  min-height: 72px;
+  font-size: var(--fs-3xl);
+  touch-action: manipulation;
+  user-select: none;
+}
+
+.tap-pad:active {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+.tap-strip {
+  width: 100%;
+  height: 16px;
+}
+
+.tap-strip-beat {
+  stroke: var(--muted);
+  stroke-width: 0.4;
+  vector-effect: non-scaling-stroke;
+}
+
+.tap-strip-dot {
+  stroke: var(--accent);
+  stroke-width: 3;
+  vector-effect: non-scaling-stroke;
+}
+
 .sync-latency summary {
   cursor: pointer;
   color: var(--muted);

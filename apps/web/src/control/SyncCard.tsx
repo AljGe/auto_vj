@@ -1,4 +1,4 @@
-/** Sync offsets, guided 3-step soundcheck wizard (Check -> Projector -> WLED) and venue presets. */
+/** Sync offsets, guided soundcheck wizard (Check -> Tap sync -> Projector -> WLED) and venue presets. */
 
 import { useEffect, useState } from 'react';
 import type { ControlEngine } from './engine';
@@ -14,12 +14,14 @@ import {
 } from './syncCalibration';
 import type { SyncStep } from './syncCalibration';
 import { LatencyRows } from './LatencyRows';
+import { TapSyncPane } from './TapSyncPane';
 import { Row, Slider, Toggle } from './widgets';
 
 const STEPS: { id: SyncStep; label: string }[] = [
   { id: 'preflight', label: '1. Check' },
-  { id: 'projector', label: '2. Projector' },
-  { id: 'wled', label: '3. WLED' },
+  { id: 'tap', label: '2. Tap sync' },
+  { id: 'projector', label: '3. Projector' },
+  { id: 'wled', label: '4. WLED' },
 ];
 
 export function SyncCard({ engine, state }: { engine: ControlEngine; state: AppState }) {
@@ -38,7 +40,13 @@ export function SyncCard({ engine, state }: { engine: ControlEngine; state: AppS
     engine.setSyncClickWled(step === 'wled' || wledConnected);
   }, [guided, step, wledConnected, engine]);
 
+  const tapActive = state.tapSync !== null;
+  useEffect(() => {
+    if (tapActive && (!guided || step !== 'tap')) engine.cancelTapSync();
+  }, [tapActive, guided, step, engine]);
+
   const closeGuided = () => {
+    engine.cancelTapSync();
     engine.stopSyncClick();
     if (liveFlashPrev !== null) {
       if (settings.calibrationFlash !== liveFlashPrev) {
@@ -164,14 +172,31 @@ export function SyncCard({ engine, state }: { engine: ControlEngine; state: AppS
                     Turn off previews
                   </button>
                 )}
-                <button type="button" className="primary" onClick={() => setStep('projector')}>
-                  Next: Projector
+                <button type="button" className="primary" onClick={() => setStep('tap')}>
+                  Next: Tap sync
                 </button>
               </div>
               <p className="hint">
                 Enable Game or Low-Latency mode on TVs and projectors, click the output window for fullscreen, and use
                 wired audio instead of Bluetooth.
               </p>
+            </div>
+          )}
+
+          {step === 'tap' && (
+            <div
+              className="sync-pane"
+              id="sync-pane-tap"
+              role="tabpanel"
+              aria-labelledby="sync-tab-tap"
+              data-testid="sync-step-tap"
+            >
+              <TapSyncPane
+                engine={engine}
+                state={state}
+                wledConnected={wledConnected}
+                onFineTune={() => setStep('projector')}
+              />
             </div>
           )}
 
@@ -276,11 +301,11 @@ export function SyncCard({ engine, state }: { engine: ControlEngine; state: AppS
               </div>
 
               <div className="buttons">
-                <button type="button" onClick={() => setStep('preflight')}>
+                <button type="button" onClick={() => setStep('tap')}>
                   Back
                 </button>
                 <button type="button" className="primary" onClick={() => setStep('wled')}>
-                  {wledConnected ? 'Next: WLED' : 'Step 3: WLED'}
+                  {wledConnected ? 'Next: WLED' : 'Step 4: WLED'}
                 </button>
                 <button type="button" onClick={closeGuided}>
                   Done

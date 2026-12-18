@@ -9,7 +9,7 @@ export const WLED_OFFSET_MIN = -500;
 export const WLED_OFFSET_MAX = 500;
 export const MAX_SYNC_PRESETS = 16;
 
-export type SyncStep = 'preflight' | 'projector' | 'wled';
+export type SyncStep = 'preflight' | 'tap' | 'projector' | 'wled';
 export type SyncFeeling = 'early' | 'late';
 
 export interface SyncPreset {
