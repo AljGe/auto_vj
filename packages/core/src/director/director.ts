@@ -56,7 +56,7 @@
 import type { BeatFeatures } from '../features/structure';
 import { DEFAULT_DIRECTOR_CONFIG, type DirectorConfig } from './defaults';
 import { modFor, mulberry32, paletteFor } from './palettes';
-import { STYLE_ALL, STYLE_AUTO, STYLE_DUALITY, bloomStops, styleBars, styleOrder, tintPalette, worldFor, worldOf } from './styles';
+import { SHOWPIECES, STYLE_ALL, STYLE_AUTO, STYLE_DUALITY, bloomStops, isManualOnlyStyle, styleBars, styleOrder, tintPalette, worldFor, worldOf } from './styles';
 import { TRANSITION_DEFAULT, crossingFx, transitionById, transitionPool } from './transitions';
 import type {
   Cue,
@@ -215,10 +215,21 @@ export class ShowDirector {
   private activeSceneId = '';
   private activeTags: DirectorState[] = [];
   private recent: string[] = [];
-  /** Style set ids the catalog uses, in cycling order; the auto-mode set and its first beat. */
+  /** Style set ids the catalog uses (auto-cyclable vs all pinnable); the auto-mode set and its first beat. */
   private styles: string[] = [];
+  private catalogStyles: string[] = [];
   private styleId = '';
   private styleSince = 0;
+  /** Manually-triggered multi-act showpiece, when active. */
+  private showpiece: {
+    id: string;
+    acts: string[];
+    act: number;
+    actSinceBeat: number;
+    autoAdvance: boolean;
+    prevStyleSet: string | undefined;
+    queuedAct: number | null;
+  } | null = null;
   /** Duality side on screen, and the set each side last used. */
   private worldValue: World = 'light';
   private worldSet: Record<World, string> = { light: '', dark: '' };
@@ -356,6 +367,7 @@ export class ShowDirector {
     this.firstDrop = null;
     this.recentFx = [];
     this.styleSince = 0;
+    this.showpiece = null;
     this.worldSet = { light: '', dark: '' };
     if (this.duality) this.enterWorld(worldFor(this.stateValue, this.worldValue));
   }
@@ -365,10 +377,23 @@ export class ShowDirector {
     this.catalog = scenes.map((s) => ({ id: s.id, tags: s.tags.slice(), styles: s.styles?.slice() ?? [], level: sceneLevel(s) }));
     const active = this.catalog.find((s) => s.id === this.activeSceneId);
     this.activeTags = active ? active.tags.slice() : [];
-    this.styles = styleOrder(this.catalog.flatMap((s) => s.styles ?? []));
+    this.catalogStyles = styleOrder(this.catalog.flatMap((s) => s.styles ?? []));
+    this.styles = this.catalogStyles.filter((id) => !isManualOnlyStyle(id));
     if (!this.styles.includes(this.styleId)) {
       this.styleId = this.styles[0] ?? '';
       this.styleSince = this.beat;
+    }
+    if (this.showpiece) {
+      const def = SHOWPIECES[this.showpiece.id];
+      const available = def ? def.acts.map((a) => a.sceneId).filter((id) => this.catalog.some((s) => s.id === id)) : [];
+      if (available.length === 0) {
+        this.showpiece = null;
+      } else {
+        const curScene = this.showpiece.acts[this.showpiece.act];
+        const idx = available.indexOf(curScene);
+        this.showpiece.acts = available;
+        this.showpiece.act = idx >= 0 ? idx : Math.min(this.showpiece.act, available.length - 1);
+      }
     }
     if (this.duality && worldOf(this.styleId) !== this.worldValue) this.enterWorld(this.worldValue);
     // A queued cut to a scene that just left the catalog would land on nothing.
@@ -383,17 +408,23 @@ export class ShowDirector {
     this.settings = { ...s };
     // A cut queued by the auto director must not fire after it was switched off.
     if (!s.autoDirector) this.pendingCut = null;
+    const afterChoice = this.settings.styleSet ?? STYLE_AUTO;
+    // Explicitly changing style mode exits any running showpiece so operator choice wins.
+    if (this.showpiece && afterChoice !== beforeChoice) {
+      this.showpiece = null;
+    }
     const pinned = this.settings.styleSet ?? STYLE_AUTO;
-    if (pinned !== STYLE_AUTO && pinned !== STYLE_ALL && this.styles.includes(pinned)) {
-      // Unpinning later carries on from the pinned set.
-      if (this.styleId !== pinned) this.styleSince = this.beat;
-      this.styleId = pinned;
+    if (pinned !== STYLE_AUTO && pinned !== STYLE_ALL && this.catalogStyles.includes(pinned)) {
+      // Unpinning later carries on from the pinned set (when it can cycle).
+      if (this.styles.includes(pinned)) {
+        if (this.styleId !== pinned) this.styleSince = this.beat;
+        this.styleId = pinned;
+      }
     }
     if (this.duality && worldOf(this.styleId) !== worldFor(this.stateValue, this.worldValue)) {
       this.enterWorld(worldFor(this.stateValue, this.worldValue));
     }
     // All and a pin do not run the set timer; start a fresh run when stepping resumes.
-    const afterChoice = this.settings.styleSet ?? STYLE_AUTO;
     const wasStepping = beforeChoice === STYLE_AUTO || beforeChoice === STYLE_DUALITY;
     const isStepping = afterChoice === STYLE_AUTO || afterChoice === STYLE_DUALITY;
     if (!wasStepping && isStepping) this.styleSince = this.beat;
@@ -402,22 +433,25 @@ export class ShowDirector {
 
   /** The set scenes are picked from now; '' for the whole catalog. */
   get style(): string {
+    if (this.showpiece) return this.showpiece.id;
     const choice = this.settings.styleSet ?? STYLE_AUTO;
-    if (choice === STYLE_ALL || this.styles.length === 0) return '';
-    if (choice !== STYLE_AUTO && this.styles.includes(choice)) return choice;
+    if (choice === STYLE_ALL || this.catalogStyles.length === 0) return '';
+    if (choice !== STYLE_AUTO && this.catalogStyles.includes(choice)) return choice;
     return this.styleId;
   }
 
   /** Duality mode is chosen and the catalog has sets on both sides. */
   get duality(): boolean {
+    if (this.showpiece) return false;
     if ((this.settings.styleSet ?? STYLE_AUTO) !== STYLE_DUALITY) return false;
     return this.worldSets('light').length > 0 && this.worldSets('dark').length > 0;
   }
 
   /** Sets rotate on their own: auto mode, Duality without sets on both sides, or a pin to a set with no scene left. */
   private get cycling(): boolean {
+    if (this.showpiece) return false;
     const choice = this.settings.styleSet ?? STYLE_AUTO;
-    if (choice !== STYLE_AUTO && choice !== STYLE_ALL && choice !== STYLE_DUALITY && !this.styles.includes(choice)) return true;
+    if (choice !== STYLE_AUTO && choice !== STYLE_ALL && choice !== STYLE_DUALITY && !this.catalogStyles.includes(choice)) return true;
     return choice === STYLE_AUTO || (choice === STYLE_DUALITY && !this.duality);
   }
 
@@ -566,6 +600,20 @@ export class ShowDirector {
     this.updateBuild(f, at, cues);
     this.updateForecast(f);
 
+    if (this.showpiece && this.showpiece.queuedAct !== null && input.barStart) {
+      const target = this.showpiece.queuedAct;
+      this.showpiece.queuedAct = null;
+      this.enterShowpieceAct(target, at, cues);
+    } else if (this.showpiece && this.showpiece.autoAdvance && input.barStart) {
+      const sp = this.showpiece;
+      const inAct = this.beat - sp.actSinceBeat;
+      if ((sp.act === 1 || sp.act === 2) && inAct >= 16 * unit && sp.act + 1 < sp.acts.length) {
+        this.enterShowpieceAct(sp.act + 1, at, cues, true);
+      } else if (sp.act === sp.acts.length - 1 && inAct >= 12 * unit) {
+        cues.push(...this.stopShowpiece(at, true).cues);
+      }
+    }
+
     if (this.pendingCut && input.barStart && this.settings.autoDirector) {
       const { sceneId, xfadeMs, cross } = this.pendingCut;
       this.pendingCut = null;
@@ -650,14 +698,122 @@ export class ShowDirector {
     // A manual cut replaces whatever the director had queued.
     this.pendingCut = null;
     if (cmd === 'nextStyle') {
+      if (this.showpiece) return [];
       // A pinned or ignored set is the operator's own choice; there is nothing to step.
       if (this.duality) {
         if (this.worldSets(this.worldValue).length < 2) return [];
       } else if (!this.cycling || this.styles.length < 2) return [];
       this.advanceStyle();
     }
+    if (cmd === 'nextScene' && this.showpiece) {
+      return this.stepShowpiece('next', now).cues;
+    }
     const sceneId = this.choose(this.stateValue);
     return sceneId === '' ? [] : [this.cutMsg(sceneId, 'hard', 0, now)];
+  }
+
+  /** Launch a manually-triggered multi-act showpiece at `initialAct` (default 0). */
+  startShowpiece(id: string, now: number, autoAdvance = true, initialAct = 0): DirectorOutput {
+    const def = SHOWPIECES[id];
+    const acts = def ? def.acts.map((a) => a.sceneId).filter((sceneId) => this.catalog.some((s) => s.id === sceneId)) : [];
+    if (acts.length === 0) return { cues: [], mod: this.modMsg() };
+    const prevStyleSet = this.showpiece ? this.showpiece.prevStyleSet : this.settings.styleSet;
+    const act = Math.min(acts.length - 1, Math.max(0, Math.floor(initialAct)));
+    this.showpiece = {
+      id,
+      acts,
+      act,
+      actSinceBeat: this.beat,
+      autoAdvance,
+      prevStyleSet,
+      queuedAct: null,
+    };
+    this.pendingCut = null;
+    const cues: CueMsg[] = [];
+    this.enterShowpieceAct(act, now, cues, act > 0);
+    return { cues, mod: this.modMsg() };
+  }
+
+  /** Step a running showpiece (or launch `id` directly at a numbered act). */
+  stepShowpiece(target: number | 'next' | 'prev', now: number, quantize = false, id = 'rex-extinction'): DirectorOutput {
+    const sp = this.showpiece;
+    if (!sp) {
+      if (typeof target === 'number') return this.startShowpiece(id, now, true, target);
+      if (target === 'next') return this.startShowpiece(id, now, true, 0);
+      return { cues: [], mod: this.modMsg() };
+    }
+    let nextAct: number;
+    if (target === 'next') {
+      if (sp.act + 1 >= sp.acts.length) return this.stopShowpiece(now, true);
+      nextAct = sp.act + 1;
+    } else if (target === 'prev') {
+      nextAct = Math.max(0, sp.act - 1);
+    } else {
+      nextAct = Math.min(sp.acts.length - 1, Math.max(0, Math.floor(target)));
+    }
+    if (quantize) {
+      sp.queuedAct = nextAct;
+      return { cues: [], mod: this.modMsg() };
+    }
+    const cues: CueMsg[] = [];
+    this.enterShowpieceAct(nextAct, now, cues, true);
+    return { cues, mod: this.modMsg() };
+  }
+
+  /** Exit the active showpiece and return to the prior style mode. */
+  stopShowpiece(now: number, smooth = false): DirectorOutput {
+    const sp = this.showpiece;
+    if (!sp) return { cues: [], mod: this.modMsg() };
+    this.showpiece = null;
+    this.pendingCut = null;
+    this.settings.styleSet = sp.prevStyleSet;
+    if (this.duality && worldOf(this.styleId) !== worldFor(this.stateValue, this.worldValue)) {
+      this.enterWorld(worldFor(this.stateValue, this.worldValue));
+    }
+    const cues: CueMsg[] = [];
+    const sceneId = this.choose(this.stateValue);
+    if (sceneId !== '') {
+      if (smooth) {
+        const off = this.settings.transitionsOff ?? [];
+        const fx = !off.includes('meteor') ? 'meteor' : !off.includes(TRANSITION_DEFAULT) ? TRANSITION_DEFAULT : null;
+        const ms = this.period * this.unit * 1000;
+        cues.push(fx ? this.cutMsg(sceneId, 'xfade', this.fxMs(fx, ms), now, fx) : this.cutMsg(sceneId, 'hard', 0, now));
+      } else {
+        cues.push(this.cutMsg(sceneId, 'hard', 0, now));
+      }
+    }
+    return { cues, mod: this.modMsg() };
+  }
+
+  /** Toggle musical auto-advance for the active showpiece. */
+  setShowpieceAutoAdvance(on: boolean): ModMsg {
+    if (this.showpiece) this.showpiece.autoAdvance = on;
+    return this.modMsg();
+  }
+
+  private enterShowpieceAct(act: number, at: number, cues: CueMsg[], withFlash = true): void {
+    const sp = this.showpiece;
+    if (!sp) return;
+    const clamped = Math.min(sp.acts.length - 1, Math.max(0, act));
+    const sceneId = sp.acts[clamped];
+    sp.act = clamped;
+    sp.actSinceBeat = this.beat;
+    sp.queuedAct = null;
+    this.pendingCut = null;
+    this.remember(sceneId);
+    const off = this.settings.transitionsOff ?? [];
+    const wantFx = clamped === 0 ? 'iris' : clamped === 2 ? 'whip' : 'zoom';
+    const fx = !off.includes(wantFx) ? wantFx : !off.includes('zoom') ? 'zoom' : null;
+    const beats = clamped === 0 ? 1 : 0.5;
+    if (fx) {
+      cues.push(this.cutMsg(sceneId, 'xfade', this.fxMs(fx, beats * this.period * 1000), at, fx));
+    } else {
+      cues.push(this.cutMsg(sceneId, 'hard', 0, at));
+    }
+    if (withFlash) {
+      if (clamped === 1 || clamped === 3) this.flash(0.85, at, cues);
+      else if (clamped === 2) this.flash(0.45, at, cues);
+    }
   }
 
   /**
@@ -730,6 +886,15 @@ export class ShowDirector {
     if (this.style !== '') msg.style = this.style;
     if (this.duality) msg.world = this.worldValue;
     if (feel) msg.feel = feel;
+    if (this.showpiece) {
+      msg.showpiece = {
+        id: this.showpiece.id,
+        act: this.showpiece.act,
+        acts: this.showpiece.acts.length,
+        sceneId: this.showpiece.acts[this.showpiece.act],
+        autoAdvance: this.showpiece.autoAdvance,
+      };
+    }
     if (this.forecastBeat >= this.beat && this.stateValue !== 'DROP') {
       msg.dropAt = this.beatWall + (this.forecastBeat - this.beat) * this.period;
       msg.dropConf = this.forecastConf;
@@ -804,6 +969,20 @@ export class ShowDirector {
         this.pendingCut = null;
         this.hue = (this.hue + 0.382) % 1;
         this.sting('drop', at, cues);
+        if (this.showpiece) {
+          const sp = this.showpiece;
+          const inAct = this.beat - sp.actSinceBeat;
+          if (sp.autoAdvance && sp.act === 0 && sp.acts.length > 1) {
+            this.enterShowpieceAct(1, at, cues, true);
+          } else if (sp.autoAdvance && sp.act === 1 && inAct >= 4 * unit && sp.acts.length > 2) {
+            this.enterShowpieceAct(2, at, cues, true);
+          } else if (sp.autoAdvance && sp.act === 2 && inAct >= 4 * unit && sp.acts.length > 3) {
+            this.enterShowpieceAct(3, at, cues, true);
+          } else {
+            this.flash(1, at, cues);
+          }
+          break;
+        }
         if (this.settings.autoDirector) {
           const fx = cross ? crossingFx(cross, this.settings.transitionsOff ?? []) : null;
           const sceneId = this.callback() ?? this.choose('DROP');
@@ -819,6 +998,10 @@ export class ShowDirector {
         this.sting('peak', at, cues);
         break;
       case 'COOLDOWN':
+        if (this.showpiece) {
+          this.onShowpieceSection('COOLDOWN', at, cues);
+          break;
+        }
         this.sectionCut('COOLDOWN', ['COOLDOWN', 'GROOVE'], 2 * barMs, cross, at, cues);
         break;
       case 'AMBIENT':
@@ -826,6 +1009,10 @@ export class ShowDirector {
         if (prev !== 'BUILDUP') this.setAnchor(this.nearestBarStart(entryBeat - this.kickAbsent));
         this.breakdownLevel = null;
         this.sting('breakdown', at, cues);
+        if (this.showpiece) {
+          this.onShowpieceSection('AMBIENT', at, cues);
+          break;
+        }
         if (!this.duality && this.styleDue(this.cfg.styleMinBars)) this.advanceStyle();
         this.sectionCut('AMBIENT', ['AMBIENT'], 2 * barMs, cross, at, cues);
         break;
@@ -836,6 +1023,7 @@ export class ShowDirector {
           this.grooveCount = 0;
         }
         this.sting('groove', at, cues);
+        if (this.showpiece) break;
         this.sectionCut('GROOVE', ['GROOVE', 'COOLDOWN'], barMs, cross, at, cues);
         break;
       case 'BUILDUP':
@@ -848,8 +1036,25 @@ export class ShowDirector {
         this.buildStage = 0;
         this.buildStrobing = false;
         this.sting('buildup', at, cues);
+        if (this.showpiece) {
+          this.onShowpieceSection('BUILDUP', at, cues);
+          break;
+        }
         this.queueCut('BUILDUP', ['BUILDUP'], barMs);
         break;
+    }
+  }
+
+  /** Advance or finish a running showpiece on musical section transitions. */
+  private onShowpieceSection(state: DirectorState, at: number, cues: CueMsg[]): void {
+    const sp = this.showpiece;
+    if (!sp || !sp.autoAdvance) return;
+    const inAct = this.beat - sp.actSinceBeat;
+    const unit = this.unit;
+    if (sp.act === 1 && inAct >= 8 * unit && (state === 'AMBIENT' || state === 'COOLDOWN' || state === 'BUILDUP') && sp.acts.length > 2) {
+      this.enterShowpieceAct(2, at, cues, false);
+    } else if (sp.act === sp.acts.length - 1 && inAct >= 4 * unit && (state === 'AMBIENT' || state === 'COOLDOWN')) {
+      cues.push(...this.stopShowpiece(at, true).cues);
     }
   }
 
@@ -1062,6 +1267,7 @@ export class ShowDirector {
       this.worldSet = { ...p.worldSet };
       cross = p.world;
     }
+    if (this.showpiece) return;
     const xfadeMs = this.period * this.unit * 1000;
     if (this.settings.autoDirector && p.activeSceneId !== '' && p.activeSceneId !== this.activeSceneId && this.inStyle(p.activeSceneId)) {
       this.pendingCut = cross ? { sceneId: p.activeSceneId, xfadeMs, cross } : { sceneId: p.activeSceneId, xfadeMs };
@@ -1132,6 +1338,7 @@ export class ShowDirector {
     const since = this.beat - this.anchor;
     // Not on an armed beat: if it drops, the drop is the event of this boundary.
     if (since > 0 && since % this.phraseBeats === 0 && !this.armed) this.sting('phrase', at, cues);
+    if (this.showpiece) return;
     if (!this.settings.autoDirector || this.pendingCut) return;
     const s = this.stateValue;
     if (this.activeSceneId === '') {

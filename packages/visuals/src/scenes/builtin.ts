@@ -4,6 +4,7 @@ import { EXTRA_SCENES } from './extra';
 import { FOSSIL_SCENES } from './fossil';
 import { INNER_SCENES } from './inner';
 import { COMMON, param } from './lib';
+import { REX_SET_SCENES } from './rexSet';
 import { SHOWROOM_SCENES } from './showroom';
 import { STYLE_SCENES } from './styles';
 
@@ -747,6 +748,7 @@ const SCENES: SceneSpec[] = [
   ...FOSSIL_SCENES,
   ...INNER_SCENES,
   ...SHOWROOM_SCENES,
+  ...REX_SET_SCENES,
 ];
 
 /**
@@ -790,11 +792,12 @@ export const SCENE_LEVELS: Readonly<Record<string, 0 | 1 | 2 | 3>> = {
   'ridge-omen-3d': 3,
   'ashen-grove-3d': 3,
   // Dog Showroom
-  'dog-reveal': 1,
-  'dog-profile': 1,
-  'dog-stance': 2,
-  'dog-headlights': 2,
-  'dog-cold-start': 3,
+  'orbit-dog': 2,
+  // Rex Extinction
+  'rex-meadow': 1,
+  'rex-breakout': 2,
+  'rex-apex': 3,
+  'rex-comet': 3,
 };
 
 export const BUILT_IN_SCENES: SceneSpec[] = SCENES.map((s) => (SCENE_LEVELS[s.id] !== undefined ? { ...s, level: SCENE_LEVELS[s.id] } : s));

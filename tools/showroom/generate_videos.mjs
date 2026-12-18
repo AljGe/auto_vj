@@ -1,12 +1,11 @@
 #!/usr/bin/env node
 /**
- * Generate the five Dog Showroom looping video clips via OpenRouter `/api/v1/videos`
- * (async submit + poll) using `$OPENROUTER_API_KEY` or `~/.omp/secrets.yaml`,
- * download the resulting MP4s into `apps/web/public/showroom/`, and update
- * `apps/web/public/showroom/videos.json`.
+ * Generate seamless 360-degree constant-speed orbit video clips for Dog Showroom
+ * via OpenRouter `/api/v1/videos` (first_frame === last_frame), download the
+ * MP4s into `apps/web/public/showroom/`, and update `videos.json`.
  *
  * Usage:
- *   OPENROUTER_API_KEY=... node tools/showroom/generate_videos.mjs [--model <id>] [--only <scene-id>]
+ *   OPENROUTER_API_KEY=... node tools/showroom/generate_videos.mjs [--model <id>] [--only <scene-id>] [--duration 10] [--force]
  */
 
 import dns from 'node:dns';
@@ -22,34 +21,17 @@ const OUT_DIR = path.join(ROOT, 'apps/web/public/showroom');
 const MANIFEST_PATH = path.join(OUT_DIR, 'videos.json');
 const ENDPOINT = 'https://openrouter.ai/api/v1/videos';
 
-const DOG_DESC =
-  'A cute, brave medium-sized scruffy mixed-breed street dog with perked expressive ears, soulful curious amber eyes, a scruffy multi-toned brown-and-tan coat with a white patch on its chest, and a proud, rugged stance.';
+const ENVIRONMENT_DESC =
+  'weathered poured-concrete brutalist rooftop courtyard with board-formed concrete pillars, low parapet walls, concrete expansion joints on the floor, distant urban skyline in soft bokeh, and natural late golden-hour sunlight raking low across the concrete balanced by cool twilight sky fill';
+
+const CAMERA_DESC =
+  'Unbroken, smooth, constant-speed circular gimbal orbit moving steadily clockwise around the subject at a fixed radius and low 24mm wide-angle perspective. ONLY the camera moves around the scene while the concrete pillars, expansion joints, and golden-hour sunlight sweep continuously behind the subject. The animal keeps its body and all paws completely planted and stationary on the exact same spot of concrete—never stepping, lifting a paw, standing up, or pivoting its body—while only its head and eyes smoothly turn to maintain locked eye contact with the orbiting camera lens. Crisp shutter, steady angular speed (no speed ramps, no cuts, no zoom changes), authentic 24mm Sony FX3 natural editorial photography, no other animals, no text, no neon.';
 
 const SHOTS = [
   {
-    id: 'dog-reveal',
-    image: 'dog-reveal.jpg',
-    prompt: `${DOG_DESC} Low-angle cinematic gimbal shot orbiting smoothly around the dog sitting completely still like a luxury sports car on wet black asphalt inside a dark, moody underground parking garage, looking curiously and intently straight into the camera lens as the gimbal moves. Dramatic overhead cool-white linear LED light strips reflect on the rain-slicked concrete floor, subtle cyan and amber neon rim lighting catching the scruffy edges of its fur. Shallow depth of field, ultra-smooth 120fps slow motion, high-contrast commercial automotive cinematography, no text, no camera cuts.`,
-  },
-  {
-    id: 'dog-stance',
-    image: 'dog-stance.jpg',
-    prompt: `${DOG_DESC} Extreme low-angle macro dolly tracking shot gliding slowly past the front paws, sturdy stance, and chest of the dog standing proudly on dark wet concrete inside a dimly lit underground parking garage. The dog stands resolute and completely still, its worn webbing collar visible, as linear overhead LED light bars and cool cyan-blue floor reflections streak across the wet ground and catch the texture of its paws. Commercial automotive cinematography, low-angle stance reveal, razor-sharp focus on rugged paws and ground clearance, moody high-contrast lighting, silky 120fps slow motion, shallow depth of field, no text.`,
-  },
-  {
-    id: 'dog-headlights',
-    image: 'dog-headlights.jpg',
-    prompt: `${DOG_DESC} Slow, dramatic macro push-in camera movement directly toward the face of the dog with perked alert ears and soulful, curious eyes looking directly into the camera lens. The dog sits completely still in a dark, moody underground garage with dramatic automotive commercial lighting. Sharp highlights from overhead LED strip lights reflect like glints in its wide, curious eyes and wet black nose; subtle warm amber and cyan rim lights outline its perked ears, scruffy muzzle, and whiskers. Shot on 85mm prime lens, razor-thin shallow depth of field, ultra-smooth 120fps slow motion, cinematic high contrast, tight framing, no text.`,
-  },
-  {
-    id: 'dog-cold-start',
-    image: 'dog-cold-start.jpg',
-    prompt: `${DOG_DESC} Dramatic low-angle medium shot of the dog in a dark, rain-slicked underground parking garage, shaking its head and coat in ultra-smooth 120fps slow motion, sending tiny water droplets flying. The water droplets and flying scruffy fur catch the cool white overhead LED strips and amber rim lighting like sparks in the dark. The dog immediately settles back into a brave, curious pose, ears perked, looking directly back at the camera. Automotive commercial cinematography, backlit rim lighting, high-contrast dark environment, slow-motion action, shallow depth of field, no text.`,
-  },
-  {
-    id: 'dog-profile',
-    image: 'dog-profile.jpg',
-    prompt: `${DOG_DESC} Low-angle tracking shot gliding horizontally past the side profile of the dog sitting like a parked sports car on wet asphalt inside a dark, atmospheric underground garage. The dog is turned slightly toward the camera, keeping its curious, alert eyes locked directly onto the moving lens. Dramatic linear LED overhead reflections streak across the wet pavement and trace the dog's proud silhouette with cool cyan and warm amber rim lights. Commercial automotive cinematography, low framing showing body lines and perked ears, 120fps slow motion, shallow depth of field, high contrast, moody garage backdrop, no text.`,
+    id: 'orbit-dog',
+    image: 'orbit-dog.jpg',
+    prompt: `A real scruffy brown-and-brindle mixed-breed street dog with a small white chest patch sitting dead center on the concrete floor of a ${ENVIRONMENT_DESC}. The dog's body and paws stay completely locked and motionless in its seated spot while its head and amber eyes smoothly follow the camera lens as the camera orbits around it. ${CAMERA_DESC}`,
   },
 ];
 
@@ -67,7 +49,7 @@ function readApiKey() {
 }
 
 function parseArgs(argv) {
-  let model = process.env.OPENROUTER_VIDEO_MODEL || 'google/veo-3.1-fast';
+  let model = process.env.OPENROUTER_VIDEO_MODEL || 'bytedance/seedance-2.5';
   let only = '';
   let job = '';
   let first = '';
@@ -75,8 +57,9 @@ function parseArgs(argv) {
   let promptOverride = '';
   let list = false;
   let force = false;
-  let loop = false;
-  let duration = 4;
+  let loop = true;
+  let duration = 10;
+  let resolution = '720p';
   for (let i = 0; i < argv.length; i++) {
     if (argv[i] === '--model' && argv[i + 1]) model = argv[++i];
     else if (argv[i] === '--only' && argv[i + 1]) only = argv[++i];
@@ -84,12 +67,14 @@ function parseArgs(argv) {
     else if (argv[i] === '--first' && argv[i + 1]) first = argv[++i];
     else if (argv[i] === '--last' && argv[i + 1]) last = argv[++i];
     else if (argv[i] === '--prompt' && argv[i + 1]) promptOverride = argv[++i];
-    else if (argv[i] === '--duration' && argv[i + 1]) duration = Number(argv[++i]) || 4;
+    else if (argv[i] === '--duration' && argv[i + 1]) duration = Number(argv[++i]) || 10;
+    else if (argv[i] === '--resolution' && argv[i + 1]) resolution = argv[++i];
     else if (argv[i] === '--list') list = true;
     else if (argv[i] === '--force') force = true;
+    else if (argv[i] === '--no-loop') loop = false;
     else if (argv[i] === '--loop') loop = true;
   }
-  return { model, only, job, first, last, promptOverride, list, force, loop, duration };
+  return { model, only, job, first, last, promptOverride, list, force, loop, duration, resolution };
 }
 
 function extractVideoUrl(obj) {
@@ -104,7 +89,7 @@ function extractVideoUrl(obj) {
 }
 
 async function pollJob(apiKey, shotId, pollUrl) {
-  for (let attempt = 0; attempt < 90; attempt++) {
+  for (let attempt = 0; attempt < 120; attempt++) {
     try {
       const poll = await fetch(pollUrl, {
         headers: { Authorization: `Bearer ${apiKey}` },
@@ -148,24 +133,22 @@ async function downloadVideo(apiKey, videoUrl) {
 }
 
 function toDataUrl(filePath) {
+  const ext = path.extname(filePath).toLowerCase();
+  const mime = ext === '.png' ? 'image/png' : 'image/jpeg';
   const b64 = readFileSync(filePath).toString('base64');
-  return `data:image/jpeg;base64,${b64}`;
+  return `data:${mime};base64,${b64}`;
 }
 
 async function submitAndPoll(apiKey, model, shot, opts) {
-  const { duration, loop, first, last, promptOverride } = opts;
+  const { duration, resolution, loop, first, last, promptOverride } = opts;
   const firstPath = first ? path.resolve(first) : path.join(OUT_DIR, shot.image);
   const lastPath = last ? path.resolve(last) : loop ? firstPath : '';
-  const prompt = promptOverride
-    ? promptOverride
-    : loop
-      ? `${shot.prompt} Smooth continuous unbroken orbital gimbal sweep around the dog, arcing gently from 3/4 left to front-center close-up to 3/4 right and gliding seamlessly back to the exact starting camera angle and pose.`
-      : shot.prompt;
+  const prompt = promptOverride || shot.prompt;
   const body = {
     model,
     prompt,
     aspect_ratio: '16:9',
-    resolution: '720p',
+    resolution,
     duration,
     generate_audio: false,
   };
@@ -221,7 +204,7 @@ async function listModels(apiKey) {
   const list = data.data || data.models || data;
   if (Array.isArray(list)) {
     for (const m of list) {
-      console.log(m.id, JSON.stringify({ durations: m.supported_durations, resolutions: m.supported_resolutions, frameImages: m.supports_frame_images ?? m.supported_parameters }));
+      console.log(m.id, JSON.stringify({ durations: m.supported_durations, resolutions: m.supported_resolutions, frameImages: m.supported_frame_images }));
     }
   } else {
     console.log(JSON.stringify(data, null, 2));
@@ -234,7 +217,7 @@ async function main() {
     console.error('Missing OPENROUTER_API_KEY (env, ~/.omp/agent/openrouter-key, or ~/.omp/secrets.yaml).');
     process.exit(1);
   }
-  const { model, only, job, first, last, promptOverride, list, force, loop, duration } = parseArgs(process.argv.slice(2));
+  const { model, only, job, first, last, promptOverride, list, force, loop, duration, resolution } = parseArgs(process.argv.slice(2));
   if (list) {
     await listModels(apiKey);
     return;
@@ -247,10 +230,13 @@ async function main() {
 
   mkdirSync(OUT_DIR, { recursive: true });
   const manifest = existsSync(MANIFEST_PATH) ? JSON.parse(readFileSync(MANIFEST_PATH, 'utf8')) : {};
+  const isBounce = Boolean(last && last !== first);
+  const manifestEntry = (id) =>
+    isBounce ? [{ url: `showroom/${id}.mp4`, loopMode: 'bounce' }] : `showroom/${id}.mp4`;
   for (const shot of selected) {
     const outFile = path.join(OUT_DIR, `${shot.id}.mp4`);
     if (!force && !job && existsSync(outFile)) {
-      manifest[shot.id] = `showroom/${shot.id}.mp4`;
+      manifest[shot.id] = manifestEntry(shot.id);
       writeFileSync(MANIFEST_PATH, `${JSON.stringify(manifest, null, 2)}\n`);
       console.log(`Skipping ${shot.id} (already exists; pass --force to regenerate)`);
       continue;
@@ -259,13 +245,13 @@ async function main() {
       job && only === shot.id
         ? await pollJob(apiKey, shot.id, `${ENDPOINT}/${encodeURIComponent(job)}`)
         : await (() => {
-            console.log(`Submitting ${shot.id} (${model}, ${duration}s${loop ? ', loop' : ''})...`);
-            return submitAndPoll(apiKey, model, shot, { duration, loop, first, last, promptOverride });
+            console.log(`Submitting ${shot.id} (${model}, ${duration}s, ${resolution}${loop ? ', loop' : ''})...`);
+            return submitAndPoll(apiKey, model, shot, { duration, resolution, loop, first, last, promptOverride });
           })();
     const dl = await downloadVideo(apiKey, videoUrl);
     if (!dl.ok) throw new Error(`Failed downloading ${shot.id} (${videoUrl}): ${dl.status}`);
     writeFileSync(outFile, Buffer.from(await dl.arrayBuffer()));
-    manifest[shot.id] = `showroom/${shot.id}.mp4`;
+    manifest[shot.id] = manifestEntry(shot.id);
     writeFileSync(MANIFEST_PATH, `${JSON.stringify(manifest, null, 2)}\n`);
     console.log(`Saved ${outFile}`);
   }

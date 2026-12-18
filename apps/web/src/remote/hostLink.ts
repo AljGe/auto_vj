@@ -3,7 +3,7 @@
  * `/vj` phone clients receive live state/telemetry and can drive the show.
  */
 
-import { STYLE_ALL, STYLE_AUTO, STYLE_DUALITY, TRANSITIONS, styleName, styleOrder, worldOf } from '@autovj/core';
+import { STYLE_ALL, STYLE_AUTO, STYLE_DUALITY, TRANSITIONS, isManualOnlyStyle, styleName, styleOrder, worldOf } from '@autovj/core';
 import { detectParams } from '@autovj/visuals';
 import type { SceneSpec } from '@autovj/visuals';
 import type { ControlEngine } from '../control/engine';
@@ -73,6 +73,7 @@ export function buildVjState(state: AppState, stageMode: boolean): VjStateSnapsh
     failedScenes: state.failedScenes,
     liveScene: state.liveScene,
     liveFx: state.liveFx,
+    showpiece: state.mod?.showpiece ?? null,
     blackout: state.blackout,
     manualStrobe: state.manualStrobe,
     qrOverlay: state.qrOverlay,
@@ -123,6 +124,7 @@ export function buildVjTelemetry(state: AppState, nowSec = performance.now() / 1
       : null,
     liveScene: state.liveScene,
     liveFx: state.liveFx,
+    showpiece: mod?.showpiece ?? null,
     blackout: state.blackout,
     outputFps: state.output.fps,
     outputScale: state.output.scale,
@@ -312,7 +314,7 @@ export class HostLink {
     const off = new Set(state.settings.transitionsOff ?? []);
     const activeStyleIds = styleOrder(
       state.scenes.filter((s) => s.enabled).flatMap((s) => s.styles ?? []),
-    );
+    ).filter((id) => !isManualOnlyStyle(id));
     const context = {
       stings: state.stings
         .filter((s) => s.builtin && s.enabled)
@@ -351,6 +353,7 @@ export class HostLink {
     this.lastPhraseBarIndex = grid.barIndex;
 
     if (!state.settings.autoDirector) return;
+    if (state.mod?.showpiece) return;
     if (Date.now() - this.lastVjOverrideAt < VJ_OVERRIDE_GRACE_MS) return;
     const mode = state.settings.styleSet ?? STYLE_DUALITY;
     if (mode !== STYLE_DUALITY && mode !== STYLE_AUTO && mode !== STYLE_ALL) return;
@@ -502,6 +505,21 @@ export class HostLink {
         case 'fireTransition':
           this.lastVjOverrideAt = Date.now();
           e.fireTransition(cmd.fx);
+          break;
+        case 'showpieceStart':
+          this.lastVjOverrideAt = Date.now();
+          e.startShowpiece(cmd.id, cmd.autoAdvance ?? true, cmd.initialAct ?? 0);
+          break;
+        case 'showpieceStep':
+          this.lastVjOverrideAt = Date.now();
+          e.stepShowpiece(cmd.target, cmd.quantize ?? false, cmd.id ?? 'rex-extinction');
+          break;
+        case 'showpieceStop':
+          this.lastVjOverrideAt = Date.now();
+          e.stopShowpiece(cmd.smooth ?? false);
+          break;
+        case 'showpieceAuto':
+          e.setShowpieceAutoAdvance(cmd.on);
           break;
         case 'setTransitionEnabled':
           e.setTransitionEnabled(cmd.id, cmd.on);

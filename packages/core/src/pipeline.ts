@@ -296,6 +296,22 @@ export class ShowPipeline {
     this.forward({ cues: this.parts.director.cutTo(sceneId, this.now()) });
   }
 
+  startShowpiece(id: string, autoAdvance = true, initialAct = 0): void {
+    this.forward(this.parts.director.startShowpiece(id, this.now(), autoAdvance, initialAct));
+  }
+
+  stepShowpiece(target: number | 'next' | 'prev', quantize = false, id = 'rex-extinction'): void {
+    this.forward(this.parts.director.stepShowpiece(target, this.now(), quantize, id));
+  }
+
+  stopShowpiece(smooth = false): void {
+    this.forward(this.parts.director.stopShowpiece(this.now(), smooth));
+  }
+
+  setShowpieceAutoAdvance(on: boolean): void {
+    this.sink.mod(this.parts.director.setShowpieceAutoAdvance(on));
+  }
+
   onMidi(status: number, _data: number[]): void {
     if (this.demoOn) return;
     const t = this.now();

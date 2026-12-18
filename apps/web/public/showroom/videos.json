@@ -1,7 +1,8 @@
 {
-  "dog-reveal": "showroom/dog-reveal.mp4",
-  "dog-stance": "showroom/dog-stance.mp4",
-  "dog-headlights": "showroom/dog-headlights.mp4",
-  "dog-cold-start": "showroom/dog-cold-start.mp4",
-  "dog-profile": "showroom/dog-profile.mp4"
+  "orbit-dog": [
+    {
+      "url": "showroom/orbit-dog.mp4",
+      "loopMode": "snout"
+    }
+  ]
 }

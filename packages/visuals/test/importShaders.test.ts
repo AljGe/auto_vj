@@ -80,8 +80,7 @@ describe('built-in scenes', () => {
         expect(p.default).toBeGreaterThanOrEqual(0);
         expect(p.default).toBeLessThanOrEqual(1);
         // A rate reads the frozen copy; every other use reads the live slider.
-        // The renderer reads dog-reveal's Reverse slider for video scrubbing.
-        if (!scene.splat && !(scene.id === 'dog-reveal' && p.label === 'Reverse')) {
+        if (!scene.splat) {
           const k = p.index ?? i;
           const used =
             scene.source!.includes(`uParams[${k}]`) || scene.source!.includes(`uRateParams.${'xyzw'[k]}`);

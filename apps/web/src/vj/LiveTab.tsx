@@ -1,6 +1,6 @@
 /** Live performance deck tab for the mobile VJ remote. */
 
-import { STYLE_ALL, STYLE_AUTO, STYLE_DUALITY, STYLE_IMPORTED, styleName, styleOrder } from '@autovj/core';
+import { REX_SHOWPIECE_ACTS, REX_SHOWPIECE_ID, STYLE_ALL, STYLE_AUTO, STYLE_DUALITY, STYLE_IMPORTED, styleName, styleOrder } from '@autovj/core';
 import type { VjStateSnapshot, VjTelemetry } from '../remote/protocol';
 import type { VjClient } from './client';
 
@@ -26,6 +26,10 @@ export function LiveTab({
   const styleChoices = [STYLE_DUALITY, STYLE_AUTO, STYLE_ALL, ...activeStyles];
   const selectedSting = host.stings.find((st) => st.id === host.selectedSting);
   const env = telemetry?.env;
+  const showpiece = telemetry?.showpiece ?? host.showpiece ?? null;
+  const rexRunning = showpiece?.id === REX_SHOWPIECE_ID;
+  const rexAct = rexRunning ? showpiece.act : -1;
+  const rexAuto = rexRunning ? showpiece.autoAdvance : true;
 
   const setParam = (index: number, value: number) => {
     if (!activeScene) return;
@@ -134,6 +138,59 @@ export function LiveTab({
           <small>{host.qrOverlay.on ? 'On screen · tap to hide' : 'Show join code'}</small>
         </button>
       </div>
+
+      <section className="vj-section">
+        <div className="vj-section-head">
+          <h2>Rex Extinction</h2>
+          {rexRunning ? (
+            <button
+              type="button"
+              className="vj-mini"
+              onClick={() => client.send({ action: 'showpieceStop', smooth: false })}
+            >
+              Exit
+            </button>
+          ) : null}
+        </div>
+        <div className="vj-chips">
+          <button
+            type="button"
+            className={rexRunning ? 'vj-chip active' : 'vj-chip'}
+            onClick={() =>
+              rexRunning
+                ? client.send({ action: 'showpieceStep', target: 'next', id: REX_SHOWPIECE_ID })
+                : client.send({ action: 'showpieceStart', id: REX_SHOWPIECE_ID, autoAdvance: true, initialAct: 0 })
+            }
+          >
+            {rexRunning ? (rexAct + 1 >= REX_SHOWPIECE_ACTS.length ? 'Finish set' : 'Next act') : 'Launch Rex set'}
+          </button>
+          {rexRunning ? (
+            <button
+              type="button"
+              className={rexAuto ? 'vj-chip active' : 'vj-chip'}
+              aria-pressed={rexAuto}
+              onClick={() => client.send({ action: 'showpieceAuto', on: !rexAuto })}
+            >
+              Auto-advance
+            </button>
+          ) : null}
+          {REX_SHOWPIECE_ACTS.map((act, idx) => (
+            <button
+              key={act.sceneId}
+              type="button"
+              aria-pressed={rexAct === idx}
+              className={rexAct === idx ? 'vj-chip active' : 'vj-chip'}
+              onClick={() =>
+                rexRunning
+                  ? client.send({ action: 'showpieceStep', target: idx, id: REX_SHOWPIECE_ID })
+                  : client.send({ action: 'showpieceStart', id: REX_SHOWPIECE_ID, autoAdvance: true, initialAct: idx })
+              }
+            >
+              {idx + 1} {act.label}
+            </button>
+          ))}
+        </div>
+      </section>
 
       <section className="vj-section">
         <div className="vj-section-head">

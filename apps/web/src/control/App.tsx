@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useSyncExternalStore } from 'react';
-import { DIRECTOR_STATES, STYLE_ALL, STYLE_AUTO, STYLE_DUALITY, STYLE_IMPORTED, styleName, styleOrder, styleSetById, worldOf } from '@autovj/core';
+import { DIRECTOR_STATES, REX_SHOWPIECE_ID, STYLE_ALL, STYLE_AUTO, STYLE_DUALITY, STYLE_IMPORTED, styleName, styleOrder, styleSetById, worldOf } from '@autovj/core';
 import type { DirectorState, FeelMsg } from '@autovj/core';
 import { detectParams, wrapScene } from '@autovj/visuals';
 import type { SceneSpec } from '@autovj/visuals';
@@ -13,6 +13,7 @@ import type { AppState } from './store';
 import { GpuCard } from './GpuCard';
 import { NextUp } from './NextUp';
 import { BloomPalettes } from './BloomPalettes';
+import { RexDeck } from './RexDeck';
 import { ScenesCard } from './ScenesCard';
 import { SyncCard } from './SyncCard';
 import { TransitionsCard } from './TransitionsCard';
@@ -235,6 +236,18 @@ export function App({ engine }: { engine: ControlEngine }) {
         case 'H':
           engine.toggleHud();
           break;
+        case 'r':
+        case 'R': {
+          const sp = engine.store.get().mod?.showpiece;
+          if (event.shiftKey) {
+            if (sp) engine.stopShowpiece(false);
+          } else if (sp?.id === REX_SHOWPIECE_ID) {
+            engine.stepShowpiece('next', false, REX_SHOWPIECE_ID);
+          } else {
+            engine.startShowpiece(REX_SHOWPIECE_ID, true, 0);
+          }
+          break;
+        }
         default:
           break;
       }
@@ -552,6 +565,7 @@ export function App({ engine }: { engine: ControlEngine }) {
                 picks={settings.bloomPalettes ?? DEFAULT_SETTINGS.bloomPalettes ?? []}
                 custom={settings.bloomCustom ?? DEFAULT_SETTINGS.bloomCustom ?? []}
               />
+              <RexDeck engine={engine} showpiece={state.mod?.showpiece ?? null} />
             </div>
             <div>
               <Group label="Cut rate">
@@ -798,7 +812,7 @@ export function App({ engine }: { engine: ControlEngine }) {
               </a>
             </p>
             <p className="hint">
-              Hotkeys: N next scene, Y next style, B blackout, X stop source, S fire the selected sting,
+              Hotkeys: N next scene, Y next style, R rex set / next act (Shift exit), B blackout, X stop source, S fire the selected sting,
               Space auto director, Left/Right visual offset (Shift fine), Up/Down intensity, O output,
               F fullscreen, H hide panels.
             </p>

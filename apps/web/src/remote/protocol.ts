@@ -5,6 +5,7 @@ import type {
   DirectorState,
   FeelMsg,
   Palette,
+  ShowpieceState,
   StatMsg,
   StrobeSubdivision,
   World,
@@ -59,6 +60,7 @@ export interface VjStateSnapshot {
   failedScenes: string[];
   liveScene: string | null;
   liveFx: string;
+  showpiece: ShowpieceState | null;
   blackout: boolean;
   manualStrobe: boolean;
   qrOverlay: QrOverlayState;
@@ -100,6 +102,7 @@ export interface VjTelemetry {
   env: { kick: number; snare: number; mid: number; air: number; energy: number } | null;
   liveScene: string | null;
   liveFx: string;
+  showpiece: ShowpieceState | null;
   blackout: boolean;
   outputFps: number;
   outputScale: number | null;
@@ -122,6 +125,10 @@ export type VjCommandPayload =
   | { action: 'importShader'; name: string; tags: DirectorState[]; source: string }
   | { action: 'removeCustomScene'; id: string }
   | { action: 'fireTransition'; fx: string }
+  | { action: 'showpieceStart'; id: string; autoAdvance?: boolean; initialAct?: number }
+  | { action: 'showpieceStep'; target: number | 'next' | 'prev'; quantize?: boolean; id?: string }
+  | { action: 'showpieceStop'; smooth?: boolean }
+  | { action: 'showpieceAuto'; on: boolean }
   | { action: 'setTransitionEnabled'; id: string; on: boolean }
   | { action: 'setTransitionsEnabled'; ids: string[]; on: boolean }
   | { action: 'fireSting'; id: string | null; quantise?: boolean }

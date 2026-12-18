@@ -80,6 +80,18 @@ export interface FeelMsg {
   novelty: number;
 }
 
+export interface ShowpieceState {
+  id: string;
+  /** 0-based index of the active act. */
+  act: number;
+  /** Total acts in this showpiece. */
+  acts: number;
+  /** Scene id of the active act. */
+  sceneId: string;
+  /** Whether musical structure (drops/phrases) advances through the acts automatically. */
+  autoAdvance: boolean;
+}
+
 export interface ModMsg {
   type: 'mod';
   state: DirectorState;
@@ -99,6 +111,8 @@ export interface ModMsg {
   world?: World;
   /** Slow feel signals; absent until the pipeline has produced them. */
   feel?: FeelMsg;
+  /** Active manually-triggered multi-act showpiece, when one is running. */
+  showpiece?: ShowpieceState;
 }
 
 /**

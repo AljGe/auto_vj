@@ -1636,3 +1636,92 @@ describe('scene levels', () => {
     expect(callbacks).toBeGreaterThan(0);
   });
 });
+
+describe('rex-extinction showpiece', () => {
+  const CATALOG: CatalogScene[] = [
+    { id: 'inner-1', tags: ['AMBIENT', 'COOLDOWN', 'BUILDUP'], styles: ['inner-landscape'], level: 1 },
+    { id: 'extinct-1', tags: ['GROOVE', 'BUILDUP', 'DROP', 'PEAK'], styles: ['extinct'], level: 2 },
+    { id: 'rex-meadow', tags: ['AMBIENT', 'GROOVE', 'BUILDUP'], styles: ['rex-extinction'], level: 1 },
+    { id: 'rex-breakout', tags: ['BUILDUP', 'DROP', 'PEAK'], styles: ['rex-extinction'], level: 2 },
+    { id: 'rex-apex', tags: ['DROP', 'PEAK', 'GROOVE'], styles: ['rex-extinction'], level: 3 },
+    { id: 'rex-comet', tags: ['DROP', 'PEAK', 'COOLDOWN'], styles: ['rex-extinction'], level: 3 },
+  ];
+
+  it('keeps manualOnly sets out of automatic Auto and Duality cycling', () => {
+    for (const styleSet of ['auto', 'duality'] as const) {
+      const rig = new Rig({ scenes: CATALOG, settings: { styleSet } });
+      expect(rig.director.styleSets).not.toContain('rex-extinction');
+      rig.bars(120);
+      const scenes = ofKind(rig.cues, 'cut').map((c) => c.sceneId);
+      for (const id of ['rex-meadow', 'rex-breakout', 'rex-apex', 'rex-comet']) {
+        expect(scenes).not.toContain(id);
+      }
+    }
+  });
+
+  it('launches at Act I, advances strictly in order on drops/phrases, and returns to the prior style after the Comet', () => {
+    const rig = new Rig({ scenes: CATALOG, settings: { styleSet: 'duality' } });
+    rig.bars(4);
+    const launch = rig.director.startShowpiece('rex-extinction', rig.wall);
+    expect(launch.mod.style).toBe('rex-extinction');
+    expect(launch.mod.showpiece).toEqual({
+      id: 'rex-extinction',
+      act: 0,
+      acts: 4,
+      sceneId: 'rex-meadow',
+      autoAdvance: true,
+    });
+    expect(ofKind(launch.cues, 'cut')[0]?.sceneId).toBe('rex-meadow');
+
+    // Build and drop -> Act II (Breakout) with impact flash.
+    rig.cues.length = 0;
+    rig.buildWithGap();
+    rig.kick();
+    expect(rig.director.activeScene).toBe('rex-breakout');
+    expect(ofKind(rig.cues, 'flash').length).toBeGreaterThan(0);
+
+    // 16 bars of peak -> Act III (Apex Chomp).
+    rig.dropBar();
+    rig.bars(16, { levelDb: -6 });
+    expect(rig.director.activeScene).toBe('rex-apex');
+
+    // 16 more bars -> Act IV (Comet).
+    rig.bars(16, { levelDb: -6 });
+    expect(rig.director.activeScene).toBe('rex-comet');
+
+    // 12 bars of comet -> auto-exits back to prior duality mode.
+    rig.bars(12, { levelDb: -6 });
+    expect(rig.director.style).not.toBe('rex-extinction');
+    expect(['inner-1', 'extinct-1']).toContain(rig.director.activeScene);
+  });
+
+  it('steps acts manually (next, prev, direct index, exit) even with autoDirector off', () => {
+    const rig = new Rig({ scenes: CATALOG, settings: { styleSet: 'duality', autoDirector: false } });
+    rig.bars(2);
+    const start = rig.director.startShowpiece('rex-extinction', rig.wall, false);
+    expect(start.mod.showpiece?.act).toBe(0);
+    expect(rig.director.activeScene).toBe('rex-meadow');
+
+    // Next -> Act 1 (Breakout) + flash.
+    const s1 = rig.director.stepShowpiece('next', rig.wall + 1);
+    expect(s1.mod.showpiece?.act).toBe(1);
+    expect(rig.director.activeScene).toBe('rex-breakout');
+    expect(ofKind(s1.cues, 'flash').length).toBe(1);
+
+    // Direct jump -> Act 3 (Comet) + flash.
+    const s3 = rig.director.stepShowpiece(3, rig.wall + 2);
+    expect(s3.mod.showpiece?.act).toBe(3);
+    expect(rig.director.activeScene).toBe('rex-comet');
+    expect(ofKind(s3.cues, 'flash').length).toBe(1);
+
+    // Prev -> Act 2 (Apex).
+    const s2 = rig.director.stepShowpiece('prev', rig.wall + 3);
+    expect(s2.mod.showpiece?.act).toBe(2);
+    expect(rig.director.activeScene).toBe('rex-apex');
+
+    // Stop restores prior style.
+    const stop = rig.director.stopShowpiece(rig.wall + 4);
+    expect(stop.mod.showpiece).toBeUndefined();
+    expect(rig.director.style).not.toBe('rex-extinction');
+  });
+});

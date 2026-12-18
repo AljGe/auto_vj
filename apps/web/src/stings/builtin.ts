@@ -54,7 +54,7 @@ const DIAMOND = `${HEAD} stroke-width="4">
 const REV = 2;
 
 /** Sets where loud geometric marks fit; the photographic and botanical sets stay clean. */
-const GRAPHIC = ['extinct', 'fossil-record', 'warehouse', 'light-lab', 'dog-showroom'];
+const GRAPHIC = ['extinct', 'fossil-record', 'warehouse', 'light-lab'];
 /** Sets where soft, slow marks fit. */
 const SOFT = ['inner-landscape', 'bloom', 'light-lab'];
 
@@ -143,34 +143,6 @@ export const BUILT_IN_STINGS: readonly StingDef[] = [
       react: 0,
       world: 'dark',
       styles: ['inner-landscape'],
-    }),
-  ),
-  // Dealership HUD specs for Dog Showroom (opt-in/manual; the canvas renders the full telemetry HUD).
-  ...(
-    [
-      ['showroom-edition', 'Showroom: Street Mix', '2024 STREET MIX / (LIMITED EDITION)', 'drop', 'slam', 0.5],
-      ['showroom-drive', 'Showroom: 4-Paw Drive', '4-PAW DRIVE / ALL-TERRAIN', 'groove', 'type-on', 0.82],
-      ['showroom-treats', 'Showroom: 0-60 Treats', '0-60 TREATS: / 1.2 SEC', 'peak', 'slam', 0.5],
-      ['showroom-aero', 'Showroom: Ear-Perk Aero', 'EAR-PERK / AERODYNAMICS', 'buildup', 'type-on', 0.2],
-    ] as const
-  ).map(([id, name, text, trigger, preset, y]) =>
-    builtin(id, name, '', {
-        text,
-      font: 'system',
-      look: 'chrome',
-      triggers: [trigger],
-      preset,
-      durBeats: 8,
-      y,
-      scale: 0.72,
-      blend: 'plus-lighter',
-      colour: 'tint',
-      tintSlot: 1,
-      glow: 0.45,
-      react: 0.35,
-      enabled: false,
-      world: 'light',
-      styles: ['dog-showroom'],
     }),
   ),
   ...EXTINCT_STINGS,

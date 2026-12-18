@@ -200,6 +200,7 @@ function copyPalette(from: Rgb[], into: Rgb[]): void {
 function patternFor(style: string, scene: string): PatternFamily {
   switch (style) {
     case 'warehouse':
+    case 'rex-extinction':
       return 'bars';
     case 'light-lab':
       return 'wave';

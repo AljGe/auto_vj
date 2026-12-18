@@ -771,67 +771,152 @@ describe('ShowState', () => {
     expect(showroomPlayback({ ...base, sinceDrop: 0.08, state: 3 }, 0.75, 0.95).rate).toBeGreaterThan(1.5);
   });
 
-  it('executes the 4-stage reveal cycle: whole-video sweep, reverse onto half, slow motion, and fast return to start', () => {
-    const duration = 20;
+  it('executes the pickup-whip to beat-1-landing Velocity Zoom cycle in wrap (360°) and bounce (180°) modes', () => {
+    const duration = 8;
     const barSec = 2.0; // 120 BPM (period 0.5, meter 4)
     const dt = 1 / 60;
-    const ph = createShowroomPlayhead(0.4);
+    const ph = createShowroomPlayhead(0.16);
 
-    const stepAtBarPos = (barPos: number, sinceDrop = 5) => {
+    const stepAtBarPos = (
+      stateObj: ReturnType<typeof createShowroomPlayhead>,
+      barPos: number,
+      mode: 'wrap' | 'bounce',
+      opts: { sinceDrop?: number; state?: number; energy?: number; tension?: number; rev?: number } = {},
+    ) => {
       const bar = Math.floor(barPos);
       const barPhase = barPos - bar;
       const now = barPos * barSec;
       stepShowroomPlayhead(
-        ph,
+        stateObj,
         dt,
         duration,
-        { now, sinceDrop, kickPulse: 0, energy: 0.75, tension: 0.2, snare: 0, bar, barPhase, beatTime: now / 0.5, period: 0.5, meter: 4 },
+        {
+          now,
+          sinceDrop: opts.sinceDrop ?? 5,
+          kickPulse: 0,
+          energy: opts.energy ?? 0.75,
+          tension: opts.tension ?? 0.2,
+          snare: 0,
+          state: opts.state ?? 1,
+          bar,
+          barPhase,
+          beatTime: now / 0.5,
+          period: 0.5,
+          meter: 4,
+        },
         0.8,
-        0.55,
+        opts.rev ?? 0.55,
+        mode,
       );
     };
 
-    // Stage 0 (0.00..0.72 bars, frames 0..86 at 60fps/120BPM): fast whole-video forward sweep toward ~0.96*duration.
-    for (let s = 1; s <= 45; s++) stepAtBarPos(s / 120, s < 6 ? 0.05 : 5);
+    // Bar 0 Beats 1..3 (0.00..0.70 bars): Hero Front ultra-slow-mo valley.
+    for (let s = 1; s <= 80; s++) stepAtBarPos(ph, s / 120, 'bounce');
     expect(ph.landmark).toBe(0);
-    expect(ph.rate).toBeGreaterThan(8.0);
-    for (let s = 46; s <= 88; s++) stepAtBarPos(s / 120);
-    // Stage 1 (0.75..1.65 bars, frames 90..198): fast reverse onto half (0.52*duration = 10.4s).
-    for (let i = 89; i <= 150; i++) stepAtBarPos(i / 120);
-    expect(ph.landmark).toBe(1);
-    expect(ph.moveDir).toBe(-1);
-    expect(ph.rate).toBeLessThan(-3.5);
+    expect(Math.abs(ph.rate)).toBeLessThan(0.3);
 
-    // Finish Stage 1 -> enter Stage 2 (1.65..3.25 bars, frames 198..390): ultra-slow motion hold near half (10.4s).
-    for (let i = 151; i <= 260; i++) stepAtBarPos(i / 120);
+    // Pickup 1 (0.70..1.00 bars): sharp Bezier forward whip Front -> 180° Rear, landing ON Bar 1 Beat 1.
+    let peakFwd = 0;
+    for (let s = 81; s <= 120; s++) {
+      stepAtBarPos(ph, s / 120, 'bounce');
+      peakFwd = Math.max(peakFwd, ph.rate);
+    }
+    expect(peakFwd).toBeGreaterThan(8.0);
+    expect(ph.time).toBeGreaterThan(duration * 0.8);
+
+    // Bar 1 Beats 1..3 (1.00..1.70 bars): instant slow-mo valley ON Bar 1 Beat 1.
+    for (let s = 121; s <= 190; s++) stepAtBarPos(ph, s / 120, 'bounce');
     expect(ph.landmark).toBe(2);
-    expect(Math.abs(ph.time - 0.52 * duration)).toBeLessThan(1.0);
-    expect(ph.rate).toBeGreaterThan(0.05);
-    expect(ph.rate).toBeLessThan(0.25);
+    expect(Math.abs(ph.rate)).toBeLessThan(0.3);
 
-    // Stage 3 (3.25..4.00 bars, frames 390..480): fast seamless sweep back to start (~0.02*duration = 0.4s).
-    for (let i = 261; i <= 425; i++) stepAtBarPos(i / 120);
-    expect(ph.landmark).toBe(3);
-    expect(ph.moveDir).toBe(-1);
-    expect(ph.rate).toBeLessThan(-5.0);
-    for (let i = 426; i <= 478; i++) stepAtBarPos(i / 120);
-    expect(ph.time < 1.5).toBe(true);
+    // Pickup 2 (1.70..2.00 bars): boomerang reverse whip Rear -> Hero Front, landing ON Bar 2 Beat 1.
+    let peakRev = 0;
+    for (let s = 191; s <= 240; s++) {
+      stepAtBarPos(ph, s / 120, 'bounce');
+      peakRev = Math.min(peakRev, ph.rate);
+    }
+    expect(peakRev).toBeLessThan(-8.0);
+    expect(ph.time).toBeLessThan(duration * 0.2);
 
-    // Reverse disabled stays non-negative throughout the entire 4-bar cycle.
+    // Pickup 3 (2.70..3.00 bars): whip onto 90° side profile, landing ON Bar 3 Beat 1.
+    for (let s = 241; s <= 360; s++) stepAtBarPos(ph, s / 120, 'bounce');
+    expect(Math.abs(ph.time - duration * 0.5)).toBeLessThan(1.0);
+
+    // Pickup 4 (3.68..4.00 bars): turnaround whip back to Hero Front for next Bar 0 Beat 1.
+    for (let s = 361; s <= 479; s++) stepAtBarPos(ph, s / 120, 'bounce');
+    expect(ph.time).toBeLessThan(duration * 0.2);
+
+    // Drop immediately fires a hyper-velocity drop whip on bar 0.
+    const dropPh = createShowroomPlayhead(0.2);
+    let peakDrop = 0;
+    for (let s = 1; s <= 42; s++) {
+      stepAtBarPos(dropPh, s / 120, 'bounce', { sinceDrop: s < 6 ? 0.05 : 5, state: 3 });
+      peakDrop = Math.max(peakDrop, dropPh.rate);
+    }
+    expect(peakDrop).toBeGreaterThan(10.0);
+
+    // Calm AMBIENT stays in smooth slow-mo glide without whipping.
+    const calm = createShowroomPlayhead(1.0);
+    for (let i = 0; i < 120; i++) {
+      stepAtBarPos(calm, i / 120, 'bounce', { state: 0, energy: 0.15 });
+      expect(Math.abs(calm.rate)).toBeLessThan(0.5);
+      expect(calm.time).toBeGreaterThanOrEqual(0);
+      expect(calm.time).toBeLessThanOrEqual(duration);
+    }
+
+    // Wrap mode with Rewind=0 stays strictly non-negative throughout the entire 4-bar cycle.
     const fwd = createShowroomPlayhead(0.25);
     for (let i = 0; i < 480; i++) {
-      const barPos = i / 120;
-      const bar = Math.floor(barPos);
-      stepShowroomPlayhead(
-        fwd,
-        dt,
-        duration,
-        { now: i / 60, sinceDrop: 5, kickPulse: 0, energy: 0.75, tension: 0.2, bar, barPhase: barPos - bar, period: 0.5, meter: 4 },
-        0.8,
-        0,
-      );
+      stepAtBarPos(fwd, i / 120, 'wrap', { rev: 0 });
       expect(fwd.rate).toBeGreaterThanOrEqual(0);
     }
+
+    // Snout mode (C-infinity smooth pendulum on the real 16.043s Flow clip):
+    // Zero sudden velocity jumps: silky slow-mo right across the 0.5x Snout (~8.0s) on Beat 1,
+    // accelerating smoothly along a bell curve out to Side #2 (~15.5s), reversing weightlessly through 0,
+    // sweeping smoothly back into the Snout on Bar 2 Beat 1, and alternating to Side #1 (~0.5s).
+    const snoutDur = 16.043;
+    const sn = createShowroomPlayhead(snoutDur * 0.5);
+    const stepSnout = (barPos: number) => {
+      const bar = Math.floor(barPos);
+      const barPhase = barPos - bar;
+      const now = barPos * barSec;
+      stepShowroomPlayhead(
+        sn,
+        dt,
+        snoutDur,
+        { now, sinceDrop: 5, kickPulse: 0, energy: 0.75, tension: 0.2, snare: 0, state: 1, bar, barPhase, beatTime: now / 0.5, period: 0.5, meter: 4 },
+        0.85,
+        0.5,
+        'snout',
+      );
+    };
+    let maxRateJump = 0;
+    let prevRate = 0;
+    let maxTime = 0;
+    let minTime = snoutDur;
+    let snPeakFwd = 0;
+    let snPeakRev = 0;
+    let snoutSlowRate = 99;
+    for (let s = 1; s <= 480; s++) {
+      stepSnout(s / 120);
+      if (s > 10) maxRateJump = Math.max(maxRateJump, Math.abs(sn.rate - prevRate));
+      prevRate = sn.rate;
+      maxTime = Math.max(maxTime, sn.time);
+      minTime = Math.min(minTime, sn.time);
+      snPeakFwd = Math.max(snPeakFwd, sn.rate);
+      snPeakRev = Math.min(snPeakRev, sn.rate);
+      if (Math.abs(sn.time - snoutDur * 0.5) < 0.25) snoutSlowRate = Math.min(snoutSlowRate, Math.abs(sn.rate));
+    }
+    // Smooth acceleration with zero harsh jumps between 60Hz frames.
+    expect(maxRateJump).toBeLessThan(1.5);
+    // Reaches both side profiles cleanly (~0.5s and ~15.5s).
+    expect(maxTime).toBeGreaterThan(snoutDur * 0.92);
+    expect(minTime).toBeLessThan(snoutDur * 0.08);
+    // Clear speed-ramp contrast: silky slow-mo on the snout (<0.8x) vs fast liquid sweeps (>5x both ways).
+    expect(snoutSlowRate).toBeLessThan(0.8);
+    expect(snPeakFwd).toBeGreaterThan(5.0);
+    expect(snPeakRev).toBeLessThan(-5.0);
   });
 
   it('keeps inter-frame kick/snare/air peaks on the immediate (zero-offset) envelope path', () => {

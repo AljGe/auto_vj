@@ -44,6 +44,10 @@ export type ControlToWorker =
   | { type: 'cutTo'; sceneId: string }
   /** Cut to the next scene through one transition, over `beats` beats from now. */
   | { type: 'transition'; fx: string; beats: number }
+  | { type: 'showpieceStart'; id: string; autoAdvance?: boolean; initialAct?: number }
+  | { type: 'showpieceStep'; target: number | 'next' | 'prev'; quantize?: boolean; id?: string }
+  | { type: 'showpieceStop'; smooth?: boolean }
+  | { type: 'showpieceAuto'; on: boolean }
   | { type: 'demo'; on: boolean };
 
 export type WorkerToControl =

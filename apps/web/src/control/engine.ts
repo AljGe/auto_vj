@@ -297,6 +297,26 @@ export class ControlEngine {
     this.worker?.postMessage({ type: 'transition', fx, beats: this.store.get().settings.manualFxBeats });
   }
 
+  /** Launch a manually-triggered multi-act showpiece (default: Act I). */
+  startShowpiece(id: string, autoAdvance = true, initialAct = 0): void {
+    this.worker?.postMessage({ type: 'showpieceStart', id, autoAdvance, initialAct });
+  }
+
+  /** Step a running showpiece (or launch directly at a numbered act). */
+  stepShowpiece(target: number | 'next' | 'prev', quantize = false, id = 'rex-extinction'): void {
+    this.worker?.postMessage({ type: 'showpieceStep', target, quantize, id });
+  }
+
+  /** Exit the active showpiece and restore the prior style mode. */
+  stopShowpiece(smooth = false): void {
+    this.worker?.postMessage({ type: 'showpieceStop', smooth });
+  }
+
+  /** Toggle musical auto-advance for the running showpiece. */
+  setShowpieceAutoAdvance(on: boolean): void {
+    this.worker?.postMessage({ type: 'showpieceAuto', on });
+  }
+
   /** Let the director pick a transition, or keep it from picking it. */
   setTransitionEnabled(id: string, on: boolean): void {
     const off = (this.store.get().settings.transitionsOff ?? []).filter((t) => t !== id);

@@ -3,6 +3,60 @@
 State after the review and rework of December 2026. Everything here is either not
 fixed, not implemented, or implemented but never verified outside the test rig.
 
+## Dog Showroom Velocity Zoom / Orbit (December 2026)
+
+- Replaced the five old garage car-commercial scenes (`dog-reveal`, `dog-stance`,
+  `dog-headlights`, `dog-cold-start`, `dog-profile`), `hud-specs.png` and the four
+  dealership stings with a clean beat-locked Velocity Zoom / Speed-Ramp Orbit engine
+  (`packages/visuals/src/scenes/showroom.ts`, `stepShowroomPlayhead` in
+  `packages/visuals/src/engine/showState.ts`, GPU timeline scanner in
+  `packages/visuals/src/renderer/renderer.ts`) and the first hero animal clip
+  (`orbit-dog`, 16.04 s 720p H.264 `avc1` Side -> 0.5x Snout Close-Up -> Opposite Side
+  orbit generated via Flow / Veo 3.1 from lighting-matched keyframes, configured as
+  `loopMode: 'snout'` in `apps/web/public/showroom/videos.json`).
+- Verified in unit tests (`packages/visuals/test/showState.test.ts`,
+  `packages/visuals/test/importShaders.test.ts`, 91/91 visuals tests) and headless
+  Chromium WebGL2 (`apps/web/e2e/showroom.spec.ts`, 2/2 passed in 11.6 s, decoding
+  live H.264 frames from `orbit-dog.mp4` into the shader with `TL_CAP = 144`).
+- Not verified on real hardware: live motion pacing against real music, discrete/integrated
+  GPU frame cost of the 13-tap velocity motion blur at 1080p+, and WLED colour tracking.
+- The 360° drop twist (`Roll` ≥ 0.35 on `DROP`) and shutter exposure pop (`+18%` on drop,
+  `+9%` on downbeat impact) were not measured against a formal flash-safety limit.
+- Only one animal (`orbit-dog`) is shipped so far to judge realism first; adding more
+  animals in the same brutalist courtyard requires topping up OpenRouter credits
+  (~$0.05 remaining) or supplying local orbit videos.
+
+## Rex Extinction 4-act 3D T-Rex set (December 2026)
+
+- The four scenes (`rex-meadow`, `rex-breakout`, `rex-apex`, `rex-comet` in
+  `packages/visuals/src/scenes/rexSet.ts`) were verified on headless Chromium with
+  software WebGL (lavapipe, 640x360 composite at render scale 1.0, software 30 fps cap)
+  driven by the built-in 128 BPM demo (`apps/web/e2e/rex-set.spec.ts`):
+  - `rex-meadow`: virtual screen mean luma 170.6, bottom fake-letterbox void 0.00 (note:
+    lavapipe first-frame compile can stall fps reporting during the short capture window;
+    12–21 fps settled on software WebGL).
+  - `rex-breakout`: 15–16 fps, 4th-wall breakout void mean luma 52.2.
+  - `rex-apex`: 20–22 fps, full-frame mean luma 68.1 (true 3D depth-tested jaw crush +
+    Voronoi tempered-glass fracture & tumbling splinters).
+  - `rex-comet`: 29–30 fps (at software cap), aftermath mean luma 86.7.
+- Not verified on real hardware: discrete/integrated GPU frame costs at 1080p+, real dark-room
+  projector/LED-wall black-level contrast for the fake-letterbox illusion, live audio drop-sync
+  auto-advancing through all four acts, real `/vj` phone remote triggering over LAN, or real
+  WLED bar colour tracking.
+- Act III's snare/kick transient rim accents (`Strobe` slider) and Act IV's comet impact flash
+  operate in the scene shader outside the director's strobe cap and were not measured against
+  a formal flash-safety limit.
+- The small and colossal T-Rex heads read `apps/web/public/models/rex-head.png` (~220 kB);
+  until that image finishes loading, `rex-meadow`/`rex-breakout` draw only the articulated
+  body and `rex-apex`/`rex-comet` draw only the claws and backdrop.
+- Open visual polish for a later pass:
+  - Act III (`rex-apex`): the small T-Rex currently clips into the colossal T-Rex's mouth
+    during envelopment/crush instead of being cleanly chomped by the closing jaws.
+  - Act IV (`rex-comet`): the final Voronoi glass shatter is clipped to the virtual LED
+    letterbox (`mask`); extend it across the whole canvas/screen.
+  - Small T-Rex (`rex-meadow`, `rex-breakout`, `rex-apex`): the baked `rex-head.png` head
+    still differs slightly in material shading and proportion from the procedural SDF body.
+
 ## GitHub Pages and macOS (December 2026)
 
 - No Mac was used by hand: `AljGe/auto_vj` is public at https://aljge.github.io/auto_vj/ and the

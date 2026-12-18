@@ -347,6 +347,18 @@ scope.onmessage = (event: MessageEvent) => {
     case 'transition':
       if (typeof msg.fx === 'string' && Number.isFinite(msg.beats)) pipeline?.transitionNow(msg.fx, msg.beats);
       break;
+    case 'showpieceStart':
+      if (typeof msg.id === 'string') pipeline?.startShowpiece(msg.id, msg.autoAdvance ?? true, msg.initialAct ?? 0);
+      break;
+    case 'showpieceStep':
+      pipeline?.stepShowpiece(msg.target, msg.quantize ?? false, msg.id ?? 'rex-extinction');
+      break;
+    case 'showpieceStop':
+      pipeline?.stopShowpiece(msg.smooth ?? false);
+      break;
+    case 'showpieceAuto':
+      pipeline?.setShowpieceAutoAdvance(msg.on);
+      break;
     case 'demo':
       demoActive = msg.on;
       if (msg.on) pipeline?.startDemo();

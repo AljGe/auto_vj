@@ -15,6 +15,8 @@ export interface StyleSet {
   bars?: number;
   /** Side of the Duality show the set plays on; none: not used in Duality mode. */
   world?: World;
+  /** Excluded from automatic Auto/Duality cycling and crowd voting; only entered manually. */
+  manualOnly?: boolean;
 }
 
 /** Operator choice: cycle automatically, ignore sets, or pin one set by id. */
@@ -107,18 +109,58 @@ export const STYLE_SETS: readonly StyleSet[] = [
   {
     id: 'dog-showroom',
     name: 'Dog Showroom',
-    blurb: 'Underground parking garage, wet asphalt, cool LEDs and amber/cyan rim light',
+    blurb: 'Raw 360° speed-ramp orbits and velocity-zoom animal portraits in a brutalist sunlit courtyard',
     palette: [
-      [0.04, 0.08, 0.14],
-      [0.10, 0.72, 0.88],
-      [1.00, 0.62, 0.18],
-      [0.92, 0.96, 1.00],
+      [0.10, 0.09, 0.08],
+      [0.44, 0.43, 0.40],
+      [0.92, 0.68, 0.36],
+      [0.96, 0.94, 0.90],
     ],
-    weight: 0.55,
+    weight: 0.45,
     bars: 1.2,
     world: 'light',
   },
+  {
+    id: 'rex-extinction',
+    name: 'Rex Extinction',
+    blurb: 'Four-act 4th-wall T-Rex set: idyllic virtual meadow, volcanic breakout, colossal chomp and extinction comet',
+    palette: [
+      [1.0, 0.65, 0.16],
+      [0.22, 0.96, 0.36],
+      [0.95, 0.14, 0.1],
+      [0.88, 0.97, 1.0],
+    ],
+    weight: 0.45,
+    manualOnly: true,
+  },
 ];
+
+export interface ShowpieceDef {
+  id: string;
+  name: string;
+  acts: readonly { sceneId: string; label: string }[];
+}
+
+export const REX_SHOWPIECE_ID = 'rex-extinction';
+
+export const REX_SHOWPIECE_ACTS = [
+  { sceneId: 'rex-meadow', label: 'Meadow' },
+  { sceneId: 'rex-breakout', label: 'Breakout' },
+  { sceneId: 'rex-apex', label: 'Apex' },
+  { sceneId: 'rex-comet', label: 'Comet' },
+] as const;
+
+export const SHOWPIECES: Readonly<Record<string, ShowpieceDef>> = {
+  [REX_SHOWPIECE_ID]: {
+    id: REX_SHOWPIECE_ID,
+    name: 'Rex Extinction',
+    acts: REX_SHOWPIECE_ACTS,
+  },
+};
+
+export function isManualOnlyStyle(id: string): boolean {
+  return styleSetById(id)?.manualOnly === true;
+}
 
 export type PaletteStops = [Palette, Palette, Palette, Palette];
 

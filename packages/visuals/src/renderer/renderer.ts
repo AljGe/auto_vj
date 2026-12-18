@@ -134,7 +134,7 @@ const RING_H = 360;
 const RING_CAP = 144;
 const RING_FPS = 18;
 const TL_CAP = 144;
-const TL_MIN_READY = 18;
+const TL_MIN_READY = 48;
 
 function buildScanOrder(cap: number): number[] {
   const seen = new Uint8Array(cap);
@@ -146,8 +146,10 @@ function buildScanOrder(cap: number): number[] {
     order.push(i);
   };
   push(0);
-  push(Math.round(0.425 * (cap - 1)));
-  push(Math.round(0.7 * (cap - 1)));
+  push(cap - 1);
+  push(Math.round(0.5 * (cap - 1)));
+  push(Math.round(0.25 * (cap - 1)));
+  push(Math.round(0.75 * (cap - 1)));
   for (const stride of [8, 4, 2, 1]) {
     for (let i = 0; i < cap; i += stride) push(i);
   }
@@ -157,9 +159,35 @@ function buildScanOrder(cap: number): number[] {
 function findTimelineNeighbors(
   timeline: (WebGLTexture | null)[],
   fIdx: number,
+  bounce = false,
 ): { tex0: WebGLTexture | null; tex1: WebGLTexture | null; blend: number } {
   const cap = timeline.length;
   if (cap === 0) return { tex0: null, tex1: null, blend: 0 };
+  if (bounce) {
+    const clamped = Math.max(0, Math.min(cap - 1, fIdx));
+    const loStart = Math.floor(clamped);
+    const hiStart = Math.min(cap - 1, loStart + 1);
+    let i0 = -1;
+    let i1 = -1;
+    for (let i = loStart; i >= 0; i--) {
+      if (timeline[i]) {
+        i0 = i;
+        break;
+      }
+    }
+    for (let i = hiStart; i < cap; i++) {
+      if (timeline[i]) {
+        i1 = i;
+        break;
+      }
+    }
+    if (i0 < 0 && i1 < 0) return { tex0: null, tex1: null, blend: 0 };
+    if (i0 < 0) return { tex0: timeline[i1], tex1: timeline[i1], blend: 0 };
+    if (i1 < 0) return { tex0: timeline[i0], tex1: timeline[i0], blend: 0 };
+    const span = i1 - i0;
+    const blend = span > 0 ? Math.max(0, Math.min(1, (clamped - i0) / span)) : 0;
+    return { tex0: timeline[i0], tex1: timeline[i1], blend };
+  }
   const wrapped = ((fIdx % cap) + cap) % cap;
   const loStart = Math.floor(wrapped);
   const hiStart = (loStart + 1) % cap;
@@ -218,7 +246,10 @@ interface VideoEntry {
   scanEl: HTMLVideoElement | null;
   scanTex: WebGLTexture | null;
   scanDuration: number;
+  scanBounce: boolean;
   timeline: (WebGLTexture | null)[];
+  timelineW: number;
+  timelineH: number;
   timelineReady: number;
   scanOrder: number[];
   scanCursor: number;
@@ -752,12 +783,40 @@ export class Renderer {
     return tex;
   }
 
+  private timelineDims(): { w: number; h: number } {
+    return this.maxImageBytes >= 512 * 1024 * 1024 ? { w: 854, h: 480 } : { w: RING_W, h: RING_H };
+  }
+
+  private evictIdleTimelines(gl: WebGL2RenderingContext, keepUrl: string): void {
+    const withTimeline: [string, VideoEntry][] = [];
+    for (const [url, e] of this.videos) {
+      if (url !== keepUrl && (e.timelineReady > 0 || e.scanEl)) withTimeline.push([url, e]);
+    }
+    if (withTimeline.length <= 1) return;
+    withTimeline.sort((a, b) => a[1].lastUsed - b[1].lastUsed);
+    while (withTimeline.length > 1) {
+      const [, victim] = withTimeline.shift()!;
+      releaseVideoEl(victim.scanEl);
+      victim.scanEl = null;
+      if (victim.scanTex) {
+        gl.deleteTexture(victim.scanTex);
+        victim.scanTex = null;
+      }
+      for (const tt of victim.timeline) if (tt) gl.deleteTexture(tt);
+      victim.timeline = [];
+      victim.timelineReady = 0;
+      victim.playheadSynced = false;
+    }
+  }
+
   private blitVideoTex(
     gl: WebGL2RenderingContext,
     srcTex: WebGLTexture,
     srcW: number,
     srcH: number,
     dstTex: WebGLTexture,
+    dstW = RING_W,
+    dstH = RING_H,
   ): void {
     if (!this.videoReadFbo) this.videoReadFbo = gl.createFramebuffer();
     if (!this.videoDrawFbo) this.videoDrawFbo = gl.createFramebuffer();
@@ -766,13 +825,18 @@ export class Renderer {
     gl.framebufferTexture2D(gl.READ_FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, srcTex, 0);
     gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, this.videoDrawFbo);
     gl.framebufferTexture2D(gl.DRAW_FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, dstTex, 0);
-    gl.blitFramebuffer(0, 0, srcW, srcH, 0, 0, RING_W, RING_H, gl.COLOR_BUFFER_BIT, gl.LINEAR);
+    gl.blitFramebuffer(0, 0, srcW, srcH, 0, 0, dstW, dstH, gl.COLOR_BUFFER_BIT, gl.LINEAR);
     gl.bindFramebuffer(gl.READ_FRAMEBUFFER, null);
     gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, null);
   }
 
-  private initTimelineScanner(entry: VideoEntry, url: string, duration: number): void {
+  private initTimelineScanner(gl: WebGL2RenderingContext, entry: VideoEntry, url: string, duration: number, bounce: boolean): void {
+    this.evictIdleTimelines(gl, url);
+    const dims = this.timelineDims();
     entry.scanDuration = duration;
+    entry.scanBounce = bounce;
+    entry.timelineW = dims.w;
+    entry.timelineH = dims.h;
     entry.timeline = new Array<WebGLTexture | null>(TL_CAP).fill(null);
     entry.timelineReady = 0;
     entry.scanOrder = buildScanOrder(TL_CAP);
@@ -808,7 +872,8 @@ export class Renderer {
       const slot = entry.scanOrder[entry.scanCursor++];
       if (entry.timeline[slot]) continue;
       entry.scanPendingSlot = slot;
-      const targetTime = Math.max(0, Math.min(entry.scanDuration - 0.04, (slot / (TL_CAP - 1)) * entry.scanDuration));
+      const frac = entry.scanBounce ? slot / (TL_CAP - 1) : slot / TL_CAP;
+      const targetTime = Math.max(0, Math.min(entry.scanDuration - 0.04, frac * entry.scanDuration));
       scanEl.currentTime = targetTime;
       return;
     }
@@ -835,7 +900,7 @@ export class Renderer {
       }
       let dst = entry.timeline[slot];
       if (!dst) {
-        dst = this.createSizedTexture(gl, RING_W, RING_H);
+        dst = this.createSizedTexture(gl, entry.timelineW, entry.timelineH);
         if (dst) entry.timeline[slot] = dst;
       }
       if (entry.scanTex && dst) {
@@ -843,7 +908,7 @@ export class Renderer {
         gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, true);
         gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, scanEl);
         gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false);
-        this.blitVideoTex(gl, entry.scanTex, scanEl.videoWidth, scanEl.videoHeight, dst);
+        this.blitVideoTex(gl, entry.scanTex, scanEl.videoWidth, scanEl.videoHeight, dst, entry.timelineW, entry.timelineH);
         entry.timelineReady++;
       }
       this.seekNextTimelineSlot(entry);
@@ -921,7 +986,10 @@ export class Renderer {
         scanEl: null,
         scanTex: null,
         scanDuration: 0,
+        scanBounce: false,
         timeline: [],
+        timelineW: RING_W,
+        timelineH: RING_H,
         timelineReady: 0,
         scanOrder: [],
         scanCursor: 0,
@@ -945,8 +1013,10 @@ export class Renderer {
 
     const dt = Math.min(0.1, Math.max(0, f.now - entry.lastStepAt));
     entry.lastStepAt = f.now;
-    const rampAmt = allowReverse ? (params[0] ?? 0.75) : 1;
-    const reverseAmt = allowReverse ? (params[2] ?? 0) : 0;
+    const rampAmt = allowReverse ? (params[0] ?? 0.8) : 1;
+    const reverseAmt = allowReverse ? (params[3] ?? params[2] ?? 0.55) : 0;
+    const loopMode = spec.loopMode ?? 'wrap';
+    const bounce = loopMode === 'bounce' || loopMode === 'snout';
 
     if (
       allowReverse &&
@@ -954,31 +1024,34 @@ export class Renderer {
       !entry.scanEl &&
       entry.timelineReady === 0 &&
       Number.isFinite(entry.el.duration) &&
-      entry.el.duration > 6
+      entry.el.duration >= 1.5
     ) {
-      this.initTimelineScanner(entry, url, entry.el.duration);
+      this.initTimelineScanner(gl, entry, url, entry.el.duration, bounce);
     }
     if (entry.scanEl) this.stepTimelineScan(gl, entry);
 
-    if (allowReverse && entry.timelineReady >= TL_MIN_READY && entry.scanDuration > 6) {
+    if (allowReverse && entry.timelineReady >= TL_MIN_READY && entry.scanDuration >= 1.5) {
       if (!entry.playheadSynced) {
-        entry.playhead = createShowroomPlayhead(entry.el.currentTime || 0);
+        const initTime = loopMode === 'snout' ? entry.scanDuration * 0.5 : entry.el.currentTime || 0;
+        entry.playhead = createShowroomPlayhead(initTime);
         entry.playhead.rate = entry.effectiveRate;
         entry.playheadSynced = true;
       }
       if (!entry.el.paused) entry.el.pause();
-      stepShowroomPlayhead(entry.playhead, dt, entry.scanDuration, f, rampAmt, reverseAmt);
+      stepShowroomPlayhead(entry.playhead, dt, entry.scanDuration, f, rampAmt, reverseAmt, loopMode);
       entry.effectiveRate = entry.playhead.rate;
       entry.playTime = entry.playhead.time;
-      const fIdx = (entry.playhead.time / entry.scanDuration) * (TL_CAP - 1);
-      const { tex0, tex1, blend } = findTimelineNeighbors(entry.timeline, fIdx);
+      const fIdx = bounce
+        ? (entry.playhead.time / entry.scanDuration) * (TL_CAP - 1)
+        : (entry.playhead.time / entry.scanDuration) * TL_CAP;
+      const { tex0, tex1, blend } = findTimelineNeighbors(entry.timeline, fIdx, bounce);
       if (tex0) {
         entry.activeTex = tex0;
-        entry.activeW = RING_W;
-        entry.activeH = RING_H;
+        entry.activeW = entry.timelineW;
+        entry.activeH = entry.timelineH;
         entry.echoTex = tex1 ?? tex0;
-        entry.echoW = tex1 ? RING_W : RING_W;
-        entry.echoH = tex1 ? RING_H : RING_H;
+        entry.echoW = entry.timelineW;
+        entry.echoH = entry.timelineH;
         entry.ringBlend = blend;
         return entry;
       }
@@ -1743,7 +1816,7 @@ export class Renderer {
     if (!spec || !program || !program.program || !program.locations || !slot.targets) return slot;
 
     const videos = this.videosFor(spec);
-    const allowReverse = spec.id === 'dog-reveal';
+    const allowReverse = Boolean(spec.orbitVideo);
     const vidEntries = this.vidEntries;
     for (let idx = 0; idx < 4; idx++) {
       const vidSpec = videos?.[idx];
@@ -1800,6 +1873,8 @@ export class Renderer {
       }
     }
     if (vidEntries[0]?.activeTex) {
+      const dur = vidEntries[0].scanDuration || vidEntries[0].el.duration || 0;
+      chTime[0] = dur > 0 && Number.isFinite(dur) ? vidEntries[0].playTime / dur : 0;
       chTime[1] = vidEntries[0].playTime;
       chTime[2] = vidEntries[0].effectiveRate;
       chTime[3] = vidEntries[0].ringBlend;

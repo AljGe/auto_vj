@@ -32,6 +32,12 @@ export interface SceneVideo {
   slowRate?: number;
   /** Peak burst playback rate on drops/kicks (default 1.8). */
   burstRate?: number;
+  /**
+   * 'wrap' for seamless 360° loops (default),
+   * 'bounce' for 0°->180° boomerang arcs,
+   * 'snout' for -90° Side -> 0° 0.5x Snout (0.5*dur) -> +90° Side viral zooms.
+   */
+  loopMode?: 'wrap' | 'bounce' | 'snout';
 }
 
 export interface SceneSplat {
@@ -97,6 +103,8 @@ export interface SceneSpec {
    * speed-ramped with drops and kicks (`0.4x` slow-mo to `1.8x` burst).
    */
   videos?: SceneVideo[];
+  /** Enables GPU timeline frame caching & beat-locked Velocity Zoom orbit scrubbing. */
+  orbitVideo?: boolean;
 }
 
 /**
@@ -1113,8 +1121,16 @@ export interface ShowroomPlayheadState {
   landmark: number;
   /** Bar index anchored to stage 0 (updated on drop). */
   phraseBarOffset?: number;
-  /** Remaining phase time (seconds) budget for the active sweep stage. */
+  /** Start phase (bars) of the active velocity whip stage. */
+  stageStartPhase?: number;
+  /** End phase (bars) where the active velocity whip lands on the beat. */
   stageEndPhase?: number;
+  /** True while the immediate post-drop hyper-whip is active on bar 0. */
+  dropWhip?: boolean;
+  /** Continuous integrated orbital phase (radians) for C-infinity smooth snout sweeps. */
+  orbitPhase?: number;
+  /** Smoothed speed-ramp sharpness exponent `k` for continuous snout velocity curves. */
+  smoothK?: number;
 }
 
 export function createShowroomPlayhead(initialTime = 0): ShowroomPlayheadState {
@@ -1127,7 +1143,11 @@ export function createShowroomPlayhead(initialTime = 0): ShowroomPlayheadState {
     lastTriggerAt: -10,
     landmark: -1,
     phraseBarOffset: 0,
-    stageEndPhase: 0.75,
+    stageStartPhase: 0,
+    stageEndPhase: 0.72,
+    dropWhip: false,
+    orbitPhase: 0,
+    smoothK: 2.8,
   };
 }
 
@@ -1137,12 +1157,26 @@ function directedDistance(from: number, to: number, duration: number, dir: 1 | -
   return dir > 0 ? (t - f + duration) % duration : (f - t + duration) % duration;
 }
 
+function bounceDistance(from: number, to: number, duration: number): { dist: number; dir: 1 | -1 } {
+  const f = Math.max(0, Math.min(duration, from));
+  const t = Math.max(0, Math.min(duration, to));
+  return t >= f ? { dist: t - f, dir: 1 } : { dist: f - t, dir: -1 };
+}
+
 /**
- * Choreographed 4-bar orbital cycle for long reveal footage (`dog-reveal`):
- *   Stage 0 (0.00..0.75 bars): fast whole-video forward sweep (`~0 -> 0.96*dur`) showing both sides
- *   Stage 1 (0.75..1.65 bars): fast reverse back onto the half (`0.96 -> 0.52*dur`, dead-center Front View)
- *   Stage 2 (1.65..3.25 bars): ultra-slow motion hold (`0.08x..0.14x`) on the front view
- *   Stage 3 (3.25..4.00 bars): fast return to the start (`0.52 -> 0.02*dur`, seamlessly reversing along the arc)
+ * Beat-locked viral Velocity Zoom / Speed-Ramp Orbit choreographer:
+ * Models the real CapCut / AE Speed Graph curve—sharp Bezier velocity spikes
+ * accelerating across the pickup (beats 3.8..4.0) and slamming dead-sharp into
+ * a near-frozen slow-mo valley (`0.06x..0.14x`) right ON Beat 1 of each bar,
+ * supporting both seamless 360° loops ('wrap') and 180° boomerang arcs ('bounce'):
+ *   - AMBIENT/COOLDOWN (low energy): serene slow-mo orbital glide (0.16x..0.34x)
+ *   - GROOVE/PEAK: 8-stage 4-bar pickup-whip -> beat-1-landing cycle:
+ *       Bar 0: Hero Front beat-1 hang (0.00..0.70) -> pickup whip to Rear (0.70..1.00)
+ *       Bar 1: Backlit Rear beat-1 hang (1.00..1.70) -> boomerang snap to Front (1.70..2.00)
+ *       Bar 2: Hero Front beat-1 hang (2.00..2.70) -> pickup whip to 90° Profile (2.70..3.00)
+ *       Bar 3: 90° Profile beat-1 hang (3.00..3.68) -> turnaround whip to Front (3.68..4.00)
+ *   - BUILDUP: tighter accelerating half-bar pickup whips landing on every beat 1 & 3
+ *   - DROP: immediate hyper-velocity full-arc whip on bar 0 landing sharp into slow-mo
  */
 export function stepShowroomPlayhead(
   state: ShowroomPlayheadState,
@@ -1150,90 +1184,319 @@ export function stepShowroomPlayhead(
   duration: number,
   f: Pick<FrameState, 'now' | 'sinceDrop' | 'kickPulse' | 'energy' | 'tension'> &
     Partial<Pick<FrameState, 'snare' | 'state' | 'beatPhase' | 'barPhase' | 'bar' | 'beatTime' | 'period' | 'meter'>>,
-  rampAmt = 0.75,
+  rampAmt = 0.8,
   reverseAmt = 0.55,
+  loopMode: 'wrap' | 'bounce' | 'snout' = 'wrap',
 ): ShowroomPlayheadState {
   if (!(duration > 0.5)) return state;
   const startTarget = 0.02 * duration;
-  const halfTarget = 0.52 * duration;
-  const endTarget = 0.96 * duration;
+  const halfTarget = 0.5 * duration;
+  const endTarget = 0.97 * duration;
   const ramp = Math.max(0, Math.min(1, rampAmt));
   const rev = Math.max(0, Math.min(1, reverseAmt));
+  const energy = Math.max(0, Math.min(1, f.energy));
+  const tension = Math.max(0, Math.min(1, f.tension));
+  const snare = Math.max(0, Math.min(1, f.snare ?? 0));
   const bar = f.bar ?? 0;
   const barPhase = Math.max(0, Math.min(0.999, f.barPhase ?? 0));
   const barSec = Math.max(0.8, Math.min(4.0, (f.period ?? 0.5) * (f.meter ?? 4)));
   const sinceTrigger = f.now - state.lastTriggerAt;
+  const isSnout = loopMode === 'snout';
+  const bounce = loopMode === 'bounce' || isSnout;
 
   if (state.lastMoveBar < 0) {
     state.lastMoveBar = bar;
     state.phraseBarOffset = bar;
   }
 
-  // On a bass drop, immediately restart the 4-stage sweep cycle from the whole-video whip.
-  if (f.sinceDrop >= 0 && f.sinceDrop < 0.16 && sinceTrigger > 2.0 && ramp > 0.15) {
+  // On a bass drop, immediately re-anchor and launch a hyper-velocity drop whip.
+  const onDropHit = f.sinceDrop >= 0 && f.sinceDrop < 0.16;
+  if (onDropHit && sinceTrigger > 1.8 && ramp > 0.15) {
     state.phraseBarOffset = bar;
     state.lastTriggerAt = f.now;
     state.landmark = -1;
+    state.dropWhip = true;
   }
 
   const offset = state.phraseBarOffset ?? 0;
   const relBar = (((bar - offset) % 4) + 4) % 4;
   const phrasePos = relBar + barPhase;
+  if (phrasePos >= 0.45) state.dropWhip = false;
+  const isCalm = (f.state === 0 || f.state === 4) && energy < 0.35;
+  const isBuildup = f.state === 2;
 
-  const desiredStage =
-    phrasePos < 0.75 ? 0 : phrasePos < 1.65 ? 1 : phrasePos < 3.25 ? 2 : 3;
+  // Continuous C-infinity smooth pendulum for viral Side <-> 0.5x Snout <-> Side clips:
+  // Zero abrupt stage switches, zero sudden sign flips, zero frame skipping.
+  // One smooth cycle (Snout -> Side #2 -> Snout -> Side #1 -> Snout) spans 4 bars (or 2 bars at peak/buildup),
+  // lingering in silky slow-mo right across the 0.5x snout on Beat 1 and accelerating smoothly through the sides.
+  if (isSnout) {
+    const stepDt = Math.min(0.1, Math.max(0, dt));
+    const targetK = isCalm
+      ? 1.35 + 0.5 * ramp
+      : isBuildup
+        ? 2.2 + 1.5 * ramp * (0.5 + 0.5 * tension)
+        : 1.2 + 2.3 * ramp * (0.65 + 0.35 * energy);
+    const kPrev = state.smoothK ?? targetK;
+    const k = stepDt > 0 ? kPrev + (targetK - kPrev) * (1 - Math.exp(-stepDt / 0.45)) : targetK;
+    state.smoothK = k;
 
-  if (desiredStage !== state.landmark && ramp > 0.15) {
-    state.landmark = desiredStage;
-    if (desiredStage === 0) {
-      state.targetTime = endTarget;
-      state.moveDir = 1;
-      state.stageEndPhase = 0.72;
-    } else if (desiredStage === 1) {
-      state.targetTime = halfTarget;
-      state.moveDir = rev > 0.15 ? -1 : 1;
-      state.stageEndPhase = 1.6;
-    } else if (desiredStage === 2) {
-      state.targetTime = null;
-      state.moveDir = 1;
-      state.stageEndPhase = 3.25;
-    } else {
-      state.targetTime = startTarget;
-      state.moveDir = rev > 0.15 ? -1 : 1;
-      state.stageEndPhase = 3.96;
+    // 4-bar full pendulum (2 bars per side sweep): smooth phase advance synced to musical tempo.
+    const speedMul = isCalm ? 0.65 : isBuildup ? 1.15 + 0.35 * tension : f.state === 3 || f.state === 5 ? 1.15 : 1.0;
+    const omega = (Math.PI / (2 * barSec)) * speedMul;
+    let theta = (state.orbitPhase ?? 0) + omega * stepDt;
+
+    // Gentle beat-grid phase pull (never jumps) so sin(theta) = 0 aligns softly onto Beat 1 of every 2nd bar.
+    if (!isCalm && stepDt > 0) {
+      const musicalTheta = phrasePos * (Math.PI * 0.5);
+      const diff = Math.atan2(Math.sin(musicalTheta - theta), Math.cos(musicalTheta - theta));
+      theta += diff * (1 - Math.exp(-stepDt / 0.85)) * 0.35;
     }
+    state.orbitPhase = theta;
+
+    const s = Math.sin(theta);
+    const c = Math.cos(theta);
+    const absS = Math.abs(s);
+    const sgn = s < 0 ? -1 : 1;
+    // Small linear floor (0.06) keeps the snout drifting smoothly at ~0.22x instead of freezing dead-still.
+    const linFloor = 0.06;
+    const amp = 0.47;
+    const shaped = linFloor * s + (1 - linFloor) * sgn * Math.pow(absS, k);
+    const nextTime = Math.max(0, Math.min(duration, (0.5 + amp * shaped) * duration));
+    const analyticRate = amp * duration * omega * c * (linFloor + (1 - linFloor) * k * Math.pow(Math.max(absS, 1e-6), k - 1));
+
+    state.rate = stepDt > 0 ? state.rate + (analyticRate - state.rate) * (1 - Math.exp(-stepDt / 0.06)) : analyticRate;
+    state.time = nextTime;
+    state.moveDir = state.rate >= 0 ? 1 : -1;
+    state.targetTime = null;
+    state.landmark = Math.floor((((theta / Math.PI) % 2) + 2) % 2);
+    return state;
   }
+
+  /** Bell-shaped Bezier velocity spike: fast concave surge peaking mid-whip, diving into slow-mo on the beat. */
+  const bezierWhipRate = (
+    dist: number,
+    dir: 1 | -1,
+    startPhase: number,
+    endPhase: number,
+    boostMul: number,
+    softApex = false,
+  ): number => {
+    const span = Math.max(0.1, endPhase - startPhase);
+    const u = Math.max(0, Math.min(1, (phrasePos - startPhase) / span));
+    const remBars = Math.max(0.035, endPhase - phrasePos);
+    const remSec = remBars * barSec;
+    const bell = Math.pow(Math.sin(Math.max(0.03, Math.min(0.97, u)) * Math.PI), 1.35);
+    const curveGain = 0.62 + 1.38 * bell;
+    const maxSpeed = Math.max(20.0, duration * 2.6) * (0.45 + 0.55 * ramp) * boostMul;
+    const paceSpeed = (dist / remSec) * curveGain * (1.16 + 0.22 * energy) * boostMul;
+    const targetSpeed = Math.min(maxSpeed, Math.max(3.0 + 2.8 * ramp, paceSpeed));
+    const brakeDist = softApex ? Math.max(0.18, targetSpeed * 0.05) : Math.max(0.3, targetSpeed * 0.1);
+    const brake = Math.min(1, dist / brakeDist);
+    const eased = brake * brake * (3 - 2 * brake);
+    const floorSpeed = softApex ? 0.45 : 0.07;
+    return dir * (floorSpeed + (targetSpeed - floorSpeed) * eased);
+  };
 
   let desiredRate: number;
-  if (state.targetTime !== null) {
-    const dist = directedDistance(state.time, state.targetTime, duration, state.moveDir);
-    if (dist <= 0.14) {
-      state.targetTime = null;
-      desiredRate = 0.09 + 0.04 * Math.max(0, Math.min(1, f.energy));
+  if (isCalm || ramp <= 0.15) {
+    state.targetTime = null;
+    state.landmark = -1;
+    state.dropWhip = false;
+    if (isCalm) {
+      const glideSpeed = 0.16 + 0.18 * energy + 0.08 * Math.pow(Math.max(0, f.kickPulse), 2.0);
+      if (bounce) {
+        if (state.time >= endTarget) state.moveDir = -1;
+        else if (state.time <= startTarget) state.moveDir = 1;
+        desiredRate = state.moveDir * glideSpeed;
+      } else {
+        desiredRate = glideSpeed;
+      }
     } else {
-      const endPhase = state.stageEndPhase ?? 4.0;
-      const remBars = Math.max(0.12, endPhase - phrasePos);
-      const remSec = remBars * barSec;
-      const maxSpeed = Math.max(16.0, duration * 1.2) * (0.45 + 0.55 * ramp);
-      const paceSpeed = (dist / remSec) * (1.38 + 0.22 * Math.max(0, Math.min(1, f.energy)));
-      const targetSpeed = Math.min(maxSpeed, Math.max(2.6 + 2.2 * ramp, paceSpeed));
-      const brake = Math.min(1, dist / Math.max(0.8, targetSpeed * 0.16));
-      const eased = brake * brake * (3 - 2 * brake);
-      const speed = 0.1 + (targetSpeed - 0.1) * eased;
-      desiredRate = state.moveDir * speed;
+      desiredRate = showroomPlayback(f, ramp, rev).rate;
+      if (bounce) {
+        if (state.time >= endTarget && desiredRate > 0) state.moveDir = -1;
+        else if (state.time <= startTarget && desiredRate < 0) state.moveDir = 1;
+        desiredRate = Math.abs(desiredRate) * state.moveDir;
+      }
     }
-  } else if (ramp > 0.15) {
-    // Stage 2 ultra-slow motion hold (with tiny subtle breath on kicks).
-    const kickLift = Math.pow(Math.max(0, f.kickPulse), 2.0) * 0.08 * ramp;
-    desiredRate = 0.08 + 0.04 * Math.max(0, Math.min(1, f.energy)) + kickLift;
+  } else if (isBuildup) {
+    // Rising anticipation: half-bar pickup whips landing on beats 1 and 3 as tension climbs.
+    const halfIdx = Math.floor(phrasePos * 2);
+    const halfFrac = phrasePos * 2 - halfIdx;
+    const inPickup = halfFrac >= 0.58;
+    const buildStage = (halfIdx % 4) * 2 + (inPickup ? 1 : 0);
+    if (buildStage !== state.landmark) {
+      state.landmark = buildStage;
+      if (inPickup) {
+        const target = halfIdx % 2 === 0 ? endTarget : startTarget;
+        state.targetTime = target;
+        state.moveDir = bounce
+          ? bounceDistance(state.time, target, duration).dir
+          : halfIdx % 2 === 0 || rev <= 0.15
+            ? 1
+            : -1;
+        state.stageStartPhase = (halfIdx + 0.58) * 0.5;
+        state.stageEndPhase = (halfIdx + 0.99) * 0.5;
+      } else {
+        state.targetTime = null;
+      }
+    }
+    if (state.targetTime !== null) {
+      const { dist, dir } = bounce
+        ? bounceDistance(state.time, state.targetTime, duration)
+        : { dist: directedDistance(state.time, state.targetTime, duration, state.moveDir), dir: state.moveDir };
+      if (dist <= 0.06) {
+        state.targetTime = null;
+        desiredRate = (0.1 + 0.16 * tension) * dir;
+      } else {
+        desiredRate = bezierWhipRate(
+          dist,
+          dir,
+          state.stageStartPhase ?? phrasePos,
+          state.stageEndPhase ?? phrasePos + 0.2,
+          0.85 + 0.45 * tension,
+        );
+      }
+    } else {
+      desiredRate = state.moveDir * (0.09 + 0.12 * tension + 0.22 * Math.pow(Math.max(0, f.kickPulse), 2.0));
+    }
+  } else if (state.dropWhip && phrasePos < 0.42) {
+    if (state.landmark !== 99) {
+      state.landmark = 99;
+      const target = Math.abs(state.time - endTarget) > duration * 0.25 ? endTarget : startTarget;
+      state.targetTime = target;
+      state.moveDir = bounce ? bounceDistance(state.time, target, duration).dir : 1;
+      state.stageStartPhase = phrasePos;
+      state.stageEndPhase = 0.35;
+    }
+    if (state.targetTime !== null) {
+      const { dist, dir } = bounce
+        ? bounceDistance(state.time, state.targetTime, duration)
+        : { dist: directedDistance(state.time, state.targetTime, duration, state.moveDir), dir: state.moveDir };
+      if (dist <= 0.06) {
+        state.targetTime = null;
+        desiredRate = (0.07 + 0.04 * energy) * dir;
+      } else {
+        desiredRate = bezierWhipRate(dist, dir, state.stageStartPhase ?? 0, state.stageEndPhase ?? 0.35, 1.45);
+      }
+    } else {
+      desiredRate = state.moveDir * (0.07 + 0.04 * energy);
+    }
   } else {
-    desiredRate = showroomPlayback(f, ramp, rev).rate;
+    // 8-stage pickup-whip -> beat-1-landing viral velocity cycle:
+    // Even stages = razor-sharp slow-mo valley landing ON beat 1;
+    // Odd stages  = Bezier speed-ramp pickup whip landing precisely on the next bar's beat 1.
+    const desiredStage =
+      phrasePos < 0.7
+        ? 0
+        : phrasePos < 1.0
+          ? 1
+          : phrasePos < 1.7
+            ? 2
+            : phrasePos < 2.0
+              ? 3
+              : phrasePos < 2.7
+                ? 4
+                : phrasePos < 3.0
+                  ? 5
+                  : phrasePos < 3.68
+                    ? 6
+                    : 7;
+
+    if (desiredStage !== state.landmark) {
+      state.landmark = desiredStage;
+      if (desiredStage === 1) {
+        // Pickup 1 (0.70..1.00):
+        //   snout: whip out from Snout (0.5) -> Left Profile (0.02), landing on Bar 1 Beat 1
+        //   bounce/wrap: whip Front -> Rear (0.97), landing on Bar 1 Beat 1
+        const target = isSnout ? startTarget : endTarget;
+        state.targetTime = target;
+        state.moveDir = bounce ? bounceDistance(state.time, target, duration).dir : 1;
+        state.stageStartPhase = 0.7;
+        state.stageEndPhase = 0.99;
+      } else if (desiredStage === 3) {
+        // Pickup 2 (1.70..2.00):
+        //   snout: rocket from Left Profile -> SLAM onto 0.5x Snout (0.50) ON Bar 2 Beat 1
+        //   bounce: boomerang snap Rear -> Hero Front; wrap: half-orbit
+        const target = isSnout ? halfTarget : bounce ? startTarget : halfTarget;
+        state.targetTime = target;
+        state.moveDir = bounce ? bounceDistance(state.time, target, duration).dir : rev > 0.15 ? -1 : 1;
+        state.stageStartPhase = 1.7;
+        state.stageEndPhase = 1.99;
+      } else if (desiredStage === 5) {
+        // Pickup 3 (2.70..3.00):
+        //   snout: whip out from Snout -> Right Profile (0.97), landing on Bar 3 Beat 1
+        //   bounce/wrap: whip onto 90° Side Profile (0.50)
+        const target = isSnout ? endTarget : halfTarget;
+        state.targetTime = target;
+        state.moveDir = bounce ? bounceDistance(state.time, target, duration).dir : 1;
+        state.stageStartPhase = 2.7;
+        state.stageEndPhase = 2.99;
+      } else if (desiredStage === 7) {
+        // Pickup 4 (3.68..4.00):
+        //   snout: rocket from Right Profile -> SLAM onto 0.5x Snout (0.50) ON next Phrase Beat 1
+        //   bounce/wrap: turnaround whip back to Hero Front (0.02)
+        const target = isSnout ? halfTarget : startTarget;
+        state.targetTime = target;
+        state.moveDir = bounce ? bounceDistance(state.time, target, duration).dir : rev > 0.15 ? -1 : 1;
+        state.stageStartPhase = 3.68;
+        state.stageEndPhase = 3.99;
+      } else {
+        // Even stages (0, 2, 4, 6): razor-sharp ultra-slow-mo valley right on Beat 1.
+        state.targetTime = null;
+        if (desiredStage === 2 || desiredStage === 6) state.moveDir = bounce ? (isSnout ? (desiredStage === 2 ? 1 : -1) : -1) : 1;
+        else state.moveDir = 1;
+      }
+    }
+
+    if (state.targetTime !== null) {
+      const { dist, dir } = bounce
+        ? bounceDistance(state.time, state.targetTime, duration)
+        : { dist: directedDistance(state.time, state.targetTime, duration, state.moveDir), dir: state.moveDir };
+      if (dist <= 0.06) {
+        state.targetTime = null;
+        desiredRate = (0.07 + 0.04 * energy) * dir;
+      } else {
+        desiredRate = bezierWhipRate(
+          dist,
+          dir,
+          state.stageStartPhase ?? phrasePos,
+          state.stageEndPhase ?? Math.ceil(phrasePos),
+          1.05,
+        );
+      }
+    } else {
+      // Ultra-slow-mo valley with subtle beat-locked kick pulse & snare boomerang micro-twitch.
+      const kickLift = Math.pow(Math.max(0, f.kickPulse), 2.2) * (0.28 + 0.48 * energy) * ramp;
+      const snareTwitch = snare > 0.62 && rev > 0.25 ? -(1.4 + 1.8 * rev) * ramp : 0;
+      const baseSlow = 0.06 + 0.045 * energy + kickLift;
+      desiredRate = snareTwitch !== 0 ? snareTwitch : state.moveDir * baseSlow;
+      if (bounce) {
+        if (state.time >= endTarget && desiredRate > 0) desiredRate = -Math.abs(desiredRate);
+        else if (state.time <= startTarget && desiredRate < 0) desiredRate = Math.abs(desiredRate);
+      }
+    }
   }
 
-  const tau = state.targetTime !== null ? 0.025 : 0.07;
+  const tau = state.targetTime !== null ? 0.018 : 0.045;
   state.rate = dt > 0 ? state.rate + (desiredRate - state.rate) * (1 - Math.exp(-dt / tau)) : desiredRate;
-  if (rev <= 0.05 && state.rate < 0) state.rate = Math.abs(state.rate);
+  if (!bounce && rev <= 0.05 && state.rate < 0) state.rate = Math.abs(state.rate);
   const stepDt = Math.min(0.1, Math.max(0, dt));
-  state.time = (((state.time + state.rate * stepDt) % duration) + duration) % duration;
+  const nextTime = state.time + state.rate * stepDt;
+  if (bounce) {
+    if (nextTime >= duration) {
+      state.time = Math.max(0, duration - (nextTime - duration));
+      state.moveDir = -1;
+      state.rate = -Math.abs(state.rate);
+    } else if (nextTime <= 0) {
+      state.time = Math.min(duration, -nextTime);
+      state.moveDir = 1;
+      state.rate = Math.abs(state.rate);
+    } else {
+      state.time = nextTime;
+    }
+  } else {
+    state.time = ((nextTime % duration) + duration) % duration;
+  }
   return state;
 }
