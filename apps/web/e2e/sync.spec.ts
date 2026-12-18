@@ -1,4 +1,4 @@
-/** Guided Sync wizard: 3-step flow, soundcheck click, plain-English nudges, and persisted venue presets. */
+/** Guided Sync wizard: step flow, soundcheck click, plain-English nudges, and persisted venue presets. */
 import { expect, test } from '@playwright/test';
 
 test('guided sync steps through check, projector nudges, click, WLED, and persists venue presets', async ({ page }) => {
@@ -13,8 +13,10 @@ test('guided sync steps through check, projector nudges, click, WLED, and persis
   await expect(page.getByTestId('sync-step-preflight')).toBeVisible();
   await card.screenshot({ path: 'e2e-artifacts/sync-step1-preflight.png' });
 
-  // Step 2: Projector alignment with plain-English nudges and soundcheck click.
-  await page.getByRole('button', { name: 'Next: Projector' }).click();
+  // Step 2 is tap sync (its own spec); step 3: projector alignment with plain-English nudges and soundcheck click.
+  await page.getByRole('button', { name: 'Next: Tap sync' }).click();
+  await expect(page.getByTestId('sync-step-tap')).toBeVisible();
+  await page.getByRole('button', { name: 'Skip to fine-tune' }).click();
   await expect(page.getByTestId('sync-step-projector')).toBeVisible();
 
   await page.getByRole('button', { name: '-20 ms' }).click();
@@ -37,8 +39,8 @@ test('guided sync steps through check, projector nudges, click, WLED, and persis
   await page.getByRole('button', { name: 'Save preset' }).click();
   await expect(page.getByTestId('sync-presets')).toContainText('Club Projector (-60/0)');
 
-  // Step 3: WLED step opens cleanly even without a WLED device and Done closes the wizard.
-  await page.getByRole('tab', { name: '3. WLED' }).click();
+  // Step 4: WLED step opens cleanly even without a WLED device and Done closes the wizard.
+  await page.getByRole('tab', { name: '4. WLED' }).click();
   await expect(page.getByTestId('sync-step-wled')).toBeVisible();
   await page.getByRole('button', { name: 'Done' }).click();
   await expect(page.getByTestId('sync-wizard')).toBeHidden();

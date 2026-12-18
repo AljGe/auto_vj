@@ -53,6 +53,8 @@ export class SoundcheckClick {
   private beatIndex = 0;
   private running = false;
   private onBeat: ((beat: SoundcheckBeat) => void) | null = null;
+  /** Silence the click while beats and their wall times keep coming (tap sync's watch steps). */
+  muted = false;
 
   get active(): boolean {
     return this.running;
@@ -94,6 +96,7 @@ export class SoundcheckClick {
 
   stop(): void {
     this.running = false;
+    this.muted = false;
     if (this.timer !== null) {
       window.clearInterval(this.timer);
       this.timer = null;
@@ -128,7 +131,7 @@ export class SoundcheckClick {
       const t = this.nextCtxTime;
       const idx = this.beatIndex++;
       const downbeat = idx % 4 === 0;
-      this.scheduleTone(ctx, t, downbeat);
+      if (!this.muted) this.scheduleTone(ctx, t, downbeat);
       const wallSec = contextToWallSec(ctx, t);
       this.onBeat?.({ wallSec, beatIndex: idx, periodSec: PERIOD_S, downbeat });
       this.nextCtxTime += PERIOD_S;

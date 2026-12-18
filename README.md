@@ -770,6 +770,7 @@ before the sheet is dropped. The card reports what was removed. Imports persist 
 | `O` | open the output window |
 | `F` | fullscreen the control window |
 | `H` | hide/show the panels (the monitor column stays) |
+| `T` | tap, while tap sync runs (Sync card, Guided sync) |
 
 ## Sync calibration
 
@@ -782,6 +783,34 @@ line up; the value is applied to every cue, envelope and sting and persists in
 own processing; recalibrate when you change displays. Enable **Beat border flash** for a border-only calibration pulse. With a
 file source, calibrate with **Monitor audio** on: the monitor is aligned to the analysis
 copy, so the offset you find is the output latency, as for any other source.
+
+### Tap sync
+
+**Guided sync → 2. Tap sync** measures the offsets instead of leaving them to the eye.
+Press `T` (or the Tap pad) in time with:
+
+1. **Sound**: the beat you hear, eyes closed.
+2. **Projector**: the flash on the projection. With the click, the click is muted for this step.
+3. **WLED**: the bar's pulse, when a bar is connected (click only).
+
+Each step needs 16 steady taps after 4 warm-up taps and moves on by itself; uneven taps
+ask for a retry. Your own reaction and the keyboard's delay are the same in every step,
+so the difference between the projector taps and the sound taps is the projector's lag
+behind what you hear: the new visual offset is the current one minus that lag (likewise
+for WLED). **Apply** writes both offsets; the click and flashes then run again so you can
+check the result, and the fine-tune steps and presets work as before.
+
+- **Click (120 BPM)** is the precise source: the beat times are the click's own. It stops
+  the current source.
+- **Live music** uses the playing source and its detected beat. The projector flash then
+  falls half a beat after each beat (every other beat when that would pass the
+  flash-safety rate), so taps that follow the music instead of the flash show up and are
+  flagged.
+
+Lags of half a beat or more (250 ms at 120 BPM) cannot be told apart from a whole beat;
+the result says so.
+
+### Latency readout
 
 The Sync card lists the latency from the sound at the input to the picture:
 
