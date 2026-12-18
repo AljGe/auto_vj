@@ -1,10 +1,12 @@
-/** Transition shaders: each compiles in real WebGL2, starts on exactly A, ends on exactly B; contact sheet and timings. */
+/** Transition shaders: each compiles in real WebGL2, starts on exactly A, ends on exactly B; contact sheet and timings, and the rex gags draw the head once its volume is bound. */
 import { expect, test } from '@playwright/test';
-import { writeFileSync } from 'node:fs';
+import { readFileSync, writeFileSync } from 'node:fs';
 import { VERTEX } from '../../../packages/visuals/src/renderer/passes';
-import { TRANSITION_IDS, transitionSource } from '../../../packages/visuals/src/transitions';
+import { TRANSITION_IDS, transitionImages, transitionSource } from '../../../packages/visuals/src/transitions';
 
 const STEPS = [0, 0.15, 0.3, 0.45, 0.6, 0.75, 1];
+/** A frame of each transition that reads the rex volume where the head is on screen. */
+const HEAD_FRAMES: [string, number][] = [['chomp', 0.45], ['egg-hatch', 0.8], ['iris-peek', 0.675]];
 
 interface Result {
   id: string;
@@ -19,8 +21,10 @@ interface Result {
 test('every transition compiles, starts on A, ends on B', async ({ page }) => {
   await page.setContent('<html><body style="margin:0;background:#000"></body></html>');
   const sources = Object.fromEntries(TRANSITION_IDS.map((id) => [id, transitionSource(id)]));
-  const { results, sheet } = await page.evaluate(
-    ({ sources, vertex, steps }) => {
+  const usesRex = Object.fromEntries(TRANSITION_IDS.map((id) => [id, transitionImages(id).length > 0]));
+  const rex = readFileSync(new URL('../public/models/rex-head.png', import.meta.url)).toString('base64');
+  const { results, head, sheet } = await page.evaluate(
+    async ({ sources, usesRex, rex, vertex, steps, headFrames }) => {
       const W = 320;
       const H = 180;
       const ids = Object.keys(sources);
@@ -54,7 +58,7 @@ test('every transition compiles, starts on A, ends on B', async ({ page }) => {
         g.fillText(label, W / 2, H / 2 + 6);
         return c;
       };
-      const texture = (src: HTMLCanvasElement) => {
+      const texture = (src: HTMLCanvasElement | HTMLImageElement) => {
         const tex = gl.createTexture()!;
         gl.bindTexture(gl.TEXTURE_2D, tex);
         gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, true);
@@ -67,6 +71,16 @@ test('every transition compiles, starts on A, ends on B', async ({ page }) => {
       };
       const texA = texture(picture('A', 15));
       const texB = texture(picture('B', 200));
+      // The head's distance volume, uploaded as the renderer uploads a data image; black until it has loaded.
+      const rexImage = new Image();
+      rexImage.src = 'data:image/png;base64,' + rex;
+      await rexImage.decode();
+      gl.pixelStorei(gl.UNPACK_COLORSPACE_CONVERSION_WEBGL, gl.NONE);
+      const texRex = texture(rexImage);
+      gl.pixelStorei(gl.UNPACK_COLORSPACE_CONVERSION_WEBGL, gl.BROWSER_DEFAULT_WEBGL);
+      const texBlack = gl.createTexture()!;
+      gl.bindTexture(gl.TEXTURE_2D, texBlack);
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, 1, 1, 0, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array([0, 0, 0, 255]));
 
       const shader = (type: number, src: string) => {
         const s = gl.createShader(type)!;
@@ -88,6 +102,18 @@ test('every transition compiles, starts on A, ends on B', async ({ page }) => {
         for (let i = 0; i < a.length; i += 4) sum += Math.abs(a[i] - b[i]) + Math.abs(a[i + 1] - b[i + 1]) + Math.abs(a[i + 2] - b[i + 2]);
         return sum / ((a.length / 4) * 3);
       };
+      const bindImages = (prog: WebGLProgram, withRex: boolean, w: number, h: number) => {
+        gl.activeTexture(gl.TEXTURE0);
+        gl.bindTexture(gl.TEXTURE_2D, texA);
+        gl.activeTexture(gl.TEXTURE1);
+        gl.bindTexture(gl.TEXTURE_2D, texB);
+        gl.activeTexture(gl.TEXTURE2);
+        gl.bindTexture(gl.TEXTURE_2D, withRex ? texRex : texBlack);
+        gl.uniform1i(gl.getUniformLocation(prog, 'texA'), 0);
+        gl.uniform1i(gl.getUniformLocation(prog, 'texB'), 1);
+        gl.uniform1i(gl.getUniformLocation(prog, 'uImage0'), 2);
+        gl.uniform2f(gl.getUniformLocation(prog, 'uImage0Res'), w, h);
+      };
 
       const timingTex = gl.createTexture();
       gl.bindTexture(gl.TEXTURE_2D, timingTex);
@@ -99,6 +125,7 @@ test('every transition compiles, starts on A, ends on B', async ({ page }) => {
 
       // The dissolve comes first: its end frames are the reference pictures.
       const results: Result[] = [];
+      const programs: Record<string, WebGLProgram> = {};
       const refs: Uint8Array[] = [];
       ids.forEach((id, row) => {
         const fs = shader(gl.FRAGMENT_SHADER, sources[id]);
@@ -110,16 +137,12 @@ test('every transition compiles, starts on A, ends on B', async ({ page }) => {
           results.push({ id, error: gl.getShaderInfoLog(fs) || gl.getProgramInfoLog(prog), diffStartA: 0, diffEndB: 0, midVsA: 0, midVsB: 0, msPerFrame: 0 });
           return;
         }
+        programs[id] = prog;
         gl.useProgram(prog);
-        gl.uniform1i(gl.getUniformLocation(prog, 'texA'), 0);
-        gl.uniform1i(gl.getUniformLocation(prog, 'texB'), 1);
         gl.uniform2f(gl.getUniformLocation(prog, 'uResolution'), W, H);
         gl.uniform3f(gl.getUniformLocation(prog, 'uSeed'), 0.31, 0.47, 0.73);
         gl.uniform3fv(gl.getUniformLocation(prog, 'uPalette'), [0.1, 0.05, 0.3, 0.2, 0.4, 0.9, 1.0, 0.4, 0.6, 1.0, 0.9, 0.7]);
-        gl.activeTexture(gl.TEXTURE0);
-        gl.bindTexture(gl.TEXTURE_2D, texA);
-        gl.activeTexture(gl.TEXTURE1);
-        gl.bindTexture(gl.TEXTURE_2D, texB);
+        bindImages(prog, usesRex[id], rexImage.naturalWidth, rexImage.naturalHeight);
         const y = (ids.length - 1 - row) * H;
         const cells: Uint8Array[] = [];
         steps.forEach((p, col) => {
@@ -153,9 +176,28 @@ test('every transition compiles, starts on A, ends on B', async ({ page }) => {
           msPerFrame,
         });
       });
-      return { results, sheet: canvas.toDataURL('image/png') };
+      const sheet = canvas.toDataURL('image/png');
+
+      // The head only shows once its volume is bound: the same frame without it must differ.
+      const head: Record<string, number> = {};
+      gl.viewport(0, 0, W, H);
+      for (const [id, p] of headFrames) {
+        const prog = programs[id];
+        if (!prog) continue;
+        gl.useProgram(prog);
+        gl.uniform2f(gl.getUniformLocation(prog, 'uResolution'), W, H);
+        gl.uniform1f(gl.getUniformLocation(prog, 'uSpan'), 0);
+        gl.uniform1f(gl.getUniformLocation(prog, 'uProgress'), p);
+        bindImages(prog, true, rexImage.naturalWidth, rexImage.naturalHeight);
+        gl.drawArrays(gl.TRIANGLES, 0, 3);
+        const withHead = read(0, 0);
+        bindImages(prog, false, 0, 0);
+        gl.drawArrays(gl.TRIANGLES, 0, 3);
+        head[id] = diff(withHead, read(0, 0));
+      }
+      return { results, head, sheet };
     },
-    { sources, vertex: VERTEX, steps: STEPS },
+    { sources, usesRex, rex, vertex: VERTEX, steps: STEPS, headFrames: HEAD_FRAMES },
   );
   writeFileSync('e2e-artifacts/transitions.png', Buffer.from(sheet.split(',')[1], 'base64'));
   for (const r of results) {
@@ -163,6 +205,10 @@ test('every transition compiles, starts on A, ends on B', async ({ page }) => {
   }
   expect(results.filter((r) => r.error).map((r) => `${r.id}: ${r.error}`)).toEqual([]);
   expect(results.length).toBe(TRANSITION_IDS.length);
+  for (const [id, p] of HEAD_FRAMES) {
+    console.log(`${id.padEnd(10)} head at ${p}: ${head[id].toFixed(1)} levels without the volume`);
+    expect(head[id], `${id} at ${p} with the rex volume bound`).toBeGreaterThanOrEqual(3.0);
+  }
   for (const r of results) {
     expect(r.diffStartA, `${r.id} at 0`).toBeLessThan(1.5);
     expect(r.diffEndB, `${r.id} at 1`).toBeLessThan(1.5);
