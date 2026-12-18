@@ -95,7 +95,8 @@ test('Stadia controller drives live composite FX, projector mode switcher, all 4
     await output.evaluate((idx) => {
       (window as unknown as { __stadia: { pressed: number[] } }).__stadia.pressed = [idx];
     }, btnIndex);
-    await output.waitForTimeout(120);
+    // Software WebGL frames can take 50-100 ms; hold the edge long enough to be sampled.
+    await output.waitForTimeout(260);
     await output.evaluate(() => {
       (window as unknown as { __stadia: { pressed: number[] } }).__stadia.pressed = [];
     },);
