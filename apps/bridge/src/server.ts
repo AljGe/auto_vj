@@ -15,7 +15,14 @@ import { detectLanIpv4, generateSessionPin } from './lan.js';
 import { parseBridgeMessage, type BridgeMessage } from './messages.js';
 import { OscMap } from './oscMap.js';
 import { encodeQr } from './qr.js';
-import { detectWled, MAX_WLED_LEDS, WledController, type WledTarget } from './wled.js';
+import {
+  defaultRigForHardware,
+  detectWled,
+  MAX_WLED_LEDS,
+  normalizeRigConfig,
+  WledController,
+  type WledTarget,
+} from './wled.js';
 import { discoverWled, pickWledDevice, type WledDeviceInfo } from './discover.js';
 
 const MIME: Record<string, string> = {
@@ -321,6 +328,11 @@ export async function startBridge(options: BridgeOptions = {}): Promise<Bridge> 
       }
       const detected = await detectWled(picked.host, lost.httpPort);
       if (!detected) return;
+      const autoRig =
+        lost.rig ??
+        (detected.rgbw || (detected.buses && detected.buses.length >= 2)
+          ? defaultRigForHardware(detected.leds, Boolean(detected.rgbw), detected.buses)
+          : undefined);
       const target: WledTarget = {
         host: picked.host,
         httpPort: lost.httpPort ?? 80,
@@ -329,6 +341,18 @@ export async function startBridge(options: BridgeOptions = {}): Promise<Bridge> 
         ...(detected.mac ? { mac: detected.mac } : {}),
         ...(detected.name ? { name: detected.name } : {}),
         ...(lost.fps !== undefined ? { fps: lost.fps } : {}),
+        ...(detected.rgbw !== undefined ? { rgbw: detected.rgbw } : lost.rgbw !== undefined ? { rgbw: lost.rgbw } : {}),
+        ...(detected.maxPowerMa !== undefined
+          ? { maxPowerMa: detected.maxPowerMa }
+          : lost.maxPowerMa !== undefined
+            ? { maxPowerMa: lost.maxPowerMa }
+            : {}),
+        ...(detected.ledMa !== undefined
+          ? { ledMa: detected.ledMa }
+          : lost.ledMa !== undefined
+            ? { ledMa: lost.ledMa }
+            : {}),
+        ...(autoRig ? { rig: autoRig } : {}),
       };
       wled.setTarget(target);
       options.onWledChange?.(target);
@@ -458,6 +482,21 @@ export async function startBridge(options: BridgeOptions = {}): Promise<Bridge> 
           : Math.min(MAX_WLED_LEDS, Math.max(1, detected?.leds ?? 30));
       const port = typeof body.udpPort === 'number' ? body.udpPort : (detected?.udpPort ?? 21324);
       const fps = typeof body.fps === 'number' ? body.fps : undefined;
+      const rgbw = typeof body.rgbw === 'boolean' ? body.rgbw : detected?.rgbw;
+      const maxPowerMa =
+        typeof body.maxPowerMa === 'number' && Number.isFinite(body.maxPowerMa) && body.maxPowerMa > 0
+          ? Math.floor(body.maxPowerMa)
+          : detected?.maxPowerMa;
+      const ledMa =
+        typeof body.ledMa === 'number' && Number.isFinite(body.ledMa) && body.ledMa > 0
+          ? Math.floor(body.ledMa)
+          : detected?.ledMa;
+      const requestedRig = body.rig !== undefined ? normalizeRigConfig(body.rig, leds) : null;
+      const autoRig =
+        requestedRig ??
+        (rgbw || (detected?.buses && detected.buses.length >= 2)
+          ? defaultRigForHardware(leds, Boolean(rgbw), detected?.buses)
+          : undefined);
       const target: WledTarget = {
         host,
         httpPort,
@@ -466,6 +505,10 @@ export async function startBridge(options: BridgeOptions = {}): Promise<Bridge> 
         ...(detected?.mac ? { mac: detected.mac } : {}),
         ...(detected?.name ? { name: detected.name } : {}),
         ...(fps !== undefined ? { fps } : {}),
+        ...(rgbw !== undefined ? { rgbw } : {}),
+        ...(maxPowerMa !== undefined ? { maxPowerMa } : {}),
+        ...(ledMa !== undefined ? { ledMa } : {}),
+        ...(autoRig ? { rig: autoRig } : {}),
       };
       wled.setTarget(target);
       options.onWledChange?.(target);
@@ -488,6 +531,49 @@ export async function startBridge(options: BridgeOptions = {}): Promise<Bridge> 
       const value = Math.min(1, Math.max(0, brightness));
       const ok = await wled.setDeviceBrightness(value);
       return json(res, ok ? 200 : 502, { brightness: value, ok });
+    }
+    if (url.pathname === '/api/wled/rig' && req.method === 'POST') {
+      if (!wled.current) return json(res, 404, { error: 'no WLED target connected' });
+      let body: Record<string, unknown>;
+      try {
+        body = await readJson(req);
+      } catch (err) {
+        return json(res, 400, { error: err instanceof Error ? err.message : 'bad body' });
+      }
+      const rig = normalizeRigConfig(body.rig ?? body, wled.current.leds);
+      if (!rig) return json(res, 400, { error: 'invalid rig config' });
+      const updated = wled.setRig(rig);
+      if (!updated) return json(res, 500, { error: 'could not update rig' });
+      options.onWledChange?.(updated);
+      return json(res, 200, { target: updated });
+    }
+    if (url.pathname === '/api/wled/test' && req.method === 'POST') {
+      if (!wled.current) return json(res, 404, { error: 'no WLED target connected' });
+      let durationMs = 3000;
+      try {
+        const body = await readJson(req);
+        if (typeof body.durationMs === 'number' && Number.isFinite(body.durationMs)) {
+          durationMs = body.durationMs;
+        }
+      } catch {
+        // Empty body defaults to 3000 ms.
+      }
+      const ok = wled.triggerZoneTest(durationMs);
+      return json(res, ok ? 200 : 500, { ok });
+    }
+    if (url.pathname === '/api/wled/presets' && req.method === 'POST') {
+      if (!wled.current) return json(res, 404, { error: 'no WLED target connected' });
+      let activatePreset = 2;
+      try {
+        const body = await readJson(req);
+        if (typeof body.activatePreset === 'number' && Number.isInteger(body.activatePreset)) {
+          activatePreset = body.activatePreset;
+        }
+      } catch {
+        // Empty body defaults to activating Preset 2 (Party Idle).
+      }
+      const result = await wled.pushPartyPresets(activatePreset);
+      return json(res, result.ok ? 200 : 502, result);
     }
     if (url.pathname === '/api/wled/discover' && req.method === 'GET') {
       const devices = await discoverWled({ include: wled.current ? [wled.current.host] : [] });

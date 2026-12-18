@@ -910,7 +910,7 @@ describe('WLED API', () => {
   it('sets the device brightness through the JSON API', async () => {
     const received: unknown[] = [];
     const server = http.createServer((req, res) => {
-      if (req.method === 'POST' && req.url === '/json/state') {
+      if (req.method === 'POST' && (req.url === '/json' || req.url === '/json/state')) {
         let body = '';
         req.on('data', (chunk) => (body += chunk));
         req.on('end', () => {
@@ -942,6 +942,93 @@ describe('WLED API', () => {
       });
       expect(response.status).toBe(200);
       expect(received).toEqual([{ bri: 128 }]);
+    } finally {
+      await bridge.close();
+      server.close();
+    }
+  }, 10_000);
+
+  it('updates rig layout, triggers zone test, and pushes party presets via HTTP API', async () => {
+    const received: unknown[] = [];
+    const server = http.createServer((req, res) => {
+      res.setHeader('Content-Type', 'application/json');
+      if (req.method === 'POST' && (req.url === '/json' || req.url === '/json/state')) {
+        let body = '';
+        req.on('data', (chunk) => (body += chunk));
+        req.on('end', () => {
+          received.push(JSON.parse(body));
+          res.end('{"success":true}');
+        });
+        return;
+      }
+      if (req.url === '/json/cfg') {
+        res.end(
+          JSON.stringify({
+            hw: {
+              led: {
+                ins: [
+                  { start: 0, len: 42, rev: false, ledma: 75 },
+                  { start: 42, len: 100, rev: false, ledma: 75 },
+                ],
+              },
+            },
+          }),
+        );
+        return;
+      }
+      res.end(
+        JSON.stringify({
+          leds: { count: 142, rgbw: true, maxpwr: 2050, fps: 42 },
+          udpport: 21324,
+          mac: 'd48c4934f08c',
+          name: 'WLED',
+        }),
+      );
+    });
+    const listening = Promise.withResolvers<void>();
+    server.listen(0, '127.0.0.1', () => listening.resolve());
+    await listening.promise;
+    const httpPort = (server.address() as AddressInfo).port;
+    const bridge = await startBridge({ port: 0, staticDir: null });
+    const base = `http://127.0.0.1:${bridge.port}`;
+    try {
+      const conn = (await fetch(`${base}/api/wled`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ host: '127.0.0.1', httpPort }),
+      }).then((r) => r.json())) as { target: { leds: number; rgbw: boolean; rig: { mode: string } } };
+      expect(conn.target.leds).toBe(142);
+      expect(conn.target.rgbw).toBe(true);
+      expect(conn.target.rig.mode).toBe('party-rod-room');
+
+      const rigRes = await fetch(`${base}/api/wled/rig`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          rig: {
+            mode: 'party-rod-room',
+            rodUpper: { start: 0, len: 21, reverse: false },
+            rodLower: { start: 21, len: 21, reverse: true },
+            room: { start: 42, len: 100, reverse: false },
+          },
+        }),
+      });
+      expect(rigRes.status).toBe(200);
+      const rigBody = (await rigRes.json()) as { target: { rig: { rodLower: { reverse: boolean } } } };
+      expect(rigBody.target.rig.rodLower.reverse).toBe(true);
+
+      const testRes = await fetch(`${base}/api/wled/test`, { method: 'POST' });
+      expect(testRes.status).toBe(200);
+
+      const presetsRes = await fetch(`${base}/api/wled/presets`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ activatePreset: 2 }),
+      });
+      expect(presetsRes.status).toBe(200);
+      const presetsBody = (await presetsRes.json()) as { ok: boolean; saved: number[] };
+      expect(presetsBody).toEqual({ ok: true, saved: [2, 3, 4, 5, 6] });
+      expect(received).toHaveLength(6); // 5 psave calls + 1 ps:2 activation
     } finally {
       await bridge.close();
       server.close();

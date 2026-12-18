@@ -4,7 +4,16 @@ import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { DEFAULT_HOST, defaultStaticDir, isLoopbackHost, startBridge, type WledOptions } from './server.js';
 import { encodeQr, renderQrTerminal } from './qr.js';
-import { detectWled, type WledDevice, type WledTarget } from './wled.js';
+import {
+  defaultRigForHardware,
+  detectWled,
+  normalizeRigConfig,
+  PARTY_ROD_ROOM_RIG,
+  SINGLE_BAR_RIG,
+  type WledDevice,
+  type WledRigConfig,
+  type WledTarget,
+} from './wled.js';
 import { discoverWled, pickWledDevice } from './discover.js';
 
 function flag(name: string): string | undefined {
@@ -66,7 +75,7 @@ function buildWledTarget(
   host: string,
   httpPort: number,
   detected: WledDevice | null,
-  fallback: Pick<WledTarget, 'leds' | 'port' | 'fps' | 'mac' | 'name'> | null,
+  fallback: Pick<WledTarget, 'leds' | 'port' | 'fps' | 'mac' | 'name' | 'rgbw' | 'maxPowerMa' | 'ledMa' | 'rig'> | null,
 ): WledTarget {
   const leds = parseCount(
     flag('--wled-leds') ?? String(detected?.leds ?? fallback?.leds ?? 30),
@@ -82,6 +91,17 @@ function buildWledTarget(
   const fps = flag('--wled-fps') ? parsePort(flag('--wled-fps')!, 'WLED fps', 1) : fallback?.fps;
   const mac = detected?.mac ?? fallback?.mac;
   const name = detected?.name ?? fallback?.name;
+  const rgbw = detected?.rgbw ?? fallback?.rgbw;
+  const maxPowerMa = detected?.maxPowerMa ?? fallback?.maxPowerMa;
+  const ledMa = detected?.ledMa ?? fallback?.ledMa;
+  const rigFlag = flag('--wled-rig');
+  let rig: WledRigConfig | undefined = fallback?.rig;
+  if (rigFlag === 'single') rig = { ...SINGLE_BAR_RIG };
+  else if (rigFlag === 'party-rod-room') rig = { ...PARTY_ROD_ROOM_RIG };
+  else if (rigFlag) throw new Error(`invalid WLED rig: ${rigFlag}`);
+  else if (!rig && (rgbw || (detected?.buses && detected.buses.length >= 2))) {
+    rig = defaultRigForHardware(leds, Boolean(rgbw), detected?.buses);
+  }
   return {
     host,
     httpPort,
@@ -90,6 +110,10 @@ function buildWledTarget(
     ...(mac ? { mac } : {}),
     ...(name ? { name } : {}),
     ...(fps !== undefined ? { fps } : {}),
+    ...(rgbw !== undefined ? { rgbw } : {}),
+    ...(maxPowerMa !== undefined ? { maxPowerMa } : {}),
+    ...(ledMa !== undefined ? { ledMa } : {}),
+    ...(rig ? { rig } : {}),
   };
 }
 
@@ -156,6 +180,26 @@ async function wledOptions(
   return target;
 }
 
+/** Upgrades an older saved target that predates RGBW / multi-zone rig detection. */
+async function enrichSavedWled(saved: WledTarget): Promise<{ target: WledTarget; upgraded: boolean }> {
+  if (saved.rgbw !== undefined && saved.rig !== undefined) return { target: saved, upgraded: false };
+  const detected = await detectWled(saved.host, saved.httpPort ?? 80);
+  if (!detected) return { target: saved, upgraded: false };
+  const sameDevice = !saved.mac || !detected.mac || saved.mac.toLowerCase() === detected.mac.toLowerCase();
+  if (!sameDevice) return { target: saved, upgraded: false };
+  return {
+    target: buildWledTarget(saved.host, saved.httpPort ?? 80, detected, saved),
+    upgraded: true,
+  };
+}
+
+function describeWled(target: WledTarget): string {
+  const parts = [`${target.leds} LEDs`];
+  if (target.rgbw) parts.push('RGBW');
+  if (target.rig && target.rig.mode !== 'single') parts.push(target.rig.mode);
+  return parts.join(', ');
+}
+
 interface BridgeConfig {
   wled?: WledTarget;
 }
@@ -173,6 +217,16 @@ async function loadConfig(path: string): Promise<BridgeConfig> {
     const httpPort = 'httpPort' in wled && typeof wled.httpPort === 'number' ? wled.httpPort : undefined;
     const mac = 'mac' in wled && typeof wled.mac === 'string' && wled.mac !== '' ? wled.mac : undefined;
     const name = 'name' in wled && typeof wled.name === 'string' && wled.name !== '' ? wled.name : undefined;
+    const rgbw = 'rgbw' in wled && typeof wled.rgbw === 'boolean' ? wled.rgbw : undefined;
+    const maxPowerMa =
+      'maxPowerMa' in wled && typeof wled.maxPowerMa === 'number' && wled.maxPowerMa > 0
+        ? Math.floor(wled.maxPowerMa)
+        : undefined;
+    const ledMa =
+      'ledMa' in wled && typeof wled.ledMa === 'number' && wled.ledMa > 0
+        ? Math.floor(wled.ledMa)
+        : undefined;
+    const rig = 'rig' in wled ? normalizeRigConfig(wled.rig, wled.leds) ?? undefined : undefined;
     return {
       wled: {
         host: wled.host,
@@ -182,6 +236,10 @@ async function loadConfig(path: string): Promise<BridgeConfig> {
         ...(fps !== undefined ? { fps } : {}),
         ...(mac !== undefined ? { mac } : {}),
         ...(name !== undefined ? { name } : {}),
+        ...(rgbw !== undefined ? { rgbw } : {}),
+        ...(maxPowerMa !== undefined ? { maxPowerMa } : {}),
+        ...(ledMa !== undefined ? { ledMa } : {}),
+        ...(rig !== undefined ? { rig } : {}),
       },
     };
   } catch {
@@ -213,12 +271,18 @@ async function main(): Promise<void> {
   const sessionFile = flag('--session-file') ?? join(homedir(), '.config', 'autovj', 'party-session.json');
   let config = await loadConfig(configFile);
   const wledFlag = flag('--wled');
-  const wled = wledFlag ? await wledOptions(wledFlag, config.wled) : config.wled;
+  let wled = wledFlag ? await wledOptions(wledFlag, config.wled) : config.wled;
   if (wledFlag && wled) {
     config = { ...config, wled };
     void saveConfig(configFile, config);
   } else if (wled) {
-    console.log(`WLED -> ${wled.host}:${wled.port} (${wled.leds} LEDs, saved)`);
+    const enriched = await enrichSavedWled(wled);
+    wled = enriched.target;
+    if (enriched.upgraded) {
+      config = { ...config, wled };
+      void saveConfig(configFile, config);
+    }
+    console.log(`WLED -> ${wled.host}:${wled.port} (${describeWled(wled)}, saved)`);
   }
 
   const bridge = await startBridge({
