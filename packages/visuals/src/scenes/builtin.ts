@@ -793,6 +793,8 @@ export const SCENE_LEVELS: Readonly<Record<string, 0 | 1 | 2 | 3>> = {
   'ashen-grove-3d': 3,
   // Dog Showroom
   'orbit-dog': 2,
+  'orbit-cow': 2,
+  'orbit-trex': 2,
   // Rex Extinction
   'rex-meadow': 1,
   'rex-breakout': 2,

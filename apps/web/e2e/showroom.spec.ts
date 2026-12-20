@@ -3,7 +3,7 @@ import { expect, test } from '@playwright/test';
 import { normalizeVideoManifest } from '../src/control/showroomVideos';
 import { decodePng, luminanceStats } from './png';
 
-const SHOTS = ['orbit-dog'] as const;
+const SHOTS = ['orbit-dog', 'orbit-cow', 'orbit-trex'] as const;
 
 test('normalizeVideoManifest handles empty, string, and bounce/object entries', () => {
   expect(normalizeVideoManifest({})).toEqual({});
@@ -30,7 +30,7 @@ test('dog showroom velocity orbit scene compiles and renders cleanly without HUD
   const manifestRes = await page.request.get('/showroom/videos.json');
   expect(manifestRes.ok()).toBe(true);
   const manifest = await manifestRes.json();
-  expect(manifest['orbit-dog']).toBeTruthy();
+  for (const id of SHOTS) expect(manifest[id]).toBeTruthy();
 
   // Filter by Dog Showroom chip in the Scenes browser.
   await page.locator('.card.scenes-card .chips.filter button', { hasText: 'Dog Showroom' }).click();
@@ -44,6 +44,18 @@ test('dog showroom velocity orbit scene compiles and renders cleanly without HUD
   output.on('pageerror', (e) => errors.push(String(e)));
   await expect.poll(() => page.evaluate(() => document.body.dataset.output), { timeout: 30_000 }).toBe('connected');
   await page.getByRole('button', { name: /Auto director/ }).click();
+
+  for (const id of ['orbit-cow', 'orbit-trex'] as const) {
+    await page.locator(`.tile[data-scene="${id}"] .thumb`).click();
+    await expect(page.locator('.tile.live')).toHaveAttribute('data-scene', id, { timeout: 5000 });
+    await output.waitForTimeout(2500);
+    const shot = await output.screenshot({ path: `e2e-artifacts/showroom-${id}.png` });
+    const stats = luminanceStats(decodePng(shot));
+    expect(stats.mean, `${id} rendered black`).toBeGreaterThan(8);
+    expect(stats.std, `${id} rendered flat`).toBeGreaterThan(6);
+    const hasWarn = await page.locator(`.tile[data-scene="${id}"] .badge.warn`).count();
+    expect(hasWarn, `${id} failed shader compile`).toBe(0);
+  }
 
   await page.locator('.tile[data-scene="orbit-dog"] .thumb').click();
   await expect(page.locator('.tile.live')).toHaveAttribute('data-scene', 'orbit-dog', { timeout: 5000 });

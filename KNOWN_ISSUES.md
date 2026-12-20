@@ -77,9 +77,10 @@ fixed, not implemented, or implemented but never verified outside the test rig.
   GPU frame cost of the 13-tap velocity motion blur at 1080p+, and WLED colour tracking.
 - The 360° drop twist (`Roll` ≥ 0.35 on `DROP`) and shutter exposure pop (`+18%` on drop,
   `+9%` on downbeat impact) were not measured against a formal flash-safety limit.
-- Only one animal (`orbit-dog`) is shipped so far to judge realism first; adding more
-  animals in the same brutalist courtyard requires topping up OpenRouter credits
-  (~$0.05 remaining) or supplying local orbit videos.
+- Three animals are shipped: `orbit-dog` (16.04 s 720p H.264, `loopMode: 'snout'`),
+  `orbit-cow` (15.02 s 1080p H.264, `loopMode: 'bounce'`) and `orbit-trex`
+  (15.02 s 1080p H.264, `loopMode: 'snout'`). The cow and T-rex clips were supplied
+  locally; the OpenRouter generator still lists only `orbit-dog`.
 
 ## Rex Extinction 4-act 3D T-Rex set (December 2026)
 

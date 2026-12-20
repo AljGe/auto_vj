@@ -186,4 +186,16 @@ export const SHOWROOM_SCENES: SceneSpec[] = [
     'showroom/orbit-dog.jpg',
     ['AMBIENT', 'GROOVE', 'BUILDUP', 'DROP', 'PEAK', 'COOLDOWN'],
   ),
+  orbitShowroomScene(
+    'orbit-cow',
+    'Orbit: Cow',
+    'showroom/orbit-cow.jpg',
+    ['AMBIENT', 'GROOVE', 'BUILDUP', 'DROP', 'PEAK', 'COOLDOWN'],
+  ),
+  orbitShowroomScene(
+    'orbit-trex',
+    'Orbit: T-Rex',
+    'showroom/orbit-trex.jpg',
+    ['AMBIENT', 'GROOVE', 'BUILDUP', 'DROP', 'PEAK', 'COOLDOWN'],
+  ),
 ];

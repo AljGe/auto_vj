@@ -4,5 +4,17 @@
       "url": "showroom/orbit-dog.mp4",
       "loopMode": "snout"
     }
+  ],
+  "orbit-cow": [
+    {
+      "url": "showroom/orbit-cow.mp4",
+      "loopMode": "bounce"
+    }
+  ],
+  "orbit-trex": [
+    {
+      "url": "showroom/orbit-trex.mp4",
+      "loopMode": "snout"
+    }
   ]
 }
