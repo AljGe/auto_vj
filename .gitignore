@@ -8,3 +8,4 @@ playwright-report/
 e2e-artifacts/
 __pycache__/
 apps/web/public/models/beat_this_live_large.onnx
+tools/qr/out/
