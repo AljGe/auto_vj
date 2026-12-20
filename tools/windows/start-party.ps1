@@ -8,6 +8,8 @@
     .\start-party.ps1
     .\start-party.ps1 -Gpu dgpu -Wled auto
     .\start-party.ps1 -VjPin 246810 -Port 8787
+    .\start-party.ps1 -Tunnel              # public guest QR via trycloudflare (needs cloudflared)
+    .\start-party.ps1 -PublicUrl https://party.example.com -TunnelName auto-vj  # stable named tunnel
     .\start-party.ps1 -Hud                 # open full desktop HUD instead of Stage Mode
 #>
 param(
@@ -18,11 +20,17 @@ param(
   [string] $Osc = '',
   [string] $Token = '',
   [string] $VjPin = '',
+  [switch] $Tunnel,
+  [string] $PublicUrl = '',
+  [string] $TunnelName = '',
   [switch] $Hud,
   [switch] $NoBrowser
 )
 
 $ErrorActionPreference = 'Stop'
+
+if ($Tunnel -and $PublicUrl) { throw 'Use either -Tunnel (quick trycloudflare) or -PublicUrl (named tunnel), not both.' }
+if ($TunnelName -and -not $PublicUrl) { throw 'Pass -PublicUrl with -TunnelName.' }
 
 $here = Split-Path -Parent $MyInvocation.MyCommand.Path
 
@@ -70,9 +78,17 @@ if ($Wled)  { $bridgeArgs += @('--wled', $Wled) }
 if ($Osc)   { $bridgeArgs += @('--osc', $Osc) }
 if ($Token) { $bridgeArgs += @('--token', $Token) }
 if ($VjPin) { $bridgeArgs += @('--vj-pin', $VjPin) }
+$localCloudflared = Join-Path $here 'cloudflared.exe'
+if ($PublicUrl) {
+  $bridgeArgs += @('--public-url', $PublicUrl)
+} elseif ($Tunnel) {
+  $bridgeArgs += '--tunnel'
+  if (Test-Path $localCloudflared) { $bridgeArgs += @('--tunnel-bin', $localCloudflared) }
+}
 
 Write-Host "Starting auto-vj bridge on port $Port (Ctrl+C to stop)..."
 $proc = Start-Process -FilePath $nodeExe -ArgumentList $bridgeArgs -NoNewWindow -PassThru
+$tunnelProc = $null
 
 try {
   $ready = $false
@@ -92,6 +108,12 @@ try {
     Write-Warning 'Bridge did not answer /api/session within 8 s; launching browser anyway.'
   }
 
+  if ($TunnelName) {
+    $cloudflared = if (Test-Path $localCloudflared) { $localCloudflared } else { (Get-Command cloudflared -ErrorAction SilentlyContinue).Source }
+    if (-not $cloudflared) { throw 'cloudflared was not found in PATH or beside start-party.ps1.' }
+    $tunnelProc = Start-Process -FilePath $cloudflared -ArgumentList @('tunnel', 'run', '--url', "http://127.0.0.1:$Port", $TunnelName) -NoNewWindow -PassThru
+  }
+
   if (-not $NoBrowser) {
     $path = if ($Hud) { '/' } else { '/stage' }
     $url = "http://localhost:$Port$path"
@@ -101,6 +123,9 @@ try {
 
   Wait-Process -Id $proc.Id
 } finally {
+  if ($tunnelProc -and -not $tunnelProc.HasExited) {
+    Stop-Process -Id $tunnelProc.Id -Force -ErrorAction SilentlyContinue
+  }
   if ($proc -and -not $proc.HasExited) {
     Stop-Process -Id $proc.Id -Force -ErrorAction SilentlyContinue
   }

@@ -150,19 +150,23 @@ the chosen GPU. Install it once from WSL:
 pnpm windows:install
 ```
 
-That copies the launcher to `%LOCALAPPDATA%\auto-vj` and creates **auto-vj** and
-**auto-vj dev** shortcuts on the Desktop and in the Start Menu. Double-click
-**auto-vj** to build the app, start the bridge in WSL and open the HUD. The tray icon
-opens the HUD, Stage Mode and the VJ remote, shows the logs folder, starts/restarts or
-stops the show. **auto-vj dev** starts Vite with HMR instead (the HUD at
-`http://localhost:5173`), so edits in WSL show up live.
+That copies the launcher to `%LOCALAPPDATA%\auto-vj` and creates **auto-vj**,
+**auto-vj dev** and **auto-vj tunnel** shortcuts on the Desktop and in the Start Menu.
+Double-click **auto-vj** to build the app, start the bridge in WSL and open the HUD.
+The tray icon opens the HUD, Stage Mode and the VJ remote, shows the logs folder,
+starts/restarts or stops the show. **auto-vj dev** starts Vite with HMR instead (the
+HUD at `http://localhost:5173`), so edits in WSL show up live. **auto-vj tunnel** is
+the same show-mode launch with `-Tunnel`, so the guest QR uses trycloudflare; it needs
+`cloudflared` in WSL. Re-run `pnpm windows:install` after updating to create the new
+shortcut.
 
 The launcher runs the repo in WSL, so there is nothing to copy after a change: show
 mode rebuilds on every start, dev mode reloads. Logs and PID files live in
 `~/.local/state/autovj/`. The saved WLED target is used automatically; pass
 `-Wled auto` (or a device address) to the script to rescan. `-Lan` binds the bridge
 to `0.0.0.0` for phones on the same network (WSL2 NAT needs mirrored networking or
-the native party bundle for that). The GPU choice is the same as
+the native party bundle for that). `-Tunnel` starts the trycloudflare guest QR
+(needs `cloudflared` in WSL). The GPU choice is the same as
 `tools/windows/launch.ps1` (`-Gpu dgpu|igpu|cpu`). When the laptop's own panel is the
 only display, it runs at its highest refresh rate during the show (a 240 Hz panel instead
 of 60 Hz cut sound-to-reaction from about 33 to 16 ms on the RTX test laptop). With a
@@ -261,6 +265,8 @@ Connect.
 | `--static <dir>` | built app | directory to serve |
 | `--allow-origin <origin>` | | extra allowed WebSocket origin; repeatable or comma-separated |
 | `--token <secret>` | | require `ws://<host>:8787/ws?token=<secret>` |
+| `--tunnel` | off | start a Cloudflare quick tunnel and point the crowd QR at its public `https://*.trycloudflare.com/play` URL |
+| `--tunnel-bin <path>` | `cloudflared` | cloudflared binary for `--tunnel` (also `AUTOVJ_CLOUDFLARED`) |
 | `--wled <host[:httpPort]> \| auto` | | render to a WLED bar; `auto` reuses the saved device or scans the LAN |
 | `--wled-leds <n>` | detected | LEDs to drive (read from `/json/info` when omitted) |
 | `--wled-udp <port>` | detected | WLED realtime UDP port (21324 when detection fails) |
@@ -274,6 +280,20 @@ Origin need the token. Messages over 16 KiB close the socket. Keep the control p
 `localhost` even when the bridge is reachable on the LAN: `http://<lan-ip>:8787` is not
 a secure context, so the browser offers no audio capture there. A token typed into the
 bridge URL is stored with the other settings in this browser's `localStorage`.
+
+### Public guest QR via trycloudflare
+
+`pnpm bridge -- --tunnel` (or `node apps/bridge/dist/cli.js --tunnel`) starts
+`cloudflared tunnel --url http://127.0.0.1:<port>` and replaces the crowd QR URL with
+`https://<random>.trycloudflare.com/play`. Guests scan it from any network; no LAN,
+port forwarding or router change is needed. The VJ remote URL stays local/LAN. The
+tunnel URL changes on every start, and stopping the bridge closes the tunnel.
+
+The public tunnel only serves `/play`, its `/assets/*` files and `/ws/crowd`; host
+control (`/ws/host`, `/ws`), the VJ PIN endpoints, `/api/session`, `/api/wled` and the
+other app pages stay local. Cloudflare's `CF-Connecting-IP` is used for VJ PIN rate
+limits. `cloudflared` must be on `PATH` (or pass `--tunnel-bin <path>`); the Windows
+party launcher accepts `-Tunnel` and looks for `cloudflared.exe` beside the script.
 
 OSC messages, sent to the target UDP port:
 

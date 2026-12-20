@@ -74,7 +74,8 @@ await writeFile(
     '5. Run in PowerShell:',
     '     powershell -ExecutionPolicy Bypass -File .\\start-party.ps1',
     '   (Add -Wled auto if using a WLED bar.)',
-    '6. Scan the VJ Phone QR code printed in the terminal.',
+    '   Add -Tunnel for a public guest QR via trycloudflare (needs cloudflared.exe in PATH or beside start-party.ps1).',
+    '6. Scan the VJ Phone QR code printed in the terminal; with -Tunnel, scan the Crowd /play QR too.',
     '',
   ].join('\r\n'),
 );

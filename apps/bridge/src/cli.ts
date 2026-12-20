@@ -275,6 +275,10 @@ async function main(): Promise<void> {
   const token = flag('--token');
   const vjToken = flag('--vj-pin');
   const noQr = process.argv.includes('--no-qr');
+  const tunnel = process.argv.includes('--tunnel');
+  const publicUrl = flag('--public-url');
+  if (tunnel && publicUrl) throw new Error('use either --tunnel (quick tunnel) or --public-url (named tunnel), not both');
+  const tunnelBin = flag('--tunnel-bin') ?? process.env.AUTOVJ_CLOUDFLARED;
   const requestedStatic = flag('--static');
   const staticDir = requestedStatic ?? defaultStaticDir();
   const haveStatic = existsSync(staticDir);
@@ -307,6 +311,8 @@ async function main(): Promise<void> {
     token,
     vjToken,
     sessionFile,
+    ...(tunnel ? { tunnel: { ...(tunnelBin ? { command: tunnelBin } : {}) } } : {}),
+    ...(publicUrl ? { publicUrl } : {}),
     wled,
     onWledChange: (next) => {
       config = { ...config, wled: next ?? undefined };
@@ -319,11 +325,11 @@ async function main(): Promise<void> {
   process.on('uncaughtException', (err) => console.error('bridge: uncaught exception:', err));
   process.on('unhandledRejection', (err) => console.error('bridge: unhandled rejection:', err));
 
-  const shown = host.includes(':') ? `[${host}]` : host;
   console.log(`HUD    -> http://localhost:${bridge.port}`);
   console.log(`Stage  -> http://localhost:${bridge.port}/stage`);
   console.log(`VJ     -> ${bridge.vjUrl}  (PIN: ${bridge.vjToken})`);
-  console.log(`Crowd  -> ${bridge.crowdUrl}`);
+  const publicVia = bridge.tunnelUrl ? new URL(bridge.tunnelUrl).hostname : null;
+  console.log(`Crowd  -> ${bridge.crowdUrl}${publicVia ? `  (public via ${publicVia})` : ''}`);
   console.log(`OSC    -> ${target.host}:${target.port}`);
   if (!isLoopbackHost(host)) {
     console.log(
@@ -331,7 +337,9 @@ async function main(): Promise<void> {
         ? `listening on ${host}: reachable from the network, WebSocket requires ?token=...`
         : `listening on ${host}: reachable from the network (VJ remote protected by PIN ${bridge.vjToken})`,
     );
-    if (!noQr) {
+  }
+  if (!noQr) {
+    if (!isLoopbackHost(host)) {
       try {
         console.log('\nScan for VJ Phone:');
         console.log(renderQrTerminal(encodeQr(bridge.vjUrl)));
@@ -339,8 +347,14 @@ async function main(): Promise<void> {
         // URL exceeded QR v6 length; printed above as text.
       }
     }
-  } else {
-    void shown;
+    if (bridge.tunnelUrl || !isLoopbackHost(host)) {
+      try {
+        console.log('\nScan for Crowd /play:');
+        console.log(renderQrTerminal(encodeQr(bridge.crowdUrl)));
+      } catch {
+        // URL exceeded QR v6 length; printed above as text.
+      }
+    }
   }
   if (!haveStatic) console.log('relay only: serve the app with pnpm dev and point this at its WebSocket');
 

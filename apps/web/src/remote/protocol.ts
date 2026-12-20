@@ -25,6 +25,8 @@ export interface VjSessionInfo {
   port: number;
   vjUrl: string;
   crowdUrl: string;
+  /** Public Cloudflare quick-tunnel origin when the bridge runs with `--tunnel`. */
+  tunnelUrl: string | null;
   vjQrRows: string[];
   crowdQrRows: string[];
   hostConnected: boolean;

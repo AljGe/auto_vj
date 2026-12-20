@@ -100,6 +100,13 @@ sh.Run "powershell.exe -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -F
 '@
 [IO.File]::WriteAllText((Join-Path $installDir 'auto-vj-dev.vbs'), $vbsDev, [Text.Encoding]::ASCII)
 
+$vbsTunnel = @'
+Set sh = CreateObject("WScript.Shell")
+dir = Left(WScript.ScriptFullName, InStrRev(WScript.ScriptFullName, "\"))
+sh.Run "powershell.exe -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File """ & dir & "autovj.ps1"" -Tunnel -Tray", 0, False
+'@
+[IO.File]::WriteAllText((Join-Path $installDir 'auto-vj-tunnel.vbs'), $vbsTunnel, [Text.Encoding]::ASCII)
+
 if (-not $NoShortcuts) {
   $wscript = Join-Path $env:SystemRoot 'System32\wscript.exe'
   $shell = New-Object -ComObject WScript.Shell
@@ -116,12 +123,15 @@ if (-not $NoShortcuts) {
   $programs = [Environment]::GetFolderPath('Programs')
   New-LauncherShortcut (Join-Path $desktop 'auto-vj.lnk') 'auto-vj.vbs' 'auto-vj'
   New-LauncherShortcut (Join-Path $desktop 'auto-vj dev.lnk') 'auto-vj-dev.vbs' 'auto-vj (dev, HMR)'
+  New-LauncherShortcut (Join-Path $desktop 'auto-vj tunnel.lnk') 'auto-vj-tunnel.vbs' 'auto-vj (public guest QR via trycloudflare)'
   New-LauncherShortcut (Join-Path $programs 'auto-vj.lnk') 'auto-vj.vbs' 'auto-vj'
+  New-LauncherShortcut (Join-Path $programs 'auto-vj tunnel.lnk') 'auto-vj-tunnel.vbs' 'auto-vj (public guest QR via trycloudflare)'
   if ($Startup) {
     $startup = [Environment]::GetFolderPath('Startup')
     Copy-Item (Join-Path $desktop 'auto-vj.lnk') (Join-Path $startup 'auto-vj.lnk') -Force
   }
   Write-Host "Desktop:    $(Join-Path $desktop 'auto-vj.lnk')"
+  Write-Host "Tunnel:     $(Join-Path $desktop 'auto-vj tunnel.lnk')"
   Write-Host "Start Menu: $(Join-Path $programs 'auto-vj.lnk')"
 }
 

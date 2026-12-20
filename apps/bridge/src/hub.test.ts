@@ -65,9 +65,16 @@ describe('bridge remote hub', () => {
     // /api/session succeeds on loopback and returns QR rows + URLs.
     const sessRes = await fetch(`http://127.0.0.1:${bridge.port}/api/session`);
     expect(sessRes.status).toBe(200);
-    const sess = (await sessRes.json()) as { vjUrl: string; crowdUrl: string; vjQrRows: string[]; crowdQrRows: string[] };
+    const sess = (await sessRes.json()) as {
+      vjUrl: string;
+      crowdUrl: string;
+      tunnelUrl: string | null;
+      vjQrRows: string[];
+      crowdQrRows: string[];
+    };
     expect(sess.vjUrl).toContain(bridge.vjToken);
     expect(sess.crowdUrl).toContain('/play');
+    expect(sess.tunnelUrl).toBeNull();
     expect(sess.vjQrRows.length).toBeGreaterThanOrEqual(21);
     expect(sess.crowdQrRows.length).toBeGreaterThanOrEqual(21);
 

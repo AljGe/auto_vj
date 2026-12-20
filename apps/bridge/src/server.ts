@@ -15,6 +15,7 @@ import { detectLanIpv4, generateSessionPin } from './lan.js';
 import { parseBridgeMessage, type BridgeMessage } from './messages.js';
 import { OscMap } from './oscMap.js';
 import { encodeQr } from './qr.js';
+import { startQuickTunnel, type QuickTunnel, type QuickTunnelOptions } from './tunnel.js';
 import {
   defaultRigForHardware,
   detectWled,
@@ -24,6 +25,9 @@ import {
   type WledTarget,
 } from './wled.js';
 import { discoverWled, pickWledDevice, type WledDeviceInfo } from './discover.js';
+
+/** Tunnel options accepted by the bridge; the local target is derived from the listening port. */
+export type BridgeTunnelOptions = Omit<QuickTunnelOptions, 'target'>;
 
 const MIME: Record<string, string> = {
   '.html': 'text/html; charset=utf-8',
@@ -71,6 +75,8 @@ export interface SessionInfo {
   port: number;
   vjUrl: string;
   crowdUrl: string;
+  /** Public tunnel origin when `--tunnel` or `--public-url` is active. */
+  tunnelUrl: string | null;
   vjQrRows: string[];
   crowdQrRows: string[];
   hostConnected: boolean;
@@ -93,6 +99,10 @@ export interface BridgeOptions {
   vjToken?: string;
   /** Optional JSON file where approved crowd doodles, bans and settings persist across restarts. */
   sessionFile?: string | null;
+  /** Start a Cloudflare quick tunnel and point the crowd QR at its public URL. */
+  tunnel?: BridgeTunnelOptions;
+  /** Fixed public origin for the crowd page (e.g. a named Cloudflare tunnel); skips the quick tunnel. */
+  publicUrl?: string;
   /** When set, the show is also rendered to a WLED bar over UDP realtime. */
   wled?: WledOptions;
   /** Called when the WLED target changes at runtime, so the caller can persist it. */
@@ -108,6 +118,8 @@ export interface Bridge {
   lanHost: string | null;
   vjUrl: string;
   crowdUrl: string;
+  /** Public tunnel origin when `--tunnel` or `--public-url` is active. */
+  tunnelUrl: string | null;
   close(): Promise<void>;
 }
 
@@ -261,6 +273,16 @@ export async function startBridge(options: BridgeOptions = {}): Promise<Bridge> 
   await crowd.load();
   const log = throttledLog();
   const heartbeatMs = options.heartbeatMs ?? HEARTBEAT_MS;
+  let publicTunnelUrl: string | null = null;
+  if (options.publicUrl) {
+    try {
+      const parsed = new URL(options.publicUrl);
+      if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') throw new Error('must be http(s)');
+      publicTunnelUrl = parsed.origin;
+    } catch (err) {
+      throw new Error(`invalid publicUrl: ${err instanceof Error ? err.message : String(err)}`);
+    }
+  }
 
   /** Sends unless the peer is gone or has stopped reading; a stalled peer is dropped. */
   const sendSafe = (client: WebSocket, text: string): void => {
@@ -372,6 +394,8 @@ export async function startBridge(options: BridgeOptions = {}): Promise<Bridge> 
   let lanHost: string | null = null;
   let vjUrl = '';
   let crowdUrl = '';
+  let tunnelUrl: string | null = null;
+  let tunnel: QuickTunnel | null = null;
   let vjQrRows: string[] = [];
   let crowdQrRows: string[] = [];
   let lastHostState: string | null = null;
@@ -384,12 +408,70 @@ export async function startBridge(options: BridgeOptions = {}): Promise<Bridge> 
     port,
     vjUrl,
     crowdUrl,
+    tunnelUrl,
     vjQrRows,
     crowdQrRows,
     hostConnected: hostWss ? hostWss.clients.size > 0 : false,
     vjCount: vjWss ? vjWss.clients.size : 0,
     crowdCount: crowdWss ? crowdWss.clients.size : 0,
   });
+
+  const tunnelHostname = (): string | null => {
+    if (!tunnelUrl) return null;
+    try {
+      return new URL(tunnelUrl).hostname.toLowerCase();
+    } catch {
+      return null;
+    }
+  };
+
+  /** True when a request arrived through the public tunnel. */
+  function isTunnelRequest(req: http.IncomingMessage): boolean {
+    if (!tunnelUrl) return false;
+    if (req.headers['cf-ray'] || req.headers['cf-connecting-ip'] || req.headers['cf-visitor']) return true;
+    const hostname = tunnelHostname();
+    if (!hostname) return false;
+    const hostHeader = req.headers.host?.toLowerCase().replace(/:\d+$/, '') ?? '';
+    if (hostHeader === hostname) return true;
+    const forwarded = req.headers['x-forwarded-host'];
+    if (typeof forwarded === 'string') {
+      const first = forwarded.split(',')[0]?.trim().toLowerCase().replace(/:\d+$/, '') ?? '';
+      if (first === hostname) return true;
+    }
+    return false;
+  }
+
+  /** Client address for rate limits; Cloudflare's connecting IP when behind the tunnel. */
+  function clientIp(req: http.IncomingMessage): string {
+    if (isTunnelRequest(req)) {
+      const cf = req.headers['cf-connecting-ip'];
+      if (typeof cf === 'string' && cf.trim()) return cf.trim();
+    }
+    return req.socket.remoteAddress ?? '';
+  }
+
+  /** Normalized pathname for tunnel allow-listing (decodes and resolves dot segments). */
+  function tunnelPathname(rawUrl: string): string | null {
+    const raw = rawUrl.split(/[?#]/, 1)[0];
+    if (!raw.startsWith('/')) return null;
+    let decoded: string;
+    try {
+      decoded = decodeURIComponent(raw);
+    } catch {
+      return null;
+    }
+    if (decoded.includes('\0')) return null;
+    const normalized = path.posix.normalize(decoded);
+    return normalized.startsWith('/') ? normalized : `/${normalized}`;
+  }
+
+  /** The only HTTP routes the public tunnel may reach: the guest pad and its assets. */
+  function tunnelAllowedHttp(pathname: string, method: string | undefined): boolean {
+    if (method !== 'GET' && method !== 'HEAD') return false;
+    if (pathname === '/play' || pathname === '/play/' || pathname === '/play.html') return true;
+    if (pathname.startsWith('/assets/')) return true;
+    return pathname === '/favicon.ico';
+  }
 
   const STATIC_ALIASES: Record<string, string> = {
     '/vj': '/vj.html',
@@ -625,6 +707,12 @@ export async function startBridge(options: BridgeOptions = {}): Promise<Bridge> 
       return;
     }
     const pathname = (req.url ?? '/').split(/[?#]/, 1)[0];
+    if (isTunnelRequest(req)) {
+      const publicPath = tunnelPathname(req.url ?? '/');
+      if (!publicPath || !tunnelAllowedHttp(publicPath, req.method)) {
+        return json(res, 404, { error: 'not found' });
+      }
+    }
     if (pathname === '/api/vj/auth' && req.method === 'GET') {
       let url: URL;
       try {
@@ -632,7 +720,7 @@ export async function startBridge(options: BridgeOptions = {}): Promise<Bridge> 
       } catch {
         return json(res, 400, { error: 'bad request' });
       }
-      const ip = req.socket.remoteAddress ?? '';
+      const ip = clientIp(req);
       if (authBlocked(ip)) return json(res, 429, { error: 'too many attempts' });
       const ok = tokenMatches(vjToken, url.searchParams.get('token'));
       if (ok) authFailures.delete(ip);
@@ -808,8 +896,38 @@ export async function startBridge(options: BridgeOptions = {}): Promise<Bridge> 
     : lanHost
       ? (lanHost.includes(':') ? `[${lanHost}]` : lanHost)
       : 'localhost';
+  if (publicTunnelUrl) {
+    tunnelUrl = publicTunnelUrl;
+    log(`bridge: public crowd tunnel ${tunnelUrl}`);
+  } else if (options.tunnel) {
+    const tunnelTargetHost = loopbackOnly
+      ? '127.0.0.1'
+      : bareHost === '0.0.0.0'
+        ? '127.0.0.1'
+        : bareHost === '::'
+          ? '[::1]'
+          : bareHost.includes(':')
+            ? `[${bareHost}]`
+            : bareHost;
+    try {
+      tunnel = await startQuickTunnel({
+        target: `http://${tunnelTargetHost}:${port}`,
+        ...options.tunnel,
+        log: options.tunnel.log ?? log,
+      });
+      tunnelUrl = tunnel.url;
+      log(`bridge: public crowd tunnel ${tunnelUrl}`);
+    } catch (err) {
+      udpReady = false;
+      udp.close();
+      wled.close();
+      server.close();
+      server.closeAllConnections();
+      throw err;
+    }
+  }
   vjUrl = `http://${publicHost}:${port}/vj/?token=${encodeURIComponent(vjToken)}`;
-  crowdUrl = `http://${publicHost}:${port}/play`;
+  crowdUrl = tunnelUrl ? `${tunnelUrl}/play` : `http://${publicHost}:${port}/play`;
   try {
     vjQrRows = encodeQr(vjUrl);
     crowdQrRows = encodeQr(crowdUrl);
@@ -862,6 +980,16 @@ export async function startBridge(options: BridgeOptions = {}): Promise<Bridge> 
     const originHeader = req.headers.origin;
     const originOk = !originHeader || origins.has(normalizeOrigin(originHeader) ?? '');
 
+    if (isTunnelRequest(req)) {
+      if (url.pathname === '/ws/crowd') {
+        const tunnelOrigin = tunnelUrl ? new URL(tunnelUrl).origin : null;
+        const tunnelOriginOk = !originHeader || (tunnelOrigin !== null && normalizeOrigin(originHeader) === tunnelOrigin);
+        if (!tunnelOriginOk) return rejectUpgrade(socket, 403, 'Forbidden');
+        return crowdWss.handleUpgrade(req, socket, head, (ws) => crowdWss.emit('connection', ws, req));
+      }
+      return rejectUpgrade(socket, 404, 'Not Found');
+    }
+
     if (url.pathname === '/ws') {
       if (token && !tokenMatches(token, given)) {
         log(`bridge: rejected WebSocket without a valid token from ${req.socket.remoteAddress}`);
@@ -880,7 +1008,7 @@ export async function startBridge(options: BridgeOptions = {}): Promise<Bridge> 
       const local = isLoopbackRemote(req);
       if (token && !hasToken) return rejectUpgrade(socket, 401, 'Unauthorized');
       if (!local && !hasToken) {
-        noteAuthFailure(req.socket.remoteAddress ?? '');
+        noteAuthFailure(clientIp(req));
         return rejectUpgrade(socket, 401, 'Unauthorized');
       }
       if (originHeader && !originOk) return rejectUpgrade(socket, 403, 'Forbidden');
@@ -888,11 +1016,11 @@ export async function startBridge(options: BridgeOptions = {}): Promise<Bridge> 
     }
 
     if (url.pathname === '/ws/vj') {
-      const ip = req.socket.remoteAddress ?? '';
+      const ip = clientIp(req);
       if (authBlocked(ip)) return rejectUpgrade(socket, 429, 'Too Many Requests');
       if (!tokenMatches(vjToken, given)) {
         noteAuthFailure(ip);
-        log(`bridge: rejected /ws/vj without valid PIN from ${req.socket.remoteAddress}`);
+        log(`bridge: rejected /ws/vj without valid PIN from ${ip}`);
         return rejectUpgrade(socket, 401, 'Unauthorized');
       }
       authFailures.delete(ip);
@@ -1205,6 +1333,7 @@ export async function startBridge(options: BridgeOptions = {}): Promise<Bridge> 
     lanHost,
     vjUrl,
     crowdUrl,
+    tunnelUrl,
     async close() {
       clearInterval(phaseTimer);
       clearInterval(heartbeat);
@@ -1212,6 +1341,7 @@ export async function startBridge(options: BridgeOptions = {}): Promise<Bridge> 
       await crowd.flushSave();
       oscMap.close();
       wled.close();
+      await tunnel?.close();
       await Promise.all([closeWss(wss), closeWss(hostWss), closeWss(vjWss), closeWss(crowdWss)]);
       const serverClosed = Promise.withResolvers<void>();
       server.close(() => serverClosed.resolve());

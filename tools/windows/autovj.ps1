@@ -19,6 +19,8 @@ param(
   [int] $Port = 8787,
   [int] $DevPort = 5173,
   [switch] $Lan,
+  [switch] $Tunnel,
+  [string] $PublicUrl = '',
   [switch] $Stage,
   [switch] $NoBrowser,
   [switch] $NoBuild,
@@ -251,6 +253,8 @@ function Start-Bridge {
   $extra = ''
   if ($Wled) { $extra += " --wled $(Quote-Bash $Wled)" }
   if ($Osc) { $extra += " --osc $(Quote-Bash $Osc)" }
+  if ($PublicUrl) { $extra += " --public-url $(Quote-Bash $PublicUrl)" }
+  elseif ($Tunnel) { $extra += ' --tunnel' }
   $template = @'
 set -e
 cd __REPO__

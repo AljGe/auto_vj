@@ -467,6 +467,7 @@ export function SetupTab({
               <QrSvg rows={session.crowdQrRows} label={session.crowdUrl} />
             </div>
             <span className="vj-item-meta">{session.crowdUrl}</span>
+            {session.tunnelUrl ? <span className="vj-item-meta">Public via trycloudflare</span> : null}
             <button
               type="button"
               className={host.qrOverlay.on ? 'vj-btn primary' : 'vj-btn'}

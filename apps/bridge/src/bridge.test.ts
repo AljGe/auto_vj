@@ -388,9 +388,12 @@ describe('static files', () => {
 });
 
 /** Resolves with 'open' or the HTTP status the handshake was refused with. */
-function connect(url: string, origin?: string): Promise<'open' | number> {
+function connect(url: string, origin?: string, headers?: Record<string, string>): Promise<'open' | number> {
   const { promise, resolve, reject } = Promise.withResolvers<'open' | number>();
-  const ws = new WebSocket(url, origin ? { origin } : {});
+  const options: { origin?: string; headers?: Record<string, string> } = {};
+  if (origin) options.origin = origin;
+  if (headers) options.headers = headers;
+  const ws = new WebSocket(url, options);
   ws.on('open', () => {
     ws.close();
     resolve('open');
@@ -469,6 +472,114 @@ describe('WebSocket access', () => {
   it('reports a busy port as a rejection', async () => {
     const bridge = await start({});
     await expect(start({ port: bridge.port })).rejects.toThrow(/EADDRINUSE/);
+  });
+});
+
+describe('Cloudflare quick tunnel', () => {
+  const bridges: Bridge[] = [];
+  const dirs: string[] = [];
+
+  afterEach(async () => {
+    await Promise.all(bridges.splice(0).map((bridge) => bridge.close()));
+    while (dirs.length) await rm(dirs.pop()!, { recursive: true, force: true });
+  });
+
+  async function startTunnelBridge(): Promise<Bridge> {
+    const dir = await mkdtemp(path.join(os.tmpdir(), 'autovj-tunnel-bridge-'));
+    dirs.push(dir);
+    await mkdir(path.join(dir, 'assets'), { recursive: true });
+    await writeFile(path.join(dir, 'play.html'), '<!doctype html><title>play</title>');
+    await writeFile(path.join(dir, 'index.html'), '<!doctype html><title>hud</title>');
+    await writeFile(path.join(dir, 'assets', 'app.js'), 'console.log(1);');
+    const fake = path.join(dir, 'fake-cloudflared.mjs');
+    await writeFile(
+      fake,
+      "import net from 'node:net';\nconsole.log('https://fake-tunnel-1234.trycloudflare.com');\nnet.createServer().listen(0);\n",
+    );
+    const bridge = await startBridge({
+      port: 0,
+      staticDir: dir,
+      tunnel: { command: process.execPath, args: [fake], timeoutMs: 5000 },
+    });
+    bridges.push(bridge);
+    return bridge;
+  }
+
+  it('points the crowd QR at the public URL and keeps host APIs off the tunnel', async () => {
+    const bridge = await startTunnelBridge();
+    const base = `http://127.0.0.1:${bridge.port}`;
+    expect(bridge.tunnelUrl).toBe('https://fake-tunnel-1234.trycloudflare.com');
+    expect(bridge.crowdUrl).toBe('https://fake-tunnel-1234.trycloudflare.com/play');
+
+    const sess = (await fetch(`${base}/api/session`).then((r) => r.json())) as {
+      crowdUrl: string;
+      tunnelUrl: string | null;
+      crowdQrRows: string[];
+    };
+    expect(sess.crowdUrl).toBe('https://fake-tunnel-1234.trycloudflare.com/play');
+    expect(sess.tunnelUrl).toBe('https://fake-tunnel-1234.trycloudflare.com');
+    expect(sess.crowdQrRows.length).toBeGreaterThanOrEqual(21);
+
+    const tunnelHeaders = { 'cf-ray': 'abc123' };
+    expect((await fetch(`${base}/api/session`, { headers: tunnelHeaders })).status).toBe(404);
+    expect((await fetch(`${base}/api/wled`, { headers: tunnelHeaders })).status).toBe(404);
+    expect((await fetch(`${base}/api/vj/auth?token=000000`, { headers: tunnelHeaders })).status).toBe(404);
+    expect((await fetch(`${base}/`, { headers: tunnelHeaders })).status).toBe(404);
+    expect((await request(bridge.port, '/assets/../index.html', 'GET', tunnelHeaders)).status).toBe(404);
+
+    const play = await fetch(`${base}/play`, { headers: tunnelHeaders });
+    expect(play.status).toBe(200);
+    expect(await play.text()).toContain('play');
+    expect((await fetch(`${base}/assets/app.js`, { headers: tunnelHeaders })).status).toBe(200);
+
+    // Local host access still works.
+    expect((await fetch(`${base}/api/session`)).status).toBe(200);
+  });
+
+  it('allows only the tunnel origin on /ws/crowd and blocks other sockets', async () => {
+    const bridge = await startTunnelBridge();
+    const base = `ws://127.0.0.1:${bridge.port}`;
+    const tunnelOrigin = 'https://fake-tunnel-1234.trycloudflare.com';
+    const tunnelHeaders = { 'cf-ray': 'abc123' };
+    expect(await connect(`${base}/ws/crowd`, tunnelOrigin, tunnelHeaders)).toBe('open');
+    expect(await connect(`${base}/ws/crowd`, 'https://evil.example', tunnelHeaders)).toBe(403);
+    expect(await connect(`${base}/ws`, tunnelOrigin, tunnelHeaders)).toBe(404);
+    expect(await connect(`${base}/ws/host`, tunnelOrigin, tunnelHeaders)).toBe(404);
+    expect(await connect(`${base}/ws/vj?token=000000`, tunnelOrigin, tunnelHeaders)).toBe(404);
+    expect(await connect(`${base}/ws/crowd`, `http://localhost:${bridge.port}`)).toBe('open');
+  });
+
+  it('uses a fixed public URL without starting cloudflared', async () => {
+    const dir = await mkdtemp(path.join(os.tmpdir(), 'autovj-public-bridge-'));
+    dirs.push(dir);
+    await mkdir(path.join(dir, 'assets'), { recursive: true });
+    await writeFile(path.join(dir, 'play.html'), '<!doctype html><title>play</title>');
+    await writeFile(path.join(dir, 'index.html'), '<!doctype html><title>hud</title>');
+    await writeFile(path.join(dir, 'assets', 'app.js'), 'console.log(1);');
+    const bridge = await startBridge({ port: 0, staticDir: dir, publicUrl: 'https://party.example.test' });
+    bridges.push(bridge);
+    const base = `http://127.0.0.1:${bridge.port}`;
+    expect(bridge.tunnelUrl).toBe('https://party.example.test');
+    expect(bridge.crowdUrl).toBe('https://party.example.test/play');
+
+    const sess = (await fetch(`${base}/api/session`).then((r) => r.json())) as {
+      crowdUrl: string;
+      tunnelUrl: string | null;
+      crowdQrRows: string[];
+    };
+    expect(sess.crowdUrl).toBe('https://party.example.test/play');
+    expect(sess.tunnelUrl).toBe('https://party.example.test');
+    expect(sess.crowdQrRows.length).toBeGreaterThanOrEqual(21);
+
+    const tunnelHeaders = { 'cf-ray': 'abc123' };
+    expect((await fetch(`${base}/api/session`, { headers: tunnelHeaders })).status).toBe(404);
+    expect((await fetch(`${base}/play`, { headers: tunnelHeaders })).status).toBe(200);
+    expect((await request(bridge.port, '/api/session', 'GET', { host: 'party.example.test' })).status).toBe(404);
+    expect((await request(bridge.port, '/play', 'GET', { host: 'party.example.test' })).status).toBe(200);
+  });
+
+  it('rejects a non-http public URL', async () => {
+    await expect(startBridge({ port: 0, publicUrl: 'ftp://party.example.test' })).rejects.toThrow('invalid publicUrl');
   });
 });
 

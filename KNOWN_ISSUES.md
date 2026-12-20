@@ -32,6 +32,32 @@ fixed, not implemented, or implemented but never verified outside the test rig.
   room strip across all six director states, pure-W strobe intensity in a dark room, and
   un-interleaved `leds.pwr` peak readings with only the upgraded bridge running.
 
+## Public guest QR via trycloudflare (December 2026)
+
+- `--tunnel` starts `cloudflared tunnel --url http://127.0.0.1:<port>` and points the crowd
+  QR at `https://<random>.trycloudflare.com/play`. Verified with Vitest
+  (`apps/bridge/src/tunnel.test.ts`, `bridge.test.ts`, `hub.test.ts`): URL parsing, child
+  lifecycle, public QR rows, and tunnel gating. The public tunnel serves only `/play`,
+  `/assets/*` and `/ws/crowd`; `/ws`, `/ws/host`, `/ws/vj`, `/api/session`, `/api/wled`,
+  `/api/vj/auth` and the other app pages return 404 through the tunnel. `/ws/crowd` accepts
+  only the tunnel origin.
+- Real `cloudflared 2026.9.3` started and registered a QUIC tunnel connection, and the
+  bridge printed the public URL. On Windows the native `start-party.ps1 -Tunnel` ran real
+  `cloudflared`: the public URL resolved and `/play` answered 200 there (2026-12-18). A
+  phone scan over cellular and the crowd WebSocket over the internet remain untested.
+- The VJ remote URL stays local/LAN; only the guest `/play` URL is public. The tunnel URL
+  changes on every bridge start, so printed crowd QR codes die with it.
+- Cloudflare drops a quick tunnel after a long offline period (17-minute outage on
+  2026-12-18; `Unauthorized: Tunnel not found` from 50 minutes after it began). `cloudflared`
+  then retries forever and the bridge keeps serving the dead URL in `crowdUrl` and the QR
+  rows. Recovery is a bridge restart with a new URL. The bridge does not respawn the tunnel
+  or update `crowdUrl` while running.
+- `--public-url <https origin>` (Windows `-PublicUrl`, plus `-TunnelName <name>` to run
+  `cloudflared tunnel run` for a named tunnel) keeps the crowd URL fixed across restarts
+  and outages. Covered by Vitest in `bridge.test.ts` only; no named tunnel has been run.
+  The only `cloudflared tunnel login` certificate is in WSL (`~/.cloudflared/cert.pem`);
+  the Windows side has none.
+
 ## Dog Showroom Velocity Zoom / Orbit (December 2026)
 
 - Replaced the five old garage car-commercial scenes (`dog-reveal`, `dog-stance`,
